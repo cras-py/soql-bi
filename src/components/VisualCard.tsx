@@ -9,6 +9,7 @@ import {
   type Visual,
   type VisualData,
 } from "../lib/ipc";
+import { fieldRefMatches } from "../lib/visualFields";
 
 interface VisualCardProps {
   reportId: string;
@@ -66,10 +67,18 @@ export function VisualCard({
     () => JSON.parse(siblingFiltersKey) as CrossFilter[],
     [siblingFiltersKey],
   );
-  const ownFilter = useMemo(
-    () => pageFilters.find((f) => f.sourceVisualId === visual.id) ?? null,
-    [pageFilters, visual.id],
-  );
+  const ownFilter = useMemo(() => {
+    const match = pageFilters.find((f) => f.sourceVisualId === visual.id);
+    if (!match) return null;
+    if (visual.config.kind === "barChart") {
+      return fieldRefMatches(match.field, visual.config.dimension)
+        ? match
+        : null;
+    }
+    return visual.config.columns.some((c) => fieldRefMatches(c, match.field))
+      ? match
+      : null;
+  }, [pageFilters, visual.id, visual.config]);
 
   const configKey = JSON.stringify(visual.config);
   const queryScopeKey = `${reportId}|${pageId}|${visual.id}|${configKey}|${siblingFiltersKey}|${dataVersion}`;
@@ -84,6 +93,10 @@ export function VisualCard({
   const [data, setData] = useState<VisualData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const appliedFilterCount =
+    data?.kind === "table" || data?.kind === "barChart"
+      ? (data.appliedFilterCount ?? 0)
+      : 0;
 
   useEffect(() => {
     let active = true;
@@ -155,7 +168,7 @@ export function VisualCard({
               Filtering
             </span>
           )}
-          {siblingFilters.length > 0 && (
+          {appliedFilterCount > 0 && (
             <span className="shrink-0 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
               Filtered
             </span>

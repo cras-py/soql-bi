@@ -632,11 +632,12 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
           ],
           rows: [
             ["Acme Corp", "3500.00"],
-            ["Globex", "750.00"],
+            [null, "100.00"],
           ],
           totalRows: 2,
           offset: 0,
           limit: 50,
+          appliedFilterCount: filters.length,
         };
       }
       return {
@@ -645,6 +646,7 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
         valueLabel: "SUM(Opp Lines.New_ARR__c)",
         categories: ["Acme Corp", "Globex"],
         values: [3500, 750],
+        appliedFilterCount: filters.length,
       };
     });
 
@@ -678,6 +680,7 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
       "Click to cross-filter by Accounts.Name = Acme Corp",
     );
     expect(queryCalls).toHaveLength(2);
+    expect(screen.queryByText("Filtered")).not.toBeInTheDocument();
 
     // Clicking a Table cell cross-filters sibling Bar Chart (and does NOT re-query Table itself)
     fireEvent.click(acmeCell);
@@ -698,6 +701,34 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
         },
       ],
     });
+    expect(await screen.findByText("Filtered")).toBeInTheDocument();
+
+    // Clicking the same Table cell again toggles the cross-filter OFF
+    fireEvent.click(acmeCell);
+    expect(
+      screen.queryByRole("region", { name: "Active cross-filters" }),
+    ).not.toBeInTheDocument();
+    await waitFor(() => expect(queryCalls).toHaveLength(4));
+    expect(queryCalls[3]).toEqual({ visualId: "vis-bar", filters: [] });
+
+    // Clicking a NULL cell cross-filters with value: null and displays `(Blank)` pill
+    fireEvent.click(
+      screen.getByTitle("Click to cross-filter by Accounts.Name = (Blank)"),
+    );
+    expect(
+      await screen.findByRole("region", { name: "Active cross-filters" }),
+    ).toHaveTextContent(/Accounts\.Name = \(Blank\)/i);
+    await waitFor(() => expect(queryCalls).toHaveLength(5));
+    expect(queryCalls[4]).toEqual({
+      visualId: "vis-bar",
+      filters: [
+        {
+          sourceVisualId: "vis-table",
+          field: { datasetId: "ds-acc", column: "Name" },
+          value: null,
+        },
+      ],
+    });
 
     // Clicking a bar in the Bar Chart adds a second filter pill and cross-filters the sibling Table
     const chartHost = container.querySelector(
@@ -706,7 +737,6 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
     expect(chartHost).not.toBeNull();
     const chartInstance = echarts.getInstanceByDom(chartHost);
     expect(chartInstance).toBeDefined();
-    // ECharts click handler receives { name, dataIndex }
     (
       chartInstance as unknown as {
         trigger: (event: string, payload: Record<string, unknown>) => void;
@@ -718,8 +748,8 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
         screen.getByRole("region", { name: "Active cross-filters" }),
       ).toHaveTextContent(/Accounts\.Name = Globex/i),
     );
-    await waitFor(() => expect(queryCalls).toHaveLength(4));
-    expect(queryCalls[3]).toEqual({
+    await waitFor(() => expect(queryCalls).toHaveLength(6));
+    expect(queryCalls[5]).toEqual({
       visualId: "vis-table",
       filters: [
         {
@@ -743,10 +773,10 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
     ).toBeInTheDocument();
 
     fireEvent.click(
-      screen.getByLabelText("Remove filter Accounts.Name = Acme Corp"),
+      screen.getByLabelText("Remove filter Accounts.Name = (Blank)"),
     );
     expect(
-      screen.queryByLabelText("Remove filter Accounts.Name = Acme Corp"),
+      screen.queryByLabelText("Remove filter Accounts.Name = (Blank)"),
     ).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Clear all filters" }));

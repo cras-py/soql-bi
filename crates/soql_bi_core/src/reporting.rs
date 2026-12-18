@@ -246,6 +246,7 @@ pub enum VisualData {
         total_rows: usize,
         offset: usize,
         limit: usize,
+        applied_filter_count: usize,
     },
     #[serde(rename_all = "camelCase")]
     BarChart {
@@ -253,6 +254,7 @@ pub enum VisualData {
         value_label: String,
         categories: Vec<String>,
         values: Vec<Option<f64>>,
+        applied_filter_count: usize,
     },
 }
 
@@ -440,6 +442,7 @@ fn execute_table_visual(
         total_rows,
         offset,
         limit,
+        applied_filter_count: filter_clause.applied_count,
     })
 }
 
@@ -529,6 +532,7 @@ fn execute_bar_chart_visual(
         value_label,
         categories,
         values,
+        applied_filter_count: filter_clause.applied_count,
     })
 }
 

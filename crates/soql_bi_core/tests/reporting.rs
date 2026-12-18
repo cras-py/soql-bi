@@ -724,6 +724,7 @@ fn executes_multi_hop_cross_dataset_visuals_over_relationships() {
             value_label,
             categories,
             values,
+            ..
         } => {
             assert_eq!(dimension_label, "Accounts.Name");
             assert_eq!(value_label, "SUM(Opp Lines.New_ARR__c)");
@@ -1319,12 +1320,19 @@ fn propagates_cross_filters_across_single_multi_hop_and_bidirectional_relationsh
         other => panic!("expected BarChart, got {other:?}"),
     }
 
-    // Disconnected Dataset (Regions) is unaffected
+    // Disconnected Dataset (Regions) is unaffected and reports 0 applied filters
     match session
         .query_visual(&report.id, &page_id, &region_table.id, &acme_filter, 0)
         .unwrap()
     {
-        VisualData::Table { total_rows, .. } => assert_eq!(total_rows, 2),
+        VisualData::Table {
+            total_rows,
+            applied_filter_count,
+            ..
+        } => {
+            assert_eq!(total_rows, 2);
+            assert_eq!(applied_filter_count, 0);
+        }
         other => panic!("expected Table, got {other:?}"),
     }
 
@@ -1340,8 +1348,12 @@ fn propagates_cross_filters_across_single_multi_hop_and_bidirectional_relationsh
         .unwrap()
     {
         VisualData::BarChart {
-            categories, values, ..
+            categories,
+            values,
+            applied_filter_count,
+            ..
         } => {
+            assert_eq!(applied_filter_count, 1);
             assert_eq!(categories, vec!["Starter Pack"]);
             assert_eq!(values, vec![Some(750.0)]);
         }
@@ -1351,11 +1363,16 @@ fn propagates_cross_filters_across_single_multi_hop_and_bidirectional_relationsh
         .query_visual(&report.id, &page_id, &acc_bar.id, &prospecting_filter, 0)
         .unwrap()
     {
-        VisualData::BarChart { categories, .. } => {
+        VisualData::BarChart {
+            categories,
+            applied_filter_count,
+            ..
+        } => {
+            assert_eq!(applied_filter_count, 0);
             assert_eq!(
                 categories,
                 vec!["Acme Corp", "Globex"],
-                "single-direction edge must not propagate upward to Accounts"
+                "single-direction Relationship must not propagate upward to Accounts"
             );
         }
         other => panic!("expected BarChart, got {other:?}"),
@@ -1364,10 +1381,15 @@ fn propagates_cross_filters_across_single_multi_hop_and_bidirectional_relationsh
         .query_visual(&report.id, &page_id, &case_table.id, &prospecting_filter, 0)
         .unwrap()
     {
-        VisualData::Table { total_rows, .. } => {
+        VisualData::Table {
+            total_rows,
+            applied_filter_count,
+            ..
+        } => {
+            assert_eq!(applied_filter_count, 0);
             assert_eq!(
                 total_rows, 2,
-                "single-direction edge must not leak across sibling Cases branch"
+                "single-direction Relationship must not leak across sibling Cases branch"
             );
         }
         other => panic!("expected Table, got {other:?}"),
@@ -1448,7 +1470,61 @@ fn propagates_cross_filters_across_single_multi_hop_and_bidirectional_relationsh
         other => panic!("expected BarChart, got {other:?}"),
     }
 
-    // 5. NULL / (Blank) filter on cross-Dataset joined Accounts.Name isolates Orphan Line
+    // 5. Multiple filters on the SAME many-side Dataset combine inside ONE subquery (no false positives):
+    // Acme has "Closed Won" Opps and Globex has "Globex New" (Prospecting), so NO single Opportunity
+    // matches StageName="Closed Won" AND Name="Globex New" -> Accounts must return 0 rows!
+    let contradictory_opp_filters = vec![
+        CrossFilter {
+            source_visual_id: "src-1".to_string(),
+            field: FieldRef::new(&opp_q.id, "StageName"),
+            value: Some("Closed Won".to_string()),
+        },
+        CrossFilter {
+            source_visual_id: "src-2".to_string(),
+            field: FieldRef::new(&opp_q.id, "Name"),
+            value: Some("Globex New".to_string()),
+        },
+    ];
+    match session
+        .query_visual(
+            &report.id,
+            &page_id,
+            &acc_bar.id,
+            &contradictory_opp_filters,
+            0,
+        )
+        .unwrap()
+    {
+        VisualData::BarChart { categories, .. } => {
+            assert!(
+                categories.is_empty(),
+                "combined subquery on Opportunities must yield 0 Accounts, got {categories:?}"
+            );
+        }
+        other => panic!("expected BarChart, got {other:?}"),
+    }
+
+    // 6. Typed DECIMAL filter (`"2000"` matches DECIMAL(16,2) 2000.00 via TRY_CAST)
+    let decimal_filter = vec![CrossFilter {
+        source_visual_id: "src-dec".to_string(),
+        field: FieldRef::new(&line_q.id, "New_ARR__c"),
+        value: Some("2000".to_string()),
+    }];
+    match session
+        .query_visual(&report.id, &page_id, &line_bar.id, &decimal_filter, 0)
+        .unwrap()
+    {
+        VisualData::BarChart {
+            categories, values, ..
+        } => {
+            assert_eq!(categories, vec!["Enterprise Tier"]);
+            assert_eq!(values, vec![Some(2000.0)]);
+        }
+        other => panic!("expected BarChart, got {other:?}"),
+    }
+
+    // 7. NULL / (Blank) filter on Accounts.Name isolates Orphan Line on BOTH a cross-Dataset Visual
+    // AND a standalone Opp Lines Visual (2-hop forward propagation)!
     let cross_bar = session
         .save_visual(
             &report.id,
@@ -1480,6 +1556,22 @@ fn propagates_cross_filters_across_single_multi_hop_and_bidirectional_relationsh
             categories, values, ..
         } => {
             assert_eq!(categories, vec!["(Blank)"]);
+            assert_eq!(values, vec![Some(100.0)]);
+        }
+        other => panic!("expected BarChart, got {other:?}"),
+    }
+    match session
+        .query_visual(&report.id, &page_id, &line_bar.id, &blank_filter, 0)
+        .unwrap()
+    {
+        VisualData::BarChart {
+            categories,
+            values,
+            applied_filter_count,
+            ..
+        } => {
+            assert_eq!(applied_filter_count, 1);
+            assert_eq!(categories, vec!["Orphan Line"]);
             assert_eq!(values, vec![Some(100.0)]);
         }
         other => panic!("expected BarChart, got {other:?}"),

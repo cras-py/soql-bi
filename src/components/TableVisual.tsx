@@ -130,19 +130,19 @@ export function TableVisual({
               </tr>
             ) : (
               table.getRowModel().rows.map((row) => {
-                const cells = row.getAllCells();
-                const rowHasSelected =
-                  activeSelection !== null &&
-                  cells.some((cell, idx) => {
-                    const col = columns[idx];
-                    if (!col || !fieldRefMatches(activeSelection.field, col)) {
-                      return false;
-                    }
-                    const raw = cell.getValue();
-                    const str =
-                      raw === null || raw === undefined ? null : String(raw);
-                    return str === activeSelection.value;
-                  });
+                const cellEntries = row.getAllCells().map((cell, idx) => {
+                  const col = columns[idx];
+                  const raw = cell.getValue();
+                  const serialized =
+                    raw === null || raw === undefined ? null : String(raw);
+                  const isSelected =
+                    activeSelection !== null &&
+                    col !== undefined &&
+                    fieldRefMatches(activeSelection.field, col) &&
+                    activeSelection.value === serialized;
+                  return { cell, col, serialized, isSelected };
+                });
+                const rowHasSelected = cellEntries.some((c) => c.isSelected);
 
                 return (
                   <tr
@@ -153,50 +153,38 @@ export function TableVisual({
                         : "hover:bg-slate-800/40"
                     }
                   >
-                    {cells.map((cell, idx) => {
-                      const col = columns[idx];
-                      const raw = cell.getValue();
-                      const serialized =
-                        raw === null || raw === undefined ? null : String(raw);
-                      const isCellSelected =
-                        activeSelection !== null &&
-                        col !== undefined &&
-                        fieldRefMatches(activeSelection.field, col) &&
-                        activeSelection.value === serialized;
-
-                      return (
-                        <td
-                          key={cell.id}
-                          onClick={(e) => {
-                            if (!onCellFilterClick || !col) return;
-                            e.stopPropagation();
-                            onCellFilterClick(
-                              {
-                                datasetId: col.datasetId,
-                                column: col.column,
-                              },
-                              serialized,
-                            );
-                          }}
-                          title={
-                            onCellFilterClick && col
-                              ? `Click to cross-filter by ${col.label} = ${serialized ?? "(Blank)"}`
-                              : undefined
-                          }
-                          className={`max-w-xs truncate whitespace-nowrap border-r border-slate-800/40 px-3 py-1.5 last:border-r-0 ${
-                            onCellFilterClick
-                              ? "cursor-pointer hover:bg-sky-500/15"
-                              : ""
-                          } ${
-                            isCellSelected
-                              ? "bg-sky-500/25 ring-1 ring-inset ring-sky-400/60"
-                              : ""
-                          }`}
-                        >
-                          <table.FlexRender cell={cell} />
-                        </td>
-                      );
-                    })}
+                    {cellEntries.map(({ cell, col, serialized, isSelected }) => (
+                      <td
+                        key={cell.id}
+                        onClick={(e) => {
+                          if (!onCellFilterClick || !col) return;
+                          e.stopPropagation();
+                          onCellFilterClick(
+                            {
+                              datasetId: col.datasetId,
+                              column: col.column,
+                            },
+                            serialized,
+                          );
+                        }}
+                        title={
+                          onCellFilterClick && col
+                            ? `Click to cross-filter by ${col.label} = ${serialized ?? "(Blank)"}`
+                            : undefined
+                        }
+                        className={`max-w-xs truncate whitespace-nowrap border-r border-slate-800/40 px-3 py-1.5 last:border-r-0 ${
+                          onCellFilterClick
+                            ? "cursor-pointer hover:bg-sky-500/15"
+                            : ""
+                        } ${
+                          isSelected
+                            ? "bg-sky-500/25 ring-1 ring-inset ring-sky-400/60"
+                            : ""
+                        }`}
+                      >
+                        <table.FlexRender cell={cell} />
+                      </td>
+                    ))}
                   </tr>
                 );
               })

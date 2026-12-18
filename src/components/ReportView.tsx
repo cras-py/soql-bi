@@ -31,6 +31,12 @@ interface ReportViewProps {
   datasets: DatasetSummary[];
   warnings?: SchemaDriftWarning[];
   dataVersion: number;
+  pageFiltersByKey?: Record<string, CrossFilter[]>;
+  onChangePageFilters?: (
+    updater: (
+      prev: Record<string, CrossFilter[]>,
+    ) => Record<string, CrossFilter[]>,
+  ) => void;
   onCreateReport: (name: string) => Promise<Report>;
   onDeleteReport: (reportId: string) => Promise<void>;
   onCreatePage: (reportId: string, name: string) => Promise<string>;
@@ -57,6 +63,8 @@ export function ReportView({
   datasets,
   warnings = [],
   dataVersion,
+  pageFiltersByKey: controlledFilters,
+  onChangePageFilters,
   onCreateReport,
   onDeleteReport,
   onCreatePage,
@@ -77,9 +85,12 @@ export function ReportView({
   const [activeBarWell, setActiveBarWell] = useState<BarWell>("dimension");
   const [newReportName, setNewReportName] = useState("Sales Overview");
   const [error, setError] = useState<string | null>(null);
-  const [pageFiltersByKey, setPageFiltersByKey] = useState<
+  const [localFiltersByKey, setLocalFiltersByKey] = useState<
     Record<string, CrossFilter[]>
   >({});
+
+  const pageFiltersByKey = controlledFilters ?? localFiltersByKey;
+  const updatePageFilters = onChangePageFilters ?? setLocalFiltersByKey;
 
   const activeReport =
     reports.find((r) => r.id === selectedReportId) ?? reports[0] ?? null;
@@ -93,12 +104,24 @@ export function ReportView({
   const pageFilterKey =
     activeReport && activePage ? `${activeReport.id}:${activePage.id}` : "";
   const activePageFilters = pageFilterKey
-    ? (pageFiltersByKey[pageFilterKey] ?? [])
+    ? (pageFiltersByKey[pageFilterKey] ?? []).filter((f) => {
+        const sourceVisual = activePage?.visuals.find(
+          (v) => v.id === f.sourceVisualId,
+        );
+        if (!sourceVisual) return false;
+        if (resolveFieldMeta(datasets, f.field).missing) return false;
+        if (sourceVisual.config.kind === "barChart") {
+          return fieldRefMatches(f.field, sourceVisual.config.dimension);
+        }
+        return sourceVisual.config.columns.some((c) =>
+          fieldRefMatches(c, f.field),
+        );
+      })
     : [];
 
   const handleToggleCrossFilter = (nextFilter: CrossFilter) => {
     if (!pageFilterKey) return;
-    setPageFiltersByKey((prev) => {
+    updatePageFilters((prev) => {
       const current = prev[pageFilterKey] ?? [];
       const existing = current.find(
         (f) => f.sourceVisualId === nextFilter.sourceVisualId,
@@ -121,7 +144,7 @@ export function ReportView({
 
   const handleRemoveCrossFilter = (sourceVisualId: string) => {
     if (!pageFilterKey) return;
-    setPageFiltersByKey((prev) => ({
+    updatePageFilters((prev) => ({
       ...prev,
       [pageFilterKey]: (prev[pageFilterKey] ?? []).filter(
         (f) => f.sourceVisualId !== sourceVisualId,
@@ -131,7 +154,7 @@ export function ReportView({
 
   const handleClearPageFilters = () => {
     if (!pageFilterKey) return;
-    setPageFiltersByKey((prev) => ({ ...prev, [pageFilterKey]: [] }));
+    updatePageFilters((prev) => ({ ...prev, [pageFilterKey]: [] }));
   };
 
   // Keep a ref synced only when selectedVisual prop updates so rapid blur+click updates merge cleanly.
@@ -174,6 +197,15 @@ export function ReportView({
   const handleDeleteReport = async (reportId: string) => {
     await runGuarded(async () => {
       await onDeleteReport(reportId);
+      updatePageFilters((prev) => {
+        const next: Record<string, CrossFilter[]> = {};
+        for (const [key, list] of Object.entries(prev)) {
+          if (!key.startsWith(`${reportId}:`)) {
+            next[key] = list;
+          }
+        }
+        return next;
+      });
       setSelectedVisualId(null);
     });
   };
@@ -193,6 +225,11 @@ export function ReportView({
   const handleDeletePage = async (reportId: string, pageId: string) => {
     await runGuarded(async () => {
       await onDeletePage(reportId, pageId);
+      updatePageFilters((prev) => {
+        const next = { ...prev };
+        delete next[`${reportId}:${pageId}`];
+        return next;
+      });
       if (selectedPageId === pageId) {
         setSelectedVisualId(null);
       }
@@ -249,6 +286,24 @@ export function ReportView({
       config: patch.config ?? base.config,
     };
     latestVisualRef.current = merged;
+    if (patch.config && pageFilterKey) {
+      updatePageFilters((prev) => {
+        const current = prev[pageFilterKey] ?? [];
+        const own = current.find((f) => f.sourceVisualId === merged.id);
+        if (!own) return prev;
+        const stillValid =
+          merged.config.kind === "barChart"
+            ? fieldRefMatches(own.field, merged.config.dimension)
+            : merged.config.columns.some((c) => fieldRefMatches(c, own.field));
+        if (stillValid) return prev;
+        return {
+          ...prev,
+          [pageFilterKey]: current.filter(
+            (f) => f.sourceVisualId !== merged.id,
+          ),
+        };
+      });
+    }
     await runGuarded(async () => {
       await onSaveVisual(activeReport.id, activePage.id, {
         id: merged.id,

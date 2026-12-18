@@ -260,13 +260,22 @@ pub fn build_join_plan(
 pub struct FilterSqlClause {
     pub where_sql: String,
     pub params: Vec<String>,
+    pub applied_count: usize,
 }
 
+#[derive(Debug, Clone, Copy)]
 struct PropagationHop<'a> {
     relationship_id: &'a str,
     next_dataset_id: &'a str,
     source_key_col: &'a str,
     target_key_col: &'a str,
+    is_forward: bool,
+}
+
+#[derive(Default)]
+struct FilterTreeNode<'a> {
+    direct_predicates: Vec<(String, Option<String>)>,
+    upstream_children: HashMap<&'a str, PropagationHop<'a>>,
 }
 
 /// Translates Page-scoped `CrossFilter`s into a parameterized DuckDB `WHERE` clause
@@ -276,8 +285,9 @@ struct PropagationHop<'a> {
 /// - `Single`: filters flow `from → to` (`1 → many`) only.
 /// - `Bidirectional`: filters flow in both directions without bouncing back across the same Relationship.
 ///
-/// Multi-hop and reverse (`Bidirectional`) hops compile into nested `IN (SELECT ...)` semi-joins
-/// so sibling Visuals never suffer row fan-out or double-counting.
+/// Filters traversing shared upstream Datasets are combined inside the same subquery tree
+/// so multiple filters on a many-side Dataset never produce false-positive intersections,
+/// and semi-joins (`IN (SELECT ...)`) prevent row fan-out or double-counting.
 pub fn build_filter_clause(
     datasets: &HashMap<String, DatasetTableRef<'_>>,
     relationships: &[Relationship],
@@ -285,8 +295,11 @@ pub fn build_filter_clause(
     filters: &[CrossFilter],
     current_visual_id: &str,
 ) -> FilterSqlClause {
-    let mut predicates: Vec<String> = Vec::new();
-    let mut params: Vec<String> = Vec::new();
+    let mut root_predicates: Vec<String> = Vec::new();
+    let mut root_params: Vec<String> = Vec::new();
+    let mut applied_count: usize = 0;
+
+    let mut tree: HashMap<&str, FilterTreeNode<'_>> = HashMap::new();
 
     for filter in filters {
         if !filter.source_visual_id.is_empty() && filter.source_visual_id == current_visual_id {
@@ -305,15 +318,15 @@ pub fn build_filter_clause(
 
         // Fast path: if the filtered Dataset is already joined into this Visual's `many → 1`
         // JoinPlan (including the grain `t0` itself), predicate directly on that alias.
-        // This also matches orphan `(Blank)` rows produced by `LEFT JOIN`.
         if let Ok(alias) = plan.alias_for(&filter.field.dataset_id) {
             let col_expr = format!("{alias}.{}", quote_ident(&filter_col.name));
             let (pred, bound) =
                 build_value_predicate(&col_expr, filter_col, filter.value.as_deref());
-            predicates.push(pred);
+            root_predicates.push(pred);
             if let Some(val) = bound {
-                params.push(val);
+                root_params.push(val);
             }
+            applied_count += 1;
             continue;
         }
 
@@ -324,70 +337,205 @@ pub fn build_filter_clause(
             plan.base_dataset_id(),
             relationships,
         ) else {
-            // No active propagation path (e.g., blocked by single-direction edge or unrelated branch).
+            // No active propagation path (e.g., blocked by single-direction Relationship or unrelated branch).
             continue;
         };
 
-        // Build nested semi-join starting from the filter's Dataset (`D_0`) up to `t0` (`D_k`).
-        let base_col_expr = quote_ident(&filter_col.name);
-        let (mut current_where, bound) =
-            build_value_predicate(&base_col_expr, filter_col, filter.value.as_deref());
-
-        let mut source_ds_id = filter.field.dataset_id.as_str();
-        let mut valid_chain = true;
-        let mut final_predicate: Option<String> = None;
-
-        for (idx, hop) in hops.iter().enumerate() {
-            let (Some(src_entry), Some(dst_entry)) = (
-                datasets.get(source_ds_id),
-                datasets.get(hop.next_dataset_id),
-            ) else {
-                valid_chain = false;
-                break;
-            };
-            let (Ok(src_key), Ok(dst_key)) = (
-                resolve_dataset_column(src_entry.summary, hop.source_key_col),
-                resolve_dataset_column(dst_entry.summary, hop.target_key_col),
-            ) else {
-                valid_chain = false;
-                break;
-            };
-
-            let src_table = quote_ident(src_entry.duckdb_table_name);
-            let src_key_ident = quote_ident(&src_key.name);
-            let dst_key_ident = quote_ident(&dst_key.name);
-
-            let is_last = idx + 1 == hops.len();
-            if is_last {
-                final_predicate = Some(format!(
-                    "t0.{dst_key_ident} IN (SELECT {src_key_ident} FROM {src_table} WHERE {current_where})"
-                ));
-            } else {
-                current_where = format!(
-                    "{dst_key_ident} IN (SELECT {src_key_ident} FROM {src_table} WHERE {current_where})"
-                );
-            }
-            source_ds_id = hop.next_dataset_id;
+        if !validate_hop_chain(filter.field.dataset_id.as_str(), &hops, datasets) {
+            continue;
         }
 
-        if valid_chain {
-            if let Some(pred) = final_predicate {
-                predicates.push(pred);
-                if let Some(val) = bound {
-                    params.push(val);
-                }
+        // Special handling for `(Blank)` / `NULL` propagating along a pure forward `1 → many` chain
+        // so orphan child rows (whose parent key is NULL or unmatched) match consistently with `LEFT JOIN`.
+        if filter.value.is_none() && hops.iter().all(|h| h.is_forward) {
+            if let Some(pred) = build_forward_blank_predicate(
+                filter.field.dataset_id.as_str(),
+                filter_col,
+                &hops,
+                datasets,
+            ) {
+                root_predicates.push(pred);
+                applied_count += 1;
+                continue;
+            }
+        }
+
+        let base_col_expr = quote_ident(&filter_col.name);
+        let pred = build_value_predicate(&base_col_expr, filter_col, filter.value.as_deref());
+        tree.entry(filter_entry.summary.id.as_str())
+            .or_default()
+            .direct_predicates
+            .push(pred);
+
+        let mut src_id = filter_entry.summary.id.as_str();
+        for hop in hops {
+            tree.entry(hop.next_dataset_id)
+                .or_default()
+                .upstream_children
+                .entry(src_id)
+                .or_insert(hop);
+            src_id = hop.next_dataset_id;
+        }
+        applied_count += 1;
+    }
+
+    if let Some(root_node) = tree.get(plan.base_dataset_id()) {
+        let mut children: Vec<(&str, PropagationHop<'_>)> = root_node
+            .upstream_children
+            .iter()
+            .map(|(&id, &h)| (id, h))
+            .collect();
+        children.sort_by_key(|(id, _)| *id);
+        for (child_id, hop) in children {
+            if let Some((pred, mut child_params)) =
+                compile_filter_subtree(child_id, hop, true, &tree, datasets)
+            {
+                root_predicates.push(pred);
+                root_params.append(&mut child_params);
             }
         }
     }
 
-    if predicates.is_empty() {
+    if root_predicates.is_empty() {
         FilterSqlClause::default()
     } else {
         FilterSqlClause {
-            where_sql: format!(" WHERE {}", predicates.join(" AND ")),
-            params,
+            where_sql: format!(" WHERE {}", root_predicates.join(" AND ")),
+            params: root_params,
+            applied_count,
         }
     }
+}
+
+fn validate_hop_chain(
+    start_ds_id: &str,
+    hops: &[PropagationHop<'_>],
+    datasets: &HashMap<String, DatasetTableRef<'_>>,
+) -> bool {
+    let mut src_id = start_ds_id;
+    for hop in hops {
+        let (Some(src_entry), Some(dst_entry)) =
+            (datasets.get(src_id), datasets.get(hop.next_dataset_id))
+        else {
+            return false;
+        };
+        if resolve_dataset_column(src_entry.summary, hop.source_key_col).is_err()
+            || resolve_dataset_column(dst_entry.summary, hop.target_key_col).is_err()
+        {
+            return false;
+        }
+        src_id = hop.next_dataset_id;
+    }
+    true
+}
+
+fn build_forward_blank_predicate(
+    start_ds_id: &str,
+    filter_col: &DatasetColumn,
+    hops: &[PropagationHop<'_>],
+    datasets: &HashMap<String, DatasetTableRef<'_>>,
+) -> Option<String> {
+    let mut non_null_subquery: Option<String> = None;
+    let mut src_id = start_ds_id;
+
+    for (idx, hop) in hops.iter().enumerate() {
+        let src_entry = datasets.get(src_id)?;
+        let dst_entry = datasets.get(hop.next_dataset_id)?;
+        let src_key = resolve_dataset_column(src_entry.summary, hop.source_key_col).ok()?;
+        let dst_key = resolve_dataset_column(dst_entry.summary, hop.target_key_col).ok()?;
+
+        let src_table = quote_ident(src_entry.duckdb_table_name);
+        let src_key_ident = quote_ident(&src_key.name);
+        let dst_key_ident = quote_ident(&dst_key.name);
+
+        let subq = match non_null_subquery {
+            None => {
+                let col_ident = quote_ident(&filter_col.name);
+                format!(
+                    "SELECT {src_key_ident} FROM {src_table} WHERE {src_key_ident} IS NOT NULL AND {col_ident} IS NOT NULL"
+                )
+            }
+            Some(prev_subq) => {
+                let prev_hop = &hops[idx - 1];
+                let prev_dst_key =
+                    resolve_dataset_column(src_entry.summary, prev_hop.target_key_col).ok()?;
+                let prev_dst_ident = quote_ident(&prev_dst_key.name);
+                format!(
+                    "SELECT {src_key_ident} FROM {src_table} WHERE {src_key_ident} IS NOT NULL AND {prev_dst_ident} IN ({prev_subq})"
+                )
+            }
+        };
+
+        if idx + 1 == hops.len() {
+            return Some(format!(
+                "(t0.{dst_key_ident} IS NULL OR t0.{dst_key_ident} NOT IN ({subq}))"
+            ));
+        }
+
+        non_null_subquery = Some(subq);
+        src_id = hop.next_dataset_id;
+    }
+
+    None
+}
+
+fn compile_filter_subtree(
+    child_ds_id: &str,
+    hop_into_parent: PropagationHop<'_>,
+    parent_is_root: bool,
+    tree: &HashMap<&str, FilterTreeNode<'_>>,
+    datasets: &HashMap<String, DatasetTableRef<'_>>,
+) -> Option<(String, Vec<String>)> {
+    let child_entry = datasets.get(child_ds_id)?;
+    let parent_entry = datasets.get(hop_into_parent.next_dataset_id)?;
+    let src_key =
+        resolve_dataset_column(child_entry.summary, hop_into_parent.source_key_col).ok()?;
+    let dst_key =
+        resolve_dataset_column(parent_entry.summary, hop_into_parent.target_key_col).ok()?;
+
+    let mut child_preds: Vec<String> = Vec::new();
+    let mut child_params: Vec<String> = Vec::new();
+
+    if let Some(node) = tree.get(child_ds_id) {
+        for (pred, bound) in &node.direct_predicates {
+            child_preds.push(pred.clone());
+            if let Some(val) = bound {
+                child_params.push(val.clone());
+            }
+        }
+        let mut grand_children: Vec<(&str, PropagationHop<'_>)> = node
+            .upstream_children
+            .iter()
+            .map(|(&id, &h)| (id, h))
+            .collect();
+        grand_children.sort_by_key(|(id, _)| *id);
+        for (gc_id, gc_hop) in grand_children {
+            if let Some((gc_pred, mut gc_params)) =
+                compile_filter_subtree(gc_id, gc_hop, false, tree, datasets)
+            {
+                child_preds.push(gc_pred);
+                child_params.append(&mut gc_params);
+            }
+        }
+    }
+
+    if child_preds.is_empty() {
+        return None;
+    }
+
+    let child_table = quote_ident(child_entry.duckdb_table_name);
+    let src_key_ident = quote_ident(&src_key.name);
+    let dst_key_expr = if parent_is_root {
+        format!("t0.{}", quote_ident(&dst_key.name))
+    } else {
+        quote_ident(&dst_key.name)
+    };
+
+    let sql = format!(
+        "{dst_key_expr} IN (SELECT {src_key_ident} FROM {child_table} WHERE {})",
+        child_preds.join(" AND ")
+    );
+    Some((sql, child_params))
 }
 
 fn build_value_predicate(
@@ -431,6 +579,7 @@ fn find_filter_propagation_path<'a>(
                 next_dataset_id: rel.to_dataset_id.as_str(),
                 source_key_col: rel.from_column.as_str(),
                 target_key_col: rel.to_column.as_str(),
+                is_forward: true,
             });
         if rel.filter_direction == FilterDirection::Bidirectional {
             adj.entry(rel.to_dataset_id.as_str())
@@ -440,6 +589,7 @@ fn find_filter_propagation_path<'a>(
                     next_dataset_id: rel.from_dataset_id.as_str(),
                     source_key_col: rel.to_column.as_str(),
                     target_key_col: rel.from_column.as_str(),
+                    is_forward: false,
                 });
         }
     }
@@ -471,21 +621,11 @@ fn dfs_filter_path<'a>(
         }
         let next = hop.next_dataset_id;
         if next == target {
-            path.push(PropagationHop {
-                relationship_id: hop.relationship_id,
-                next_dataset_id: hop.next_dataset_id,
-                source_key_col: hop.source_key_col,
-                target_key_col: hop.target_key_col,
-            });
+            path.push(*hop);
             return true;
         }
         if visited.insert(next) {
-            path.push(PropagationHop {
-                relationship_id: hop.relationship_id,
-                next_dataset_id: hop.next_dataset_id,
-                source_key_col: hop.source_key_col,
-                target_key_col: hop.target_key_col,
-            });
+            path.push(*hop);
             if dfs_filter_path(next, target, Some(hop.relationship_id), adj, visited, path) {
                 return true;
             }

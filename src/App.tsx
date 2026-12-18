@@ -34,6 +34,7 @@ import {
   saveVisual,
   updateQuery,
   updateRelationship,
+  type CrossFilter,
   type DataModelSnapshot,
   type DatasetPreview,
   type DiscoveredSfOrg,
@@ -105,6 +106,9 @@ export function App() {
 
   const [reports, setReports] = useState<Report[]>([]);
   const [dataVersion, setDataVersion] = useState(0);
+  const [pageFiltersByKey, setPageFiltersByKey] = useState<
+    Record<string, CrossFilter[]>
+  >({});
 
   const schemaCacheRef = useRef<OrgSchemaCache | null>(null);
   if (!schemaCacheRef.current) {
@@ -653,6 +657,8 @@ export function App() {
                 datasets={snapshot.datasets}
                 warnings={snapshot.warnings}
                 dataVersion={dataVersion}
+                pageFiltersByKey={pageFiltersByKey}
+                onChangePageFilters={setPageFiltersByKey}
                 onCreateReport={handleCreateReport}
                 onDeleteReport={handleDeleteReport}
                 onCreatePage={handleCreatePage}

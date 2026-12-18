@@ -240,6 +240,7 @@ export type VisualData =
       totalRows: number;
       offset: number;
       limit: number;
+      appliedFilterCount?: number;
     }
   | {
       kind: "barChart";
@@ -247,6 +248,7 @@ export type VisualData =
       valueLabel: string;
       categories: string[];
       values: Array<number | null>;
+      appliedFilterCount?: number;
     };
 
 export async function getEngineHealth(): Promise<EngineHealth> {
