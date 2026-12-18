@@ -651,6 +651,7 @@ export function App() {
               <ReportView
                 reports={reports}
                 datasets={snapshot.datasets}
+                warnings={snapshot.warnings}
                 dataVersion={dataVersion}
                 onCreateReport={handleCreateReport}
                 onDeleteReport={handleDeleteReport}

@@ -21,7 +21,6 @@ struct JoinStep {
 
 #[derive(Debug, Clone)]
 pub struct JoinPlan {
-    pub base_dataset_id: String,
     base_duckdb_table: String,
     aliases: HashMap<String, String>,
     joins: Vec<JoinStep>,
@@ -78,7 +77,7 @@ pub fn resolve_dataset_column<'a>(
 
 /// Plans a non-fan-out DuckDB join tree over Data Model `Relationships` (`from` = 1-side,
 /// `to` = many-side). Every hop follows `many → 1` (`LEFT JOIN`) from the grain `Dataset`
-/// so aggregated measures are never double-counted and column names never collide across tables.
+/// so aggregated value fields are never double-counted and column names never collide across Datasets.
 pub fn build_join_plan(
     datasets: &HashMap<String, DatasetTableRef<'_>>,
     relationships: &[Relationship],
@@ -141,6 +140,13 @@ pub fn build_join_plan(
                                 dataset_name(target_id),
                             )));
                         }
+                        if are_connected_undirected(grain_id, target_id, relationships) {
+                            return Err(CoreError::InvalidVisual(format!(
+                                "Cannot aggregate `{}` by `{}` directly because they sit on separate many-to-many branches in the Data Model (ambiguous grain).",
+                                dataset_name(grain_id),
+                                dataset_name(target_id),
+                            )));
+                        }
                         return Err(CoreError::InvalidVisual(format!(
                             "No Relationship path connects `{}` to `{}` in the Data Model. Add a Relationship in the Data Model view to combine fields across these Datasets.",
                             dataset_name(grain_id),
@@ -159,9 +165,9 @@ pub fn build_join_plan(
             (grain_id, paths)
         }
         None => {
-            // Table / row-level Visual: find a single grain Dataset among the referenced Datasets
+            // Table / row-level Visual: find a unique grain Dataset among the referenced Datasets
             // that can reach every other referenced Dataset via a unique many → 1 path.
-            let mut chosen: Option<(&str, Vec<Vec<&Relationship>>)> = None;
+            let mut candidates: Vec<(&str, Vec<Vec<&Relationship>>)> = Vec::new();
             for &candidate in &unique_required {
                 let mut candidate_paths = Vec::new();
                 let mut ok = true;
@@ -178,21 +184,19 @@ pub fn build_join_plan(
                     }
                 }
                 if ok {
-                    chosen = Some((candidate, candidate_paths));
-                    break;
+                    candidates.push((candidate, candidate_paths));
                 }
             }
 
-            match chosen {
-                Some(found) => found,
-                None => {
-                    let names: Vec<String> =
-                        unique_required.iter().map(|id| dataset_name(id)).collect();
-                    return Err(CoreError::InvalidVisual(format!(
-                        "Cannot combine fields from {} in a single Visual: no unique many → 1 Relationship path links them to a common grain Dataset. Add or review Relationships in the Data Model view.",
-                        names.join(", ")
-                    )));
-                }
+            if candidates.len() == 1 {
+                candidates.into_iter().next().unwrap()
+            } else {
+                let names: Vec<String> =
+                    unique_required.iter().map(|id| dataset_name(id)).collect();
+                return Err(CoreError::InvalidVisual(format!(
+                    "Cannot combine fields from {} in a single Visual: no unique many → 1 Relationship path links them to a common grain Dataset. Add or review Relationships in the Data Model view.",
+                    names.join(", ")
+                )));
             }
         }
     };
@@ -239,11 +243,41 @@ pub fn build_join_plan(
     }
 
     Ok(JoinPlan {
-        base_dataset_id: base_id.to_string(),
         base_duckdb_table: base_entry.duckdb_table_name.to_string(),
         aliases,
         joins,
     })
+}
+
+fn are_connected_undirected(start: &str, target: &str, relationships: &[Relationship]) -> bool {
+    if start == target {
+        return true;
+    }
+    let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
+    for rel in relationships {
+        adj.entry(rel.from_dataset_id.as_str())
+            .or_default()
+            .push(rel.to_dataset_id.as_str());
+        adj.entry(rel.to_dataset_id.as_str())
+            .or_default()
+            .push(rel.from_dataset_id.as_str());
+    }
+    let mut visited: HashSet<&str> = HashSet::new();
+    let mut stack: Vec<&str> = vec![start];
+    visited.insert(start);
+    while let Some(node) = stack.pop() {
+        if let Some(neighbors) = adj.get(node) {
+            for &next in neighbors {
+                if next == target {
+                    return true;
+                }
+                if visited.insert(next) {
+                    stack.push(next);
+                }
+            }
+        }
+    }
+    false
 }
 
 fn find_many_to_one_paths<'a>(
@@ -277,10 +311,10 @@ fn dfs_many_to_one<'a>(
     if results.len() >= 2 {
         return;
     }
-    let Some(edges) = many_to_one.get(current) else {
+    let Some(rels) = many_to_one.get(current) else {
         return;
     };
-    for &rel in edges {
+    for &rel in rels {
         let next = rel.from_dataset_id.as_str();
         if next == target {
             let mut full = path.clone();

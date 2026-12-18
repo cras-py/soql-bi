@@ -1,16 +1,17 @@
 import { useState } from "react";
-import type { DatasetColumn, DatasetSummary, FieldRef, Visual } from "../lib/ipc";
-import { fieldRefMatches, isNumericDuckDbType } from "../lib/visualFields";
+import type { DatasetSummary, FieldRef, Visual } from "../lib/ipc";
+import {
+  fieldRefMatches,
+  isNumericDuckDbType,
+  type BarWell,
+  type DatasetField,
+} from "../lib/visualFields";
 
 interface DataFieldsPaneProps {
   datasets: DatasetSummary[];
   selectedVisual: Visual | null;
-  onQuickAssignField: (field: FieldRef, col: DatasetColumn) => void;
-  onAssignBarWell: (
-    well: "dimension" | "valueField",
-    field: FieldRef,
-    col: DatasetColumn,
-  ) => void;
+  onQuickAssignField: (target: DatasetField) => void;
+  onAssignBarWell: (well: BarWell, target: DatasetField) => void;
   onToggleTableColumn: (field: FieldRef) => void;
 }
 
@@ -44,6 +45,22 @@ export function DataFieldsPane({
     setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
+  const filteredDatasets = datasets
+    .map((ds) => {
+      const matchingCols = query
+        ? ds.columns.filter((c) => {
+            const qualified = `${ds.name}.${c.name}`.toLowerCase();
+            return (
+              c.name.toLowerCase().includes(query) ||
+              ds.name.toLowerCase().includes(query) ||
+              qualified.includes(query)
+            );
+          })
+        : ds.columns;
+      return { ds, matchingCols };
+    })
+    .filter(({ matchingCols }) => !query || matchingCols.length > 0);
+
   return (
     <aside
       aria-label="Data fields pane"
@@ -69,19 +86,13 @@ export function DataFieldsPane({
             Run a Query in the Queries view to load Datasets into your Data
             Model.
           </p>
+        ) : filteredDatasets.length === 0 ? (
+          <p className="p-3 text-center text-[11px] text-slate-500">
+            No matching fields for &ldquo;{search.trim()}&rdquo;.
+          </p>
         ) : (
           <div className="space-y-1.5">
-            {datasets.map((ds) => {
-              const matchingCols = query
-                ? ds.columns.filter(
-                    (c) =>
-                      c.name.toLowerCase().includes(query) ||
-                      ds.name.toLowerCase().includes(query),
-                  )
-                : ds.columns;
-              if (query && matchingCols.length === 0) {
-                return null;
-              }
+            {filteredDatasets.map(({ ds, matchingCols }) => {
               const isOpen = query ? true : !collapsed[ds.id];
 
               return (
@@ -101,7 +112,7 @@ export function DataFieldsPane({
                       {ds.name}
                     </span>
                     <span className="shrink-0 font-mono text-[10px] text-slate-500">
-                      {ds.columns.length}
+                      {matchingCols.length}
                     </span>
                   </button>
 
@@ -112,6 +123,7 @@ export function DataFieldsPane({
                           datasetId: ds.id,
                           column: col.name,
                         };
+                        const target: DatasetField = { field: ref, column: col };
                         const badge = columnTypeBadge(col.duckdbType);
                         const barConfig =
                           selectedVisual?.config.kind === "barChart"
@@ -150,7 +162,7 @@ export function DataFieldsPane({
                                 if (tableConfig) {
                                   onToggleTableColumn(ref);
                                 } else {
-                                  onQuickAssignField(ref, col);
+                                  onQuickAssignField(target);
                                 }
                               }}
                               className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
@@ -184,7 +196,7 @@ export function DataFieldsPane({
                                   title={`Bind ${ds.name}.${col.name} to X-Axis (Dimension)`}
                                   aria-label={`Set ${ds.name}.${col.name} as X-Axis`}
                                   onClick={() =>
-                                    onAssignBarWell("dimension", ref, col)
+                                    onAssignBarWell("dimension", target)
                                   }
                                   className={`rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
                                     isDim
@@ -199,7 +211,7 @@ export function DataFieldsPane({
                                   title={`Bind ${ds.name}.${col.name} to Y-Axis (Value)`}
                                   aria-label={`Set ${ds.name}.${col.name} as Y-Axis`}
                                   onClick={() =>
-                                    onAssignBarWell("valueField", ref, col)
+                                    onAssignBarWell("valueField", target)
                                   }
                                   className={`rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
                                     isVal

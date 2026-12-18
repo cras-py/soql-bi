@@ -9,6 +9,7 @@ import type {
   SortDirection,
   VisualTableColumn,
 } from "../lib/ipc";
+import { fieldRefMatches } from "../lib/visualFields";
 
 interface TableVisualProps {
   columns: VisualTableColumn[];
@@ -44,10 +45,7 @@ export function TableVisual({
         columnHelper.accessor((row) => row[idx], {
           id: `${idx}-${col.datasetId}-${col.column}`,
           header: () => {
-            const isSorted =
-              sortBy !== null &&
-              sortBy.datasetId === col.datasetId &&
-              sortBy.column.toLowerCase() === col.column.toLowerCase();
+            const isSorted = fieldRefMatches(sortBy, col);
             return (
               <button
                 type="button"

@@ -185,6 +185,8 @@ export type VisualConfig =
       limit: number;
     };
 
+export type VisualKind = VisualConfig["kind"];
+
 export interface Visual {
   id: string;
   title: string;

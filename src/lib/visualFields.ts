@@ -1,9 +1,21 @@
 import type {
+  DatasetColumn,
   DatasetSummary,
   FieldRef,
   Visual,
   VisualConfig,
+  VisualKind,
 } from "./ipc";
+
+export type BarWell = "dimension" | "valueField";
+
+export interface DatasetField {
+  field: FieldRef;
+  column: DatasetColumn;
+}
+
+export type TableVisualConfig = Extract<VisualConfig, { kind: "table" }>;
+export type BarChartVisualConfig = Extract<VisualConfig, { kind: "barChart" }>;
 
 export function isNumericDuckDbType(duckdbType: string): boolean {
   const upper = duckdbType.toUpperCase();
@@ -62,9 +74,83 @@ export function resolveFieldMeta(
   };
 }
 
+export function toggleTableColumn(
+  config: TableVisualConfig,
+  field: FieldRef,
+): TableVisualConfig {
+  const exists = config.columns.some((c) => fieldRefMatches(c, field));
+  if (exists) {
+    return removeTableColumn(config, field);
+  }
+  return {
+    ...config,
+    columns: [...config.columns, field],
+  };
+}
+
+export function removeTableColumn(
+  config: TableVisualConfig,
+  field: FieldRef,
+): TableVisualConfig {
+  return {
+    ...config,
+    columns: config.columns.filter((c) => !fieldRefMatches(c, field)),
+    sortBy: fieldRefMatches(config.sortBy, field) ? null : config.sortBy,
+  };
+}
+
+export function moveTableColumn(
+  config: TableVisualConfig,
+  index: number,
+  delta: number,
+): TableVisualConfig {
+  const nextIdx = index + delta;
+  if (nextIdx < 0 || nextIdx >= config.columns.length) {
+    return config;
+  }
+  const nextCols = [...config.columns];
+  const [moved] = nextCols.splice(index, 1);
+  nextCols.splice(nextIdx, 0, moved);
+  return { ...config, columns: nextCols };
+}
+
+export function toggleTableSort(
+  config: TableVisualConfig,
+  field: FieldRef,
+): TableVisualConfig {
+  const isSame = fieldRefMatches(config.sortBy, field);
+  const nextDirection =
+    isSame && config.sortDirection === "desc" ? "asc" : "desc";
+  return {
+    ...config,
+    sortBy: field,
+    sortDirection: nextDirection,
+  };
+}
+
+export function assignBarWellField(
+  config: BarChartVisualConfig,
+  well: BarWell,
+  target: DatasetField,
+): BarChartVisualConfig {
+  if (well === "dimension") {
+    return { ...config, dimension: target.field };
+  }
+  const isNum = isNumericDuckDbType(target.column.duckdbType);
+  return {
+    ...config,
+    valueField: target.field,
+    aggregation: isNum
+      ? config.aggregation === "count"
+        ? "sum"
+        : config.aggregation
+      : "count",
+  };
+}
+
 export function convertVisualKind(
   visual: Visual,
-  nextKind: "barChart" | "table",
+  nextKind: VisualKind,
   datasets: DatasetSummary[],
 ): VisualConfig {
   if (visual.config.kind === nextKind) {

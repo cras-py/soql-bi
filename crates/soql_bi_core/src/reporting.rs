@@ -30,6 +30,10 @@ impl FieldRef {
     pub fn matches(&self, other: &Self) -> bool {
         self.dataset_id == other.dataset_id && self.column.eq_ignore_ascii_case(&other.column)
     }
+
+    pub fn is_non_empty(&self) -> bool {
+        !self.dataset_id.trim().is_empty() && !self.column.trim().is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -140,10 +144,7 @@ impl VisualConfig {
     pub fn referenced_fields(&self) -> Vec<&FieldRef> {
         let mut refs: Vec<&FieldRef> = Vec::new();
         fn push_unique<'a>(refs: &mut Vec<&'a FieldRef>, field: &'a FieldRef) {
-            if !field.dataset_id.trim().is_empty()
-                && !field.column.trim().is_empty()
-                && !refs.iter().any(|existing| existing.matches(field))
-            {
+            if field.is_non_empty() && !refs.iter().any(|existing| existing.matches(field)) {
                 refs.push(field);
             }
         }
@@ -261,6 +262,17 @@ pub fn execute_visual_query(
     }
 }
 
+fn resolve_field_ref<'a>(
+    datasets: &'a HashMap<String, DatasetTableRef<'a>>,
+    field_ref: &FieldRef,
+) -> Result<(&'a DatasetSummary, &'a DatasetColumn), CoreError> {
+    let entry = datasets
+        .get(&field_ref.dataset_id)
+        .ok_or_else(|| CoreError::DatasetNotFound(field_ref.dataset_id.clone()))?;
+    let col = resolve_dataset_column(entry.summary, &field_ref.column)?;
+    Ok((entry.summary, col))
+}
+
 fn validate_bar_chart_aggregation(
     value_col: &DatasetColumn,
     aggregation: Aggregation,
@@ -295,50 +307,51 @@ fn execute_table_visual(
         unreachable!("execute_table_visual requires VisualConfig::Table");
     };
 
-    if columns.is_empty() {
+    let valid_columns: Vec<&FieldRef> = columns.iter().filter(|f| f.is_non_empty()).collect();
+    if valid_columns.is_empty() {
         return Ok(VisualData::Incomplete {
-            message: "Select one or more fields from the Data pane on the right to populate this Table Visual.".into(),
+            message: "Add one or more fields to populate this Table Visual.".into(),
         });
     }
 
     let limit = (*page_size).clamp(1, 500);
-    let active_sort = sort_by
-        .as_ref()
-        .filter(|f| !f.dataset_id.trim().is_empty() && !f.column.trim().is_empty());
-
-    let mut required_datasets: Vec<&str> = Vec::new();
-    for field in columns {
-        required_datasets.push(field.dataset_id.as_str());
-    }
-    if let Some(sort_field) = active_sort {
-        required_datasets.push(sort_field.dataset_id.as_str());
-    }
+    let active_sort = sort_by.as_ref().filter(|f| f.is_non_empty());
 
     // Resolve all referenced columns before joining so schema drift produces clear errors.
     let mut resolved_cols: Vec<(&FieldRef, &DatasetSummary, &DatasetColumn)> =
-        Vec::with_capacity(columns.len());
+        Vec::with_capacity(valid_columns.len());
     let mut distinct_datasets: HashSet<&str> = HashSet::new();
-    for field in columns {
-        let entry = datasets
-            .get(&field.dataset_id)
-            .ok_or_else(|| CoreError::DatasetNotFound(field.dataset_id.clone()))?;
-        let col = resolve_dataset_column(entry.summary, &field.column)?;
-        distinct_datasets.insert(entry.summary.id.as_str());
-        resolved_cols.push((field, entry.summary, col));
+    let mut column_datasets: Vec<&str> = Vec::with_capacity(valid_columns.len());
+    for &field in &valid_columns {
+        let (ds, col) = resolve_field_ref(datasets, field)?;
+        distinct_datasets.insert(ds.id.as_str());
+        column_datasets.push(field.dataset_id.as_str());
+        resolved_cols.push((field, ds, col));
     }
 
     let resolved_sort = match active_sort {
         Some(sort_field) => {
-            let entry = datasets
-                .get(&sort_field.dataset_id)
-                .ok_or_else(|| CoreError::DatasetNotFound(sort_field.dataset_id.clone()))?;
-            let col = resolve_dataset_column(entry.summary, &sort_field.column)?;
+            let (_ds, col) = resolve_field_ref(datasets, sort_field)?;
             Some((sort_field.dataset_id.as_str(), col))
         }
         None => None,
     };
 
-    let plan = build_join_plan(datasets, relationships, &required_datasets, None)?;
+    // Determine grain strictly from displayed column Datasets so an external sort_by
+    // never silently shifts the Table grain and duplicates rows.
+    let mut required_datasets = column_datasets;
+    let grain_plan = build_join_plan(datasets, relationships, &required_datasets, None)?;
+    let plan = match resolved_sort {
+        Some((sort_ds_id, _)) if !distinct_datasets.contains(sort_ds_id) => {
+            let grain_id = resolved_cols
+                .iter()
+                .find(|(f, _, _)| grain_plan.alias_for(&f.dataset_id).ok() == Some("t0"))
+                .map(|(f, _, _)| f.dataset_id.as_str());
+            required_datasets.push(sort_ds_id);
+            build_join_plan(datasets, relationships, &required_datasets, grain_id)?
+        }
+        _ => grain_plan,
+    };
     let from_sql = plan.from_and_joins_sql();
 
     let total_rows_i64: i64 =
@@ -419,22 +432,18 @@ fn execute_bar_chart_visual(
         unreachable!("execute_bar_chart_visual requires VisualConfig::BarChart");
     };
 
-    let (Some(dim_ref), Some(val_ref)) = (dimension.as_ref(), value_field.as_ref()) else {
+    let (Some(dim_ref), Some(val_ref)) = (
+        dimension.as_ref().filter(|f| f.is_non_empty()),
+        value_field.as_ref().filter(|f| f.is_non_empty()),
+    ) else {
         return Ok(VisualData::Incomplete {
-            message: "Bind both an X-Axis (Dimension) and a Y-Axis (Value) field from the Data pane on the right.".into(),
+            message: "Bind both an X-Axis (Dimension) and a Y-Axis (Value) field to render this Bar Chart Visual.".into(),
         });
     };
 
     let limit = (*limit).clamp(1, 200);
-    let dim_entry = datasets
-        .get(&dim_ref.dataset_id)
-        .ok_or_else(|| CoreError::DatasetNotFound(dim_ref.dataset_id.clone()))?;
-    let val_entry = datasets
-        .get(&val_ref.dataset_id)
-        .ok_or_else(|| CoreError::DatasetNotFound(val_ref.dataset_id.clone()))?;
-
-    let dim_col = resolve_dataset_column(dim_entry.summary, &dim_ref.column)?;
-    let val_col = resolve_dataset_column(val_entry.summary, &val_ref.column)?;
+    let (dim_ds, dim_col) = resolve_field_ref(datasets, dim_ref)?;
+    let (val_ds, val_col) = resolve_field_ref(datasets, val_ref)?;
     validate_bar_chart_aggregation(val_col, *aggregation)?;
 
     // The grain Dataset is the value_field's Dataset so aggregating never double-counts.
@@ -473,17 +482,12 @@ fn execute_bar_chart_visual(
 
     let cross_dataset = dim_ref.dataset_id != val_ref.dataset_id;
     let dimension_label = if cross_dataset {
-        format!("{}.{}", dim_entry.summary.name, dim_col.name)
+        format!("{}.{}", dim_ds.name, dim_col.name)
     } else {
         dim_col.name.clone()
     };
     let value_label = if cross_dataset {
-        format!(
-            "{}({}.{})",
-            aggregation.sql_fn(),
-            val_entry.summary.name,
-            val_col.name
-        )
+        format!("{}({}.{})", aggregation.sql_fn(), val_ds.name, val_col.name)
     } else {
         format!("{}({})", aggregation.sql_fn(), val_col.name)
     };

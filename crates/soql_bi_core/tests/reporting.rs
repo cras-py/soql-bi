@@ -814,7 +814,7 @@ fn executes_multi_hop_cross_dataset_visuals_over_relationships() {
         "unexpected fan-out error: {fanout_err:?}"
     );
 
-    // Chasm protection: combining unrelated many-branches (Cases + Opp Lines) in one Table is rejected
+    // Chasm protection: combining unrelated many-branches (Cases + Opp Lines) in a Table or Bar Chart is rejected cleanly
     let chasm_table = session
         .save_visual(
             &report.id,
@@ -839,6 +839,32 @@ fn executes_multi_hop_cross_dataset_visuals_over_relationships() {
         .query_visual(&report.id, &page_id, &chasm_table.id, 0)
         .expect_err("unrelated many branches must fail cleanly");
     assert!(matches!(chasm_err, CoreError::InvalidVisual(_)));
+
+    let chasm_bar = session
+        .save_visual(
+            &report.id,
+            &page_id,
+            VisualInput {
+                id: None,
+                title: "Chasm Bar Attempt".to_string(),
+                layout: GridLayout::default(),
+                config: VisualConfig::BarChart {
+                    dimension: Some(FieldRef::new(&case_q.id, "Subject")),
+                    value_field: Some(FieldRef::new(&line_q.id, "New_ARR__c")),
+                    aggregation: Aggregation::Sum,
+                    sort_direction: SortDirection::Desc,
+                    limit: 10,
+                },
+            },
+        )
+        .unwrap();
+    let chasm_bar_err = session
+        .query_visual(&report.id, &page_id, &chasm_bar.id, 0)
+        .expect_err("bar chart across sibling many branches must report chasm");
+    assert!(
+        matches!(&chasm_bar_err, CoreError::InvalidVisual(msg) if msg.contains("many-to-many branches")),
+        "expected many-to-many chasm error, got {chasm_bar_err:?}"
+    );
 
     // Cross-Dataset schema drift: dropping Accounts.Name flags the Visuals bound to it
     let drifted_acc_soql = "SELECT Id, AnnualRevenue FROM Account";

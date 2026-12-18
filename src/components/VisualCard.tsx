@@ -221,7 +221,7 @@ export function VisualCard({
               setOffsetState({ scope: queryScopeKey, offset: nextOffset })
             }
           />
-        ) : data?.kind === "barChart" ? (
+        ) : data?.kind === "barChart" && visual.config.kind === "barChart" ? (
           <BarChartVisual
             dimensionLabel={data.dimensionLabel}
             valueLabel={data.valueLabel}

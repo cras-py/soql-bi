@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type {
   Aggregation,
   DatasetSummary,
@@ -6,21 +6,24 @@ import type {
   GridLayout,
   Visual,
   VisualConfig,
+  VisualKind,
 } from "../lib/ipc";
 import {
   fieldRefMatches,
   isNumericDuckDbType,
+  moveTableColumn,
+  removeTableColumn,
   resolveFieldMeta,
+  toggleTableSort,
+  type BarWell,
 } from "../lib/visualFields";
-
-export type ActiveBarWell = "dimension" | "valueField";
 
 interface VisualInspectorPaneProps {
   visual: Visual | null;
   datasets: DatasetSummary[];
-  activeBarWell: ActiveBarWell;
-  onSelectBarWell: (well: ActiveBarWell) => void;
-  onPickVisualKind: (kind: "barChart" | "table") => void;
+  activeBarWell: BarWell;
+  onSelectBarWell: (well: BarWell) => void;
+  onPickVisualKind: (kind: VisualKind) => void;
   onUpdateVisual: (patch: {
     title?: string;
     layout?: GridLayout;
@@ -51,13 +54,34 @@ export function VisualInspectorPane({
   onPickVisualKind,
   onUpdateVisual,
 }: VisualInspectorPaneProps) {
+  const barConfig =
+    visual?.config.kind === "barChart" ? visual.config : null;
+  const tableConfig = visual?.config.kind === "table" ? visual.config : null;
+
   const [titleDraft, setTitleDraft] = useState(visual?.title ?? "");
   const [limitDraft, setLimitDraft] = useState(
-    visual?.config.kind === "barChart" ? String(visual.config.limit) : "25",
+    barConfig ? String(barConfig.limit) : "25",
   );
   const [pageSizeDraft, setPageSizeDraft] = useState(
-    visual?.config.kind === "table" ? String(visual.config.pageSize) : "50",
+    tableConfig ? String(tableConfig.pageSize) : "50",
   );
+
+  // Keep draft inputs synced whenever persisted Visual props change (e.g. kind switch or rollback)
+  useEffect(() => {
+    setTitleDraft(visual?.title ?? "");
+  }, [visual?.id, visual?.title]);
+
+  useEffect(() => {
+    if (barConfig) {
+      setLimitDraft(String(barConfig.limit));
+    }
+  }, [visual?.id, barConfig?.limit]);
+
+  useEffect(() => {
+    if (tableConfig) {
+      setPageSizeDraft(String(tableConfig.pageSize));
+    }
+  }, [visual?.id, tableConfig?.pageSize]);
 
   const commitTitle = () => {
     if (!visual) return;
@@ -70,55 +94,33 @@ export function VisualInspectorPane({
   };
 
   const commitLimit = () => {
-    if (!visual || visual.config.kind !== "barChart") return;
+    if (!barConfig) return;
     const parsed = Math.min(
       200,
       Math.max(1, Number.parseInt(limitDraft, 10) || 25),
     );
     setLimitDraft(String(parsed));
-    if (parsed !== visual.config.limit) {
-      onUpdateVisual({ config: { ...visual.config, limit: parsed } });
+    if (parsed !== barConfig.limit) {
+      onUpdateVisual({ config: { ...barConfig, limit: parsed } });
     }
   };
 
   const commitPageSize = () => {
-    if (!visual || visual.config.kind !== "table") return;
+    if (!tableConfig) return;
     const parsed = Math.min(
       500,
       Math.max(5, Number.parseInt(pageSizeDraft, 10) || 50),
     );
     setPageSizeDraft(String(parsed));
-    if (parsed !== visual.config.pageSize) {
-      onUpdateVisual({ config: { ...visual.config, pageSize: parsed } });
+    if (parsed !== tableConfig.pageSize) {
+      onUpdateVisual({ config: { ...tableConfig, pageSize: parsed } });
     }
   };
 
-  const moveTableColumn = (index: number, delta: number) => {
-    if (!visual || visual.config.kind !== "table") return;
-    const nextIdx = index + delta;
-    if (nextIdx < 0 || nextIdx >= visual.config.columns.length) return;
-    const nextCols = [...visual.config.columns];
-    const [moved] = nextCols.splice(index, 1);
-    nextCols.splice(nextIdx, 0, moved);
-    onUpdateVisual({ config: { ...visual.config, columns: nextCols } });
-  };
-
-  const removeTableColumn = (ref: FieldRef) => {
-    if (!visual || visual.config.kind !== "table") return;
-    const nextCols = visual.config.columns.filter(
-      (c) => !fieldRefMatches(c, ref),
-    );
-    const nextSort = fieldRefMatches(visual.config.sortBy, ref)
-      ? null
-      : visual.config.sortBy;
-    onUpdateVisual({
-      config: { ...visual.config, columns: nextCols, sortBy: nextSort },
-    });
-  };
-
-  const barConfig =
-    visual?.config.kind === "barChart" ? visual.config : null;
-  const tableConfig = visual?.config.kind === "table" ? visual.config : null;
+  const galleryDisabled = !visual && datasets.length === 0;
+  const sortMeta = tableConfig?.sortBy
+    ? resolveFieldMeta(datasets, tableConfig.sortBy)
+    : null;
 
   return (
     <aside
@@ -133,9 +135,10 @@ export function VisualInspectorPane({
         <div className="mt-2 grid grid-cols-2 gap-2">
           <button
             type="button"
+            disabled={galleryDisabled}
             aria-pressed={visual?.config.kind === "barChart"}
             onClick={() => onPickVisualKind("barChart")}
-            className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition ${
+            className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition disabled:cursor-not-allowed disabled:opacity-40 ${
               visual?.config.kind === "barChart"
                 ? "border-sky-500 bg-sky-500/15 text-sky-200"
                 : "border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700 hover:text-slate-100"
@@ -155,9 +158,10 @@ export function VisualInspectorPane({
 
           <button
             type="button"
+            disabled={galleryDisabled}
             aria-pressed={visual?.config.kind === "table"}
             onClick={() => onPickVisualKind("table")}
-            className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition ${
+            className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition disabled:cursor-not-allowed disabled:opacity-40 ${
               visual?.config.kind === "table"
                 ? "border-sky-500 bg-sky-500/15 text-sky-200"
                 : "border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700 hover:text-slate-100"
@@ -447,20 +451,11 @@ export function VisualInspectorPane({
                               type="button"
                               title="Sort by this column"
                               aria-label={`Sort by ${meta.datasetName}.${meta.columnName}`}
-                              onClick={() => {
-                                const nextDir =
-                                  isSorted &&
-                                  tableConfig.sortDirection === "desc"
-                                    ? "asc"
-                                    : "desc";
+                              onClick={() =>
                                 onUpdateVisual({
-                                  config: {
-                                    ...tableConfig,
-                                    sortBy: colRef,
-                                    sortDirection: nextDir,
-                                  },
-                                });
-                              }}
+                                  config: toggleTableSort(tableConfig, colRef),
+                                })
+                              }
                               className={`rounded px-1 text-[10px] ${
                                 isSorted
                                   ? "text-sky-400"
@@ -476,8 +471,13 @@ export function VisualInspectorPane({
                             <button
                               type="button"
                               title="Move column up"
+                              aria-label={`Move ${meta.datasetName}.${meta.columnName} up`}
                               disabled={idx === 0}
-                              onClick={() => moveTableColumn(idx, -1)}
+                              onClick={() =>
+                                onUpdateVisual({
+                                  config: moveTableColumn(tableConfig, idx, -1),
+                                })
+                              }
                               className="rounded px-1 text-[10px] text-slate-400 hover:text-slate-100 disabled:opacity-30"
                             >
                               ↑
@@ -485,8 +485,13 @@ export function VisualInspectorPane({
                             <button
                               type="button"
                               title="Move column down"
+                              aria-label={`Move ${meta.datasetName}.${meta.columnName} down`}
                               disabled={idx === tableConfig.columns.length - 1}
-                              onClick={() => moveTableColumn(idx, 1)}
+                              onClick={() =>
+                                onUpdateVisual({
+                                  config: moveTableColumn(tableConfig, idx, 1),
+                                })
+                              }
                               className="rounded px-1 text-[10px] text-slate-400 hover:text-slate-100 disabled:opacity-30"
                             >
                               ↓
@@ -494,7 +499,11 @@ export function VisualInspectorPane({
                             <button
                               type="button"
                               aria-label={`Remove ${meta.datasetName}.${meta.columnName}`}
-                              onClick={() => removeTableColumn(colRef)}
+                              onClick={() =>
+                                onUpdateVisual({
+                                  config: removeTableColumn(tableConfig, colRef),
+                                })
+                              }
                               className="rounded px-1 text-slate-400 hover:text-rose-300"
                             >
                               ×
@@ -507,26 +516,33 @@ export function VisualInspectorPane({
                 )}
               </div>
 
-              {tableConfig.sortBy && (
-                <div className="flex items-center justify-between rounded-md border border-slate-800 bg-slate-950/60 px-2.5 py-1.5 text-[11px]">
-                  <span className="truncate text-slate-300">
+              {sortMeta && (
+                <div
+                  className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[11px] ${
+                    sortMeta.missing
+                      ? "border-amber-500/60 bg-amber-500/15 text-amber-200"
+                      : "border-slate-800 bg-slate-950/60 text-slate-300"
+                  }`}
+                >
+                  <span className="truncate">
                     Sort:{" "}
+                    <span className="text-slate-400">
+                      {sortMeta.datasetName}.
+                    </span>
                     <span className="font-mono text-sky-300">
-                      {
-                        resolveFieldMeta(datasets, tableConfig.sortBy)
-                          .columnName
-                      }
-                    </span>{" "}
-                    ({tableConfig.sortDirection})
+                      {sortMeta.columnName}
+                    </span>
+                    {sortMeta.missing ? " (missing)" : ` (${tableConfig.sortDirection})`}
                   </span>
                   <button
                     type="button"
+                    aria-label="Clear Table sort"
                     onClick={() =>
                       onUpdateVisual({
                         config: { ...tableConfig, sortBy: null },
                       })
                     }
-                    className="text-[10px] text-slate-400 hover:text-rose-300"
+                    className="shrink-0 text-[10px] text-slate-300 hover:text-rose-300"
                   >
                     Clear
                   </button>
@@ -560,7 +576,7 @@ export function VisualInspectorPane({
           {/* Layout Controls */}
           <div className="space-y-2 border-t border-slate-800 pt-3">
             <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-              Card Layout
+              Visual Layout
             </span>
             <div className="grid grid-cols-4 gap-1">
               {WIDTH_OPTIONS.map((opt) => (

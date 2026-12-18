@@ -258,17 +258,7 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
       message: "Bind fields to render.",
     });
 
-    const onSaveVisual = vi.fn().mockImplementation(
-      async (_r, _p, input): Promise<Visual> => ({
-        id: input.id ?? "vis-created",
-        title: input.title,
-        layout: input.layout,
-        config: input.config,
-      }),
-    );
-    const noop = vi.fn().mockResolvedValue(undefined);
-
-    const reportsWithDraftBar: Report[] = [
+    let currentReports: Report[] = [
       {
         id: "rep-1",
         name: "ARR Overview",
@@ -296,9 +286,50 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
       },
     ];
 
-    render(
+    const noop = vi.fn().mockResolvedValue(undefined);
+    let rerenderView: ((ui: React.ReactElement) => void) | null = null;
+    const onSaveVisual = vi.fn().mockImplementation(
+      async (_r, pageId, input): Promise<Visual> => {
+        const saved: Visual = {
+          id: input.id ?? "vis-created",
+          title: input.title,
+          layout: input.layout,
+          config: input.config,
+        };
+        currentReports = currentReports.map((rep) => ({
+          ...rep,
+          pages: rep.pages.map((p) => {
+            if (p.id !== pageId) return p;
+            const exists = p.visuals.some((v) => v.id === saved.id);
+            return {
+              ...p,
+              visuals: exists
+                ? p.visuals.map((v) => (v.id === saved.id ? saved : v))
+                : [...p.visuals, saved],
+            };
+          }),
+        }));
+        rerenderView?.(
+          <ReportView
+            reports={currentReports}
+            datasets={SAMPLE_DATASETS}
+            dataVersion={0}
+            onCreateReport={vi.fn()}
+            onDeleteReport={noop}
+            onCreatePage={vi.fn()}
+            onDeletePage={noop}
+            onSaveVisual={onSaveVisual}
+            onDeleteVisual={noop}
+            onReorderVisuals={noop}
+          />,
+        );
+        return saved;
+      },
+    );
+
+    const { rerender } = render(
       <ReportView
-        reports={reportsWithDraftBar}
+        reports={currentReports}
         datasets={SAMPLE_DATASETS}
         dataVersion={0}
         onCreateReport={vi.fn()}
@@ -310,6 +341,7 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
         onReorderVisuals={noop}
       />,
     );
+    rerenderView = rerender;
 
     // Selected visual shows missing-field indicator in X-Axis well and lets user clear it
     expect(screen.getByText("(missing)")).toBeInTheDocument();
@@ -380,9 +412,132 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
         config: expect.objectContaining({
           kind: "table",
           columns: [
-            { datasetId: "ds-acc", column: "RemovedField__c" },
+            { datasetId: "ds-acc", column: "Name" },
             { datasetId: "ds-lines", column: "New_ARR__c" },
           ],
+        }),
+      }),
+    );
+
+    // Search qualified Dataset.Column in Data pane and verify empty-search message
+    const searchInput = screen.getByLabelText("Search Data fields");
+    fireEvent.change(searchInput, { target: { value: "Accounts.Name" } });
+    expect(screen.getByTitle("Accounts.Name (VARCHAR)")).toBeInTheDocument();
+    expect(
+      screen.queryByTitle("Opp Lines.New_ARR__c (DECIMAL(16,2))"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.change(searchInput, { target: { value: "NoSuchField" } });
+    expect(screen.getByText(/No matching fields/i)).toBeInTheDocument();
+    fireEvent.change(searchInput, { target: { value: "" } });
+
+    // Clicking empty grid canvas deselects Visual, then clicking a field auto-creates a Visual
+    fireEvent.click(screen.getByTestId("page-grid"));
+    expect(screen.getByText("No Visual selected")).toBeInTheDocument();
+    fireEvent.click(screen.getByTitle("Opp Lines.New_ARR__c (DECIMAL(16,2))"));
+    expect(onSaveVisual).toHaveBeenCalledWith(
+      "rep-1",
+      "page-1",
+      expect.objectContaining({
+        id: null,
+        config: expect.objectContaining({
+          kind: "barChart",
+          dimension: null,
+          valueField: { datasetId: "ds-lines", column: "New_ARR__c" },
+          aggregation: "sum",
+        }),
+      }),
+    );
+  });
+
+  it("displays Visual schema-drift banner and respects explicit Y-Axis target for non-numeric COUNT fields", async () => {
+    invokeMock.mockResolvedValue({
+      kind: "incomplete",
+      message: "Bind fields to render.",
+    });
+
+    const onSaveVisual = vi.fn().mockImplementation(
+      async (_r, _p, input): Promise<Visual> => ({
+        id: input.id ?? "vis-created",
+        title: input.title,
+        layout: input.layout,
+        config: input.config,
+      }),
+    );
+    const noop = vi.fn().mockResolvedValue(undefined);
+
+    const blankBarReports: Report[] = [
+      {
+        id: "rep-1",
+        name: "ARR Overview",
+        pages: [
+          {
+            id: "page-1",
+            name: "Page 1",
+            visuals: [
+              {
+                id: "vis-blank",
+                title: "Account Count",
+                layout: { colSpan: 6, rowSpan: 1 },
+                config: {
+                  kind: "barChart",
+                  dimension: null,
+                  valueField: null,
+                  aggregation: "sum",
+                  sortDirection: "desc",
+                  limit: 25,
+                },
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    render(
+      <ReportView
+        reports={blankBarReports}
+        datasets={SAMPLE_DATASETS}
+        warnings={[
+          {
+            targetKind: "visual",
+            targetId: "vis-other",
+            datasetId: "ds-acc",
+            datasetName: "Accounts",
+            missingColumn: "OldTier__c",
+            message:
+              "Column `OldTier__c` used by Visual `Legacy` is missing on Dataset `Accounts` after refresh",
+          },
+        ]}
+        dataVersion={0}
+        onCreateReport={vi.fn()}
+        onDeleteReport={noop}
+        onCreatePage={vi.fn()}
+        onDeletePage={noop}
+        onSaveVisual={onSaveVisual}
+        onDeleteVisual={noop}
+        onReorderVisuals={noop}
+      />,
+    );
+
+    // Schema-drift banner is visible inside Reports view
+    expect(
+      screen.getByRole("status", { name: "Visual schema drift warnings" }),
+    ).toHaveTextContent(/OldTier__c.*Legacy/i);
+
+    // Target Y-Axis explicitly and click non-numeric Accounts.Id -> binds COUNT(Accounts.Id) to Y-Axis
+    fireEvent.click(screen.getByText("Y-Axis (Value)"));
+    fireEvent.click(screen.getByTitle("Accounts.Id (VARCHAR)"));
+    expect(onSaveVisual).toHaveBeenCalledWith(
+      "rep-1",
+      "page-1",
+      expect.objectContaining({
+        id: "vis-blank",
+        config: expect.objectContaining({
+          kind: "barChart",
+          dimension: null,
+          valueField: { datasetId: "ds-acc", column: "Id" },
+          aggregation: "count",
         }),
       }),
     );

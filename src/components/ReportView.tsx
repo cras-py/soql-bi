@@ -1,29 +1,32 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { DataFieldsPane } from "./DataFieldsPane";
 import { VisualCard } from "./VisualCard";
-import {
-  VisualInspectorPane,
-  type ActiveBarWell,
-} from "./VisualInspectorPane";
+import { VisualInspectorPane } from "./VisualInspectorPane";
 import type {
-  DatasetColumn,
   DatasetSummary,
   FieldRef,
   GridLayout,
   Report,
+  SchemaDriftWarning,
   Visual,
   VisualConfig,
   VisualInput,
+  VisualKind,
 } from "../lib/ipc";
 import {
+  assignBarWellField,
   convertVisualKind,
-  fieldRefMatches,
   isNumericDuckDbType,
+  toggleTableColumn,
+  toggleTableSort,
+  type BarWell,
+  type DatasetField,
 } from "../lib/visualFields";
 
 interface ReportViewProps {
   reports: Report[];
   datasets: DatasetSummary[];
+  warnings?: SchemaDriftWarning[];
   dataVersion: number;
   onCreateReport: (name: string) => Promise<Report>;
   onDeleteReport: (reportId: string) => Promise<void>;
@@ -49,6 +52,7 @@ interface ReportViewProps {
 export function ReportView({
   reports,
   datasets,
+  warnings = [],
   dataVersion,
   onCreateReport,
   onDeleteReport,
@@ -67,8 +71,7 @@ export function ReportView({
   const [selectedVisualId, setSelectedVisualId] = useState<string | null>(
     reports[0]?.pages[0]?.visuals[0]?.id ?? null,
   );
-  const [activeBarWell, setActiveBarWell] =
-    useState<ActiveBarWell>("dimension");
+  const [activeBarWell, setActiveBarWell] = useState<BarWell>("dimension");
   const [newReportName, setNewReportName] = useState("Sales Overview");
   const [error, setError] = useState<string | null>(null);
 
@@ -80,6 +83,14 @@ export function ReportView({
     null;
   const selectedVisual =
     activePage?.visuals.find((v) => v.id === selectedVisualId) ?? null;
+
+  // Keep a ref synced only when selectedVisual prop updates so rapid blur+click updates merge cleanly.
+  const latestVisualRef = useRef<Visual | null>(selectedVisual);
+  useEffect(() => {
+    latestVisualRef.current = selectedVisual;
+  }, [selectedVisual]);
+
+  const visualWarnings = warnings.filter((w) => w.targetKind === "visual");
 
   useEffect(() => {
     if (activeReport && activeReport.id !== selectedReportId) {
@@ -101,16 +112,13 @@ export function ReportView({
 
   const handleCreateReport = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
-    try {
+    await runGuarded(async () => {
       const created = await onCreateReport(newReportName);
       setSelectedReportId(created.id);
       setSelectedPageId(created.pages[0]?.id ?? "");
       setSelectedVisualId(null);
       setNewReportName(`Report ${reports.length + 2}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    });
   };
 
   const handleDeleteReport = async (reportId: string) => {
@@ -122,17 +130,14 @@ export function ReportView({
 
   const handleAddPage = async () => {
     if (!activeReport) return;
-    setError(null);
-    try {
+    await runGuarded(async () => {
       const pageId = await onCreatePage(
         activeReport.id,
         `Page ${activeReport.pages.length + 1}`,
       );
       setSelectedPageId(pageId);
       setSelectedVisualId(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    });
   };
 
   const handleDeletePage = async (reportId: string, pageId: string) => {
@@ -145,9 +150,8 @@ export function ReportView({
   };
 
   const handleAddVisual = async (
-    kind: "barChart" | "table",
+    kind: VisualKind,
     initialConfig?: VisualConfig,
-    initialTitle?: string,
   ) => {
     if (!activeReport || !activePage) return;
     await runGuarded(async () => {
@@ -172,9 +176,7 @@ export function ReportView({
             });
       const created = await onSaveVisual(activeReport.id, activePage.id, {
         id: null,
-        title:
-          initialTitle ??
-          (kind === "barChart" ? `Bar Chart ${count}` : `Table ${count}`),
+        title: kind === "barChart" ? `Bar Chart ${count}` : `Table ${count}`,
         layout: { colSpan: 6, rowSpan: 1 },
         config,
       });
@@ -187,63 +189,55 @@ export function ReportView({
     layout?: GridLayout;
     config?: VisualConfig;
   }) => {
-    if (!activeReport || !activePage || !selectedVisual) return;
+    if (!activeReport || !activePage) return;
+    const base = latestVisualRef.current;
+    if (!base) return;
+    const merged: Visual = {
+      id: base.id,
+      title: patch.title ?? base.title,
+      layout: patch.layout ?? base.layout,
+      config: patch.config ?? base.config,
+    };
+    latestVisualRef.current = merged;
     await runGuarded(async () => {
       await onSaveVisual(activeReport.id, activePage.id, {
-        id: selectedVisual.id,
-        title: patch.title ?? selectedVisual.title,
-        layout: patch.layout ?? selectedVisual.layout,
-        config: patch.config ?? selectedVisual.config,
+        id: merged.id,
+        title: merged.title,
+        layout: merged.layout,
+        config: merged.config,
       });
     });
   };
 
-  const handlePickVisualKind = async (kind: "barChart" | "table") => {
-    if (!selectedVisual) {
+  const handlePickVisualKind = async (kind: VisualKind) => {
+    const current = latestVisualRef.current;
+    if (!current) {
       await handleAddVisual(kind);
       return;
     }
-    if (selectedVisual.config.kind === kind) return;
-    const converted = convertVisualKind(selectedVisual, kind, datasets);
+    if (current.config.kind === kind) return;
+    const converted = convertVisualKind(current, kind, datasets);
     await handleUpdateSelectedVisual({ config: converted });
   };
 
-  const handleAssignBarWell = async (
-    well: "dimension" | "valueField",
-    field: FieldRef,
-    col: DatasetColumn,
-  ) => {
-    if (!selectedVisual || selectedVisual.config.kind !== "barChart") return;
-    const isNum = isNumericDuckDbType(col.duckdbType);
-    const barConfig = selectedVisual.config;
-    const nextConfig: VisualConfig =
-      well === "dimension"
-        ? { ...barConfig, dimension: field }
-        : {
-            ...barConfig,
-            valueField: field,
-            aggregation: isNum
-              ? barConfig.aggregation === "count"
-                ? "sum"
-                : barConfig.aggregation
-              : "count",
-          };
+  const handleAssignBarWell = async (well: BarWell, target: DatasetField) => {
+    const current = latestVisualRef.current;
+    if (!current || current.config.kind !== "barChart") return;
+    const nextConfig = assignBarWellField(current.config, well, target);
     setActiveBarWell(well === "dimension" ? "valueField" : "dimension");
     await handleUpdateSelectedVisual({ config: nextConfig });
   };
 
-  const handleQuickAssignField = async (
-    field: FieldRef,
-    col: DatasetColumn,
-  ) => {
-    const isNum = isNumericDuckDbType(col.duckdbType);
+  const handleQuickAssignField = async (target: DatasetField) => {
+    const current = latestVisualRef.current;
+    const isNum = isNumericDuckDbType(target.column.duckdbType);
 
     // No Visual selected -> create a new Bar Chart Visual pre-bound with this field
-    if (!selectedVisual) {
+    if (!current) {
       const config: VisualConfig = {
         kind: "barChart",
-        dimension: isNum ? null : field,
-        valueField: isNum ? field : null,
+        dimension: isNum ? null : target.field,
+        valueField: isNum ? target.field : null,
         aggregation: isNum ? "sum" : "count",
         sortDirection: "desc",
         limit: 25,
@@ -253,35 +247,17 @@ export function ReportView({
       return;
     }
 
-    if (selectedVisual.config.kind === "barChart") {
-      const barConfig = selectedVisual.config;
-      let targetWell: ActiveBarWell = activeBarWell;
-      if (!barConfig.dimension && !isNum) {
-        targetWell = "dimension";
-      } else if (!barConfig.valueField && isNum) {
-        targetWell = "valueField";
-      }
-      await handleAssignBarWell(targetWell, field, col);
+    // Respect the active Target well directly so users can bind any field (e.g. COUNT(Id)) to Y-Axis
+    if (current.config.kind === "barChart") {
+      await handleAssignBarWell(activeBarWell, target);
     }
   };
 
   const handleToggleTableColumn = async (field: FieldRef) => {
-    if (!selectedVisual || selectedVisual.config.kind !== "table") return;
-    const tableConfig = selectedVisual.config;
-    const exists = tableConfig.columns.some((c) => fieldRefMatches(c, field));
-    const nextColumns = exists
-      ? tableConfig.columns.filter((c) => !fieldRefMatches(c, field))
-      : [...tableConfig.columns, field];
-    const nextSortBy =
-      exists && fieldRefMatches(tableConfig.sortBy, field)
-        ? null
-        : tableConfig.sortBy;
+    const current = latestVisualRef.current;
+    if (!current || current.config.kind !== "table") return;
     await handleUpdateSelectedVisual({
-      config: {
-        ...tableConfig,
-        columns: nextColumns,
-        sortBy: nextSortBy,
-      },
+      config: toggleTableColumn(current.config, field),
     });
   };
 
@@ -320,22 +296,21 @@ export function ReportView({
 
   const handleSortTableVisual = async (visual: Visual, field: FieldRef) => {
     if (!activeReport || !activePage || visual.config.kind !== "table") return;
-    const tableConfig = visual.config;
-    const isSameCol = fieldRefMatches(tableConfig.sortBy, field);
-    const nextDirection =
-      isSameCol && tableConfig.sortDirection === "desc" ? "asc" : "desc";
+    const nextConfig = toggleTableSort(visual.config, field);
     await runGuarded(async () => {
       await onSaveVisual(activeReport.id, activePage.id, {
         id: visual.id,
         title: visual.title,
         layout: visual.layout,
-        config: {
-          ...tableConfig,
-          sortBy: field,
-          sortDirection: nextDirection,
-        },
+        config: nextConfig,
       });
     });
+  };
+
+  const handleDeselectOnEmptyClick = (e: React.MouseEvent) => {
+    if (e.target === e.currentTarget) {
+      setSelectedVisualId(null);
+    }
   };
 
   if (!activeReport) {
@@ -461,13 +436,30 @@ export function ReportView({
         {/* Left/Center: Page Canvas + Page Strip */}
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <div
-            onClick={(e) => {
-              if (e.target === e.currentTarget) {
-                setSelectedVisualId(null);
-              }
-            }}
+            data-testid="page-canvas"
+            onClick={handleDeselectOnEmptyClick}
             className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-5"
           >
+            {visualWarnings.length > 0 && (
+              <div
+                role="status"
+                aria-label="Visual schema drift warnings"
+                className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200"
+              >
+                <p className="font-semibold">
+                  Schema drift detected on {visualWarnings.length} Visual field
+                  {visualWarnings.length === 1 ? "" : "s"}
+                </p>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-amber-200/90">
+                  {visualWarnings.map((w, idx) => (
+                    <li key={`${w.targetId}-${w.datasetId}-${w.missingColumn}-${idx}`}>
+                      {w.message}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             {error && (
               <div
                 role="alert"
@@ -490,7 +482,11 @@ export function ReportView({
               </div>
             ) : (
               activePage && (
-                <div className="grid grid-cols-12 grid-flow-dense auto-rows-[20rem] gap-4">
+                <div
+                  data-testid="page-grid"
+                  onClick={handleDeselectOnEmptyClick}
+                  className="grid grid-cols-12 grid-flow-dense auto-rows-[20rem] gap-4"
+                >
                   {activePage.visuals.map((visual, idx) => (
                     <VisualCard
                       key={visual.id}
@@ -568,7 +564,11 @@ export function ReportView({
 
         {/* Middle-Right: Visualizations Gallery & Field Wells */}
         <VisualInspectorPane
-          key={selectedVisual?.id ?? "none"}
+          key={
+            selectedVisual
+              ? `${selectedVisual.id}-${selectedVisual.config.kind}`
+              : "none"
+          }
           visual={selectedVisual}
           datasets={datasets}
           activeBarWell={activeBarWell}
@@ -581,11 +581,9 @@ export function ReportView({
         <DataFieldsPane
           datasets={datasets}
           selectedVisual={selectedVisual}
-          onQuickAssignField={(field, col) =>
-            void handleQuickAssignField(field, col)
-          }
-          onAssignBarWell={(well, field, col) =>
-            void handleAssignBarWell(well, field, col)
+          onQuickAssignField={(target) => void handleQuickAssignField(target)}
+          onAssignBarWell={(well, target) =>
+            void handleAssignBarWell(well, target)
           }
           onToggleTableColumn={(field) => void handleToggleTableColumn(field)}
         />
