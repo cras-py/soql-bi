@@ -33,6 +33,11 @@ export class OrgSchemaCache {
     };
   }
 
+  clear(): void {
+    this.sobjectsCache.clear();
+    this.describeCache.clear();
+  }
+
   private getOrLoad<T>(
     cache: Map<string, Promise<T>>,
     key: string,

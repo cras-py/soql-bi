@@ -23,15 +23,21 @@ import {
   executeQuery,
   getDataModelSnapshot,
   getEngineHealth,
+  getWorkbookStatus,
   importOrgConnection,
   listOrgConnections,
   listReports,
   onQueryProgress,
+  openWorkbook,
+  pickOpenWorkbookPath,
+  pickSaveWorkbookPath,
   previewDataset,
   refreshAllDatasets,
   refreshDataset,
+  remapOrgConnection,
   reorderVisuals,
   saveVisual,
+  saveWorkbook,
   updateQuery,
   updateRelationship,
   type CrossFilter,
@@ -45,6 +51,7 @@ import {
   type RelationshipInput,
   type Report,
   type VisualInput,
+  type WorkbookFileStatus,
 } from "./lib/ipc";
 
 type HealthState =
@@ -109,6 +116,13 @@ export function App() {
   const [pageFiltersByKey, setPageFiltersByKey] = useState<
     Record<string, CrossFilter[]>
   >({});
+  const [workbookStatus, setWorkbookStatus] = useState<WorkbookFileStatus>({
+    path: null,
+    name: "Untitled Workbook",
+  });
+  const [workbookBusy, setWorkbookBusy] = useState(false);
+  const [workbookNotice, setWorkbookNotice] = useState<string | null>(null);
+  const [workbookError, setWorkbookError] = useState<string | null>(null);
 
   const schemaCacheRef = useRef<OrgSchemaCache | null>(null);
   if (!schemaCacheRef.current) {
@@ -186,6 +200,12 @@ export function App() {
     listReports()
       .then((next) => {
         if (active) setReports(next);
+      })
+      .catch(() => {});
+
+    getWorkbookStatus()
+      .then((status) => {
+        if (active) setWorkbookStatus(status);
       })
       .catch(() => {});
 
@@ -372,16 +392,132 @@ export function App() {
     }
   };
 
+  const handleRemapOrg = async (
+    orgConnectionId: string,
+    org: DiscoveredSfOrg,
+  ) => {
+    setOrgError(null);
+    setWorkbookError(null);
+    try {
+      const updated = await remapOrgConnection(orgConnectionId, org);
+      schemaCacheRef.current?.clear();
+      const conns = await listOrgConnections();
+      setOrgConnections(conns);
+      await syncSnapshot();
+      setWorkbookNotice(
+        `Remapped ${updated.name} to ${updated.username} (ready to refresh).`,
+      );
+    } catch (err) {
+      setOrgError(errorMessage(err));
+    }
+  };
+
+  const handleSaveWorkbook = useCallback(
+    async (forceSaveAs = false) => {
+      if (workbookBusy) return;
+      setWorkbookError(null);
+      setWorkbookNotice(null);
+      setWorkbookBusy(true);
+      try {
+        let targetPath: string | null = workbookStatus.path;
+        if (forceSaveAs || !targetPath) {
+          const suggested = workbookStatus.name.endsWith(".soqlbi")
+            ? workbookStatus.name
+            : "Workbook.soqlbi";
+          const picked = await pickSaveWorkbookPath(suggested);
+          if (!picked) return;
+          targetPath = picked;
+        }
+        const saved = await saveWorkbook(targetPath);
+        setWorkbookStatus(saved);
+        setWorkbookNotice(`Saved ${saved.name}`);
+      } catch (err) {
+        setWorkbookError(errorMessage(err));
+      } finally {
+        setWorkbookBusy(false);
+      }
+    },
+    [workbookBusy, workbookStatus],
+  );
+
+  const handleOpenWorkbook = useCallback(async () => {
+    if (workbookBusy) return;
+    setWorkbookError(null);
+    setWorkbookNotice(null);
+    setWorkbookBusy(true);
+    try {
+      const picked = await pickOpenWorkbookPath();
+      if (!picked) return;
+      const result = await openWorkbook(picked);
+      setWorkbookStatus(result.status);
+      schemaCacheRef.current?.clear();
+      setPageFiltersByKey({});
+      setPreview(null);
+      setSelectedQueryId(null);
+      setQueryError(null);
+      setOrgError(null);
+
+      const [conns, nextSnapshot, nextReports] = await Promise.all([
+        listOrgConnections(),
+        getDataModelSnapshot(),
+        listReports(),
+      ]);
+      setOrgConnections(conns);
+      setSelectedOrgId(conns[0]?.id ?? "");
+      setSnapshot(nextSnapshot);
+      setReports(nextReports);
+      setDataVersion((v) => v + 1);
+
+      if (nextSnapshot.queries.length > 0) {
+        const first = nextSnapshot.queries[0];
+        setSelectedQueryId(first.id);
+        setDatasetName(first.name);
+        setSoql(first.soql);
+        setMaxRowsInput(String(first.maxRows));
+        setSelectedOrgId(first.orgConnectionId);
+        if (nextSnapshot.datasets.some((d) => d.id === first.id)) {
+          await loadPreview(first.id, 0);
+        }
+      }
+
+      if (result.unauthenticatedOrgCount > 0) {
+        setWorkbookNotice(
+          `Opened ${result.status.name} offline — ${result.unauthenticatedOrgCount} Org Connection${
+            result.unauthenticatedOrgCount === 1 ? "" : "s"
+          } unauthenticated locally. Cached Datasets and Reports are ready to explore; remap before refreshing.`,
+        );
+      } else {
+        setWorkbookNotice(`Opened ${result.status.name}`);
+      }
+    } catch (err) {
+      setWorkbookError(errorMessage(err));
+    } finally {
+      setWorkbookBusy(false);
+    }
+  }, [workbookBusy, loadPreview]);
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "F5" && activeView === "queries") {
         event.preventDefault();
         void handleRunQuery();
+      } else if (
+        (event.metaKey || event.ctrlKey) &&
+        event.key.toLowerCase() === "s"
+      ) {
+        event.preventDefault();
+        void handleSaveWorkbook(event.shiftKey);
+      } else if (
+        (event.metaKey || event.ctrlKey) &&
+        event.key.toLowerCase() === "o"
+      ) {
+        event.preventDefault();
+        void handleOpenWorkbook();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleRunQuery, activeView]);
+  }, [handleRunQuery, handleSaveWorkbook, handleOpenWorkbook, activeView]);
 
   const handleCancelQuery = async () => {
     const runId = activeRunIdRef.current;
@@ -501,10 +637,44 @@ export function App() {
             </div>
             <div>
               <h1 className="text-sm font-semibold tracking-tight">soql-bi</h1>
-              <p className="text-xs text-slate-400">
-                Untitled Workbook · Local SOQL Data Model
+              <p
+                title={workbookStatus.path ?? undefined}
+                className="max-w-xs truncate text-xs text-slate-400"
+              >
+                {workbookStatus.name} · Local SOQL Data Model
               </p>
             </div>
+          </div>
+
+          <div
+            role="group"
+            aria-label="Workbook file actions"
+            className="flex items-center gap-1.5 text-xs"
+          >
+            <button
+              type="button"
+              disabled={workbookBusy || running}
+              onClick={() => void handleOpenWorkbook()}
+              className="rounded-md border border-slate-700 bg-slate-900/70 px-2.5 py-1 font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-40"
+            >
+              Open…
+            </button>
+            <button
+              type="button"
+              disabled={workbookBusy || running}
+              onClick={() => void handleSaveWorkbook(false)}
+              className="rounded-md border border-sky-500/50 bg-sky-500/15 px-2.5 py-1 font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              disabled={workbookBusy || running}
+              onClick={() => void handleSaveWorkbook(true)}
+              className="rounded-md border border-slate-700 bg-slate-900/70 px-2.5 py-1 font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+            >
+              Save As…
+            </button>
           </div>
 
           <nav
@@ -580,6 +750,30 @@ export function App() {
         </div>
       </header>
 
+      {(workbookNotice || workbookError) && (
+        <div
+          role={workbookError ? "alert" : "status"}
+          className={`flex shrink-0 items-center justify-between gap-3 border-b px-5 py-2 text-xs ${
+            workbookError
+              ? "border-rose-500/40 bg-rose-500/10 text-rose-200"
+              : "border-sky-500/30 bg-sky-500/10 text-sky-200"
+          }`}
+        >
+          <span>{workbookError ?? workbookNotice}</span>
+          <button
+            type="button"
+            aria-label="Dismiss workbook notice"
+            onClick={() => {
+              setWorkbookNotice(null);
+              setWorkbookError(null);
+            }}
+            className="rounded px-1.5 py-0.5 text-slate-300 hover:bg-slate-800"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       <div className="flex min-h-0 flex-1">
         <aside className="flex w-72 shrink-0 flex-col gap-5 overflow-y-auto border-r border-slate-800 bg-slate-900/40 p-4">
           <OrgConnectionsPanel
@@ -591,6 +785,7 @@ export function App() {
             onSelectOrg={setSelectedOrgId}
             onDiscover={handleDiscoverOrgs}
             onImport={handleImportOrg}
+            onRemap={handleRemapOrg}
           />
 
           <QueriesSidebarSection

@@ -13,3 +13,4 @@ tauri-build = { version = "2.8", features = [] }
 [dependencies]
 soql_bi_core = { path = "../crates/soql_bi_core" }
 tauri = { version = "2.13", features = [] }
+tauri-plugin-dialog = "2"

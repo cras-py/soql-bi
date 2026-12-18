@@ -10,6 +10,7 @@ interface OrgConnectionsPanelProps {
   onSelectOrg: (id: string) => void;
   onDiscover: () => void;
   onImport: (org: DiscoveredSfOrg, customName?: string) => void;
+  onRemap: (orgConnectionId: string, org: DiscoveredSfOrg) => void;
 }
 
 export function OrgConnectionsPanel({
@@ -21,8 +22,20 @@ export function OrgConnectionsPanel({
   onSelectOrg,
   onDiscover,
   onImport,
+  onRemap,
 }: OrgConnectionsPanelProps) {
   const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({});
+  const [remappingConnId, setRemappingConnId] = useState<string | null>(null);
+
+  const remappingConn =
+    orgConnections.find((c) => c.id === remappingConnId) ?? null;
+
+  const startRemap = (connId: string) => {
+    setRemappingConnId(connId);
+    if (discoveredOrgs.length === 0) {
+      onDiscover();
+    }
+  };
 
   return (
     <section className="space-y-3">
@@ -59,33 +72,81 @@ export function OrgConnectionsPanel({
         <ul className="space-y-1.5">
           {orgConnections.map((conn) => {
             const isSelected = conn.id === selectedOrgId;
+            const isUnauthenticated = conn.authStatus === "unauthenticated";
+            const isRemapping = remappingConnId === conn.id;
+
             return (
-              <li key={conn.id}>
+              <li
+                key={conn.id}
+                className={`rounded-lg border transition ${
+                  isSelected
+                    ? "border-sky-500/60 bg-sky-500/10"
+                    : isUnauthenticated
+                      ? "border-amber-500/40 bg-amber-500/5 hover:border-amber-500/60"
+                      : "border-slate-800 bg-slate-900/60 hover:border-slate-700"
+                }`}
+              >
                 <button
                   type="button"
                   onClick={() => onSelectOrg(conn.id)}
-                  className={`w-full rounded-lg border px-3 py-2 text-left transition ${
-                    isSelected
-                      ? "border-sky-500/60 bg-sky-500/10"
-                      : "border-slate-800 bg-slate-900/60 hover:border-slate-700"
-                  }`}
+                  className="w-full px-3 py-2 text-left"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate text-xs font-medium text-slate-100">
                       {conn.name}
                     </span>
-                    <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
-                      v{conn.apiVersion}
-                    </span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {isUnauthenticated && (
+                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                          Unauthenticated
+                        </span>
+                      )}
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                        v{conn.apiVersion}
+                      </span>
+                    </div>
                   </div>
                   <p className="mt-0.5 truncate text-[11px] text-slate-400">
                     {conn.username}
                   </p>
                 </button>
+
+                {isUnauthenticated && (
+                  <div className="flex items-center justify-between gap-2 border-t border-amber-500/20 px-3 py-1.5 text-[10px]">
+                    <span className="text-amber-200/80">
+                      Offline cache · remap to refresh
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        isRemapping
+                          ? setRemappingConnId(null)
+                          : startRemap(conn.id)
+                      }
+                      className="shrink-0 rounded border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 font-medium text-amber-200 hover:bg-amber-500/25"
+                    >
+                      {isRemapping ? "Cancel" : "Remap…"}
+                    </button>
+                  </div>
+                )}
               </li>
             );
           })}
         </ul>
+      )}
+
+      {remappingConn && (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-[11px] text-amber-200">
+          Select a local Salesforce CLI org below to remap{" "}
+          <span className="font-semibold">{remappingConn.name}</span>.
+          {discoveredOrgs.length === 0 && !discovering && (
+            <p className="mt-1 text-[10px] text-amber-200/80">
+              No local sf CLI orgs found yet. Authenticate with{" "}
+              <code className="font-mono">sf org login web</code> then click
+              Discover sf Orgs.
+            </p>
+          )}
+        </div>
       )}
 
       {discoveredOrgs.length > 0 && (
@@ -136,28 +197,41 @@ export function OrgConnectionsPanel({
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      aria-label={`Connection name for ${defaultName}`}
-                      type="text"
-                      value={draftName}
-                      onChange={(e) =>
-                        setNameDrafts((prev) => ({
-                          ...prev,
-                          [key]: e.target.value,
-                        }))
-                      }
-                      placeholder="Connection name"
-                      className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-100"
-                    />
+                  {remappingConn ? (
                     <button
                       type="button"
-                      onClick={() => onImport(org, draftName)}
-                      className="shrink-0 rounded border border-sky-500/50 bg-sky-500/15 px-2 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-500/25"
+                      onClick={() => {
+                        onRemap(remappingConn.id, org);
+                        setRemappingConnId(null);
+                      }}
+                      className="w-full rounded border border-amber-400/60 bg-amber-500/20 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-500/30"
                     >
-                      {alreadyImported ? "Re-import" : "Import"}
+                      Use for {remappingConn.name}
                     </button>
-                  </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        aria-label={`Connection name for ${defaultName}`}
+                        type="text"
+                        value={draftName}
+                        onChange={(e) =>
+                          setNameDrafts((prev) => ({
+                            ...prev,
+                            [key]: e.target.value,
+                          }))
+                        }
+                        placeholder="Connection name"
+                        className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => onImport(org, draftName)}
+                        className="shrink-0 rounded border border-sky-500/50 bg-sky-500/15 px-2 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-500/25"
+                      >
+                        {alreadyImported ? "Re-import" : "Import"}
+                      </button>
+                    </div>
+                  )}
                 </li>
               );
             })}

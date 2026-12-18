@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -8,9 +9,11 @@ use soql_bi_core::{
     DatasetSummary, DiscoveredSfOrg, EngineHealth, OrgConnection, Page, QueryDefinition,
     QueryRequest, QuerySaveResult, RefreshAllOutcome, Relationship, RelationshipInput, Report,
     SObjectSchema, SObjectSummary, SaveQueryInput, SystemSfCliRunner, Visual, VisualData,
-    VisualInput, WorkbookSession, DEFAULT_REFRESH_CONCURRENCY,
+    VisualInput, WorkbookFileStatus, WorkbookOpenResult, WorkbookSession,
+    DEFAULT_REFRESH_CONCURRENCY,
 };
 use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_dialog::DialogExt;
 
 type CancelRegistry = HashMap<String, Arc<AtomicBool>>;
 
@@ -455,11 +458,128 @@ async fn describe_org_sobject(
     .await
 }
 
+#[tauri::command]
+fn remap_org_connection(
+    state: State<'_, AppState>,
+    org_connection_id: String,
+    org: DiscoveredSfOrg,
+) -> Result<OrgConnection, String> {
+    state
+        .lock_session()?
+        .remap_org_connection(&org_connection_id, org)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn get_workbook_status(state: State<'_, AppState>) -> Result<WorkbookFileStatus, String> {
+    Ok(state.lock_session()?.workbook_status())
+}
+
+#[tauri::command]
+async fn pick_save_workbook_path(
+    app: AppHandle,
+    default_name: Option<String>,
+) -> Result<Option<String>, String> {
+    let file_name = default_name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Workbook.soqlbi".to_string());
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = app
+            .dialog()
+            .file()
+            .add_filter("soql-bi Workbook", &["soqlbi"])
+            .set_file_name(&file_name)
+            .blocking_save_file();
+        match picked {
+            Some(fp) => {
+                let mut path = fp
+                    .into_path()
+                    .map_err(|err| format!("invalid save path: {err}"))?;
+                if path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| !e.eq_ignore_ascii_case("soqlbi"))
+                    .unwrap_or(true)
+                {
+                    path.set_extension("soqlbi");
+                }
+                Ok(Some(path.to_string_lossy().into_owned()))
+            }
+            None => Ok(None),
+        }
+    })
+    .await
+    .map_err(|err| format!("save dialog task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn pick_open_workbook_path(app: AppHandle) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = app
+            .dialog()
+            .file()
+            .add_filter("soql-bi Workbook", &["soqlbi"])
+            .blocking_pick_file();
+        match picked {
+            Some(fp) => {
+                let path = fp
+                    .into_path()
+                    .map_err(|err| format!("invalid open path: {err}"))?;
+                Ok(Some(path.to_string_lossy().into_owned()))
+            }
+            None => Ok(None),
+        }
+    })
+    .await
+    .map_err(|err| format!("open dialog task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn save_workbook(
+    state: State<'_, AppState>,
+    path: Option<String>,
+) -> Result<WorkbookFileStatus, String> {
+    let session = Arc::clone(&state.session);
+    tauri::async_runtime::spawn_blocking(move || {
+        let path_buf = path.map(PathBuf::from);
+        let mut guard = session
+            .lock()
+            .map_err(|_| "workbook session lock poisoned".to_string())?;
+        guard
+            .save_workbook(path_buf.as_deref())
+            .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("save workbook task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn open_workbook(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<WorkbookOpenResult, String> {
+    let session = Arc::clone(&state.session);
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = PathBuf::from(path);
+        let (loaded, result) = WorkbookSession::open_workbook(&target, &SystemSfCliRunner)
+            .map_err(|err| err.to_string())?;
+        let mut guard = session
+            .lock()
+            .map_err(|_| "workbook session lock poisoned".to_string())?;
+        *guard = loaded;
+        Ok(result)
+    })
+    .await
+    .map_err(|err| format!("open workbook task failed: {err}"))?
+}
+
 pub fn run() {
     let session = WorkbookSession::open_in_memory()
         .expect("failed to initialize embedded DuckDB workbook session");
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             session: Arc::new(Mutex::new(session)),
             active_cancels: Arc::new(Mutex::new(HashMap::new())),
@@ -468,7 +588,13 @@ pub fn run() {
             get_engine_health,
             discover_sf_orgs,
             import_org_connection,
+            remap_org_connection,
             list_org_connections,
+            get_workbook_status,
+            pick_save_workbook_path,
+            pick_open_workbook_path,
+            save_workbook,
+            open_workbook,
             get_data_model_snapshot,
             create_query,
             update_query,

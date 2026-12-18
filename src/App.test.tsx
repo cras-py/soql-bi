@@ -32,6 +32,7 @@ function mockIpc(overrides: Record<string, IpcHandler> = {}) {
     list_org_connections: () => [],
     get_data_model_snapshot: () => EMPTY_SNAPSHOT,
     list_reports: () => [],
+    get_workbook_status: () => ({ path: null, name: "Untitled Workbook" }),
     list_org_sobjects: () => [],
     describe_org_sobject: () => ({ name: "Account", fields: [] }),
   };
@@ -493,5 +494,120 @@ describe("App shell, SOQL query workflow, and Data Model", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       /dataset not found/i,
     );
+  });
+
+  it("saves and reopens a .soqlbi Workbook offline and lets users remap unauthenticated Org Connections", async () => {
+    let orgConns = [
+      {
+        id: "conn-prod",
+        name: "Prod Org",
+        orgId: "00D2",
+        instanceUrl: "https://prod.my.salesforce.com",
+        username: "prod@example.com",
+        apiVersion: "64.0",
+        isSandbox: false,
+        authStatus: "unauthenticated" as "authenticated" | "unauthenticated",
+      },
+    ];
+    const cachedDataset = {
+      id: "ds-opp",
+      name: "Opportunities",
+      orgConnectionId: "conn-prod",
+      soql: "SELECT Id, Name FROM Opportunity",
+      maxRows: 150000,
+      rowCount: 1,
+      columns: [
+        { name: "Id", duckdbType: "VARCHAR", salesforceType: "id" },
+        { name: "Name", duckdbType: "VARCHAR", salesforceType: "string" },
+      ],
+    };
+    const openedSnapshot: DataModelSnapshot = {
+      queries: [
+        {
+          id: "ds-opp",
+          name: "Opportunities",
+          orgConnectionId: "conn-prod",
+          soql: cachedDataset.soql,
+          maxRows: 150000,
+        },
+      ],
+      datasets: [cachedDataset],
+      relationships: [],
+      warnings: [],
+      queryLimitWarning: null,
+    };
+    let isOpened = false;
+
+    mockIpc({
+      list_org_connections: () => (isOpened ? orgConns : []),
+      get_data_model_snapshot: () => (isOpened ? openedSnapshot : EMPTY_SNAPSHOT),
+      pick_save_workbook_path: () => "/tmp/Pipeline.soqlbi",
+      save_workbook: () => ({
+        path: "/tmp/Pipeline.soqlbi",
+        name: "Pipeline.soqlbi",
+      }),
+      pick_open_workbook_path: () => "/tmp/Shared.soqlbi",
+      open_workbook: () => {
+        isOpened = true;
+        return {
+          status: { path: "/tmp/Shared.soqlbi", name: "Shared.soqlbi" },
+          matchedOrgCount: 0,
+          unauthenticatedOrgCount: 1,
+        };
+      },
+      preview_dataset: () => ({
+        dataset: cachedDataset,
+        offset: 0,
+        limit: 100,
+        rows: [["0061", "Offline Cached Deal"]],
+      }),
+      discover_sf_orgs: () => [
+        {
+          alias: "local-dev",
+          username: "me@example.com",
+          orgId: "00D9",
+          instanceUrl: "https://dev.my.salesforce.com",
+          apiVersion: "68.0",
+          isSandbox: true,
+          connectedStatus: "Connected",
+        },
+      ],
+      remap_org_connection: () => {
+        orgConns = [
+          {
+            ...orgConns[0],
+            orgId: "00D9",
+            username: "me@example.com",
+            authStatus: "authenticated",
+          },
+        ];
+        return orgConns[0];
+      },
+    });
+
+    render(<App />);
+    await screen.findByText(/DuckDB v1\.2\.1/i);
+
+    // Save As via Save button when untitled
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/ }));
+    expect(await screen.findByText(/Saved Pipeline\.soqlbi/i)).toBeInTheDocument();
+
+    // Open offline .soqlbi Workbook -> shows offline notice, cached rows, and Unauthenticated badge
+    fireEvent.click(screen.getByRole("button", { name: "Open…" }));
+    expect(
+      await screen.findByText(/Opened Shared\.soqlbi offline/i),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("Offline Cached Deal")).toBeInTheDocument();
+    expect(screen.getByText("Unauthenticated")).toBeInTheDocument();
+
+    // Remap unauthenticated Org Connection to local sf CLI org
+    fireEvent.click(screen.getByRole("button", { name: "Remap…" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Use for Prod Org" }),
+    );
+    expect(
+      await screen.findByText(/Remapped Prod Org to me@example\.com/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Unauthenticated")).not.toBeInTheDocument();
   });
 });

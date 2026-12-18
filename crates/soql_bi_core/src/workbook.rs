@@ -1,0 +1,481 @@
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use duckdb::Connection;
+use serde::{Deserialize, Serialize};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+use crate::data_model::Relationship;
+use crate::duckdb_loader::quote_ident;
+use crate::reporting::Report;
+use crate::sf_cli::{discover_sf_orgs, CliRunner, DiscoveredSfOrg};
+use crate::{
+    CoreError, DatasetSummary, OrgAuthStatus, OrgConnection, QueryDefinition, StoredDataset,
+    WorkbookSession,
+};
+
+pub const WORKBOOK_FORMAT_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedOrgConnection {
+    pub id: String,
+    pub name: String,
+    pub org_id: String,
+    pub instance_url: String,
+    pub username: String,
+    pub api_version: String,
+    pub is_sandbox: bool,
+}
+
+impl From<&OrgConnection> for SavedOrgConnection {
+    fn from(conn: &OrgConnection) -> Self {
+        Self {
+            id: conn.id.clone(),
+            name: conn.name.clone(),
+            org_id: conn.org_id.clone(),
+            instance_url: conn.instance_url.clone(),
+            username: conn.username.clone(),
+            api_version: conn.api_version.clone(),
+            is_sandbox: conn.is_sandbox,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedDatasetManifest {
+    pub summary: DatasetSummary,
+    pub parquet_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbookManifest {
+    pub format_version: u32,
+    #[serde(default)]
+    pub org_connections: Vec<SavedOrgConnection>,
+    #[serde(default)]
+    pub queries: Vec<QueryDefinition>,
+    #[serde(default)]
+    pub datasets: Vec<SavedDatasetManifest>,
+    #[serde(default)]
+    pub relationships: Vec<Relationship>,
+    #[serde(default)]
+    pub reports: Vec<Report>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbookFileStatus {
+    pub path: Option<String>,
+    pub name: String,
+}
+
+impl WorkbookFileStatus {
+    pub fn from_path(path: Option<&Path>) -> Self {
+        match path {
+            Some(p) => {
+                let name = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Workbook.soqlbi")
+                    .to_string();
+                Self {
+                    path: Some(p.to_string_lossy().into_owned()),
+                    name,
+                }
+            }
+            None => Self {
+                path: None,
+                name: "Untitled Workbook".to_string(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbookOpenResult {
+    pub status: WorkbookFileStatus,
+    pub matched_org_count: usize,
+    pub unauthenticated_org_count: usize,
+}
+
+struct TempWorkDir {
+    path: PathBuf,
+}
+
+impl TempWorkDir {
+    fn new(prefix: &str) -> Result<Self, CoreError> {
+        let path = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&path)
+            .map_err(|err| CoreError::WorkbookIo(format!("create temp dir: {err}")))?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempWorkDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn escape_duckdb_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('\\', "/")
+        .replace('\'', "''")
+}
+
+fn sanitize_parquet_stem(id: &str) -> String {
+    let mut out: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if out.is_empty() {
+        out = uuid::Uuid::new_v4().to_string();
+    }
+    out
+}
+
+fn validate_archive_parquet_path(rel_path: &str) -> Result<(), CoreError> {
+    if !rel_path.starts_with("data/") || !rel_path.ends_with(".parquet") {
+        return Err(CoreError::InvalidWorkbook(format!(
+            "invalid Parquet entry path `{rel_path}` in workbook.json"
+        )));
+    }
+    let file_part = &rel_path["data/".len()..];
+    if file_part.is_empty()
+        || file_part.contains('/')
+        || file_part.contains('\\')
+        || file_part.contains("..")
+    {
+        return Err(CoreError::InvalidWorkbook(format!(
+            "unsafe Parquet entry path `{rel_path}` in workbook.json"
+        )));
+    }
+    Ok(())
+}
+
+pub fn save_workbook_to_path(
+    session: &WorkbookSession,
+    target_path: &Path,
+) -> Result<WorkbookFileStatus, CoreError> {
+    if let Some(parent) = target_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|err| {
+                CoreError::WorkbookIo(format!(
+                    "create parent directory {}: {err}",
+                    parent.display()
+                ))
+            })?;
+        }
+    }
+
+    let work_dir = TempWorkDir::new("soql-bi-save")?;
+
+    // Export loaded Datasets to Parquet files inside the temp dir.
+    let mut dataset_manifests: Vec<SavedDatasetManifest> =
+        Vec::with_capacity(session.datasets.len());
+    let mut exported_files: Vec<(String, PathBuf)> = Vec::new();
+
+    // Preserve Query and Dataset ordering deterministically in the saved manifest.
+    let ordered_datasets: Vec<&StoredDataset> = session
+        .dataset_order
+        .iter()
+        .filter_map(|id| session.datasets.get(id))
+        .collect();
+
+    for stored in ordered_datasets {
+        if stored.summary.columns.is_empty() {
+            dataset_manifests.push(SavedDatasetManifest {
+                summary: stored.summary.clone(),
+                parquet_path: None,
+            });
+            continue;
+        }
+
+        let file_name = format!("{}.parquet", sanitize_parquet_stem(&stored.summary.id));
+        let archive_rel_path = format!("data/{file_name}");
+        let temp_parquet = work_dir.path().join(&file_name);
+
+        let quoted_table = quote_ident(&stored.duckdb_table_name);
+        let escaped_out = escape_duckdb_path(&temp_parquet);
+        session
+            .conn
+            .execute_batch(&format!(
+                "COPY {quoted_table} TO '{escaped_out}' (FORMAT PARQUET)"
+            ))
+            .map_err(CoreError::Engine)?;
+
+        dataset_manifests.push(SavedDatasetManifest {
+            summary: stored.summary.clone(),
+            parquet_path: Some(archive_rel_path.clone()),
+        });
+        exported_files.push((archive_rel_path, temp_parquet));
+    }
+
+    let mut saved_orgs: Vec<SavedOrgConnection> = session
+        .org_connections
+        .values()
+        .map(SavedOrgConnection::from)
+        .collect();
+    saved_orgs.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+
+    let manifest = WorkbookManifest {
+        format_version: WORKBOOK_FORMAT_VERSION,
+        org_connections: saved_orgs,
+        queries: session.list_queries(),
+        datasets: dataset_manifests,
+        relationships: session.relationships.clone(),
+        reports: session.reports.clone(),
+    };
+
+    let manifest_json = serde_json::to_vec_pretty(&manifest)
+        .map_err(|err| CoreError::WorkbookIo(format!("serialize workbook.json: {err}")))?;
+
+    // Write ZIP to a temp sibling file first, then atomically replace target_path.
+    let tmp_zip_path = target_path.with_extension(format!("soqlbi.tmp-{}", uuid::Uuid::new_v4()));
+    let write_result = (|| -> Result<(), CoreError> {
+        let file = File::create(&tmp_zip_path)
+            .map_err(|err| CoreError::WorkbookIo(format!("create archive file: {err}")))?;
+        let mut zip = ZipWriter::new(file);
+
+        let json_opts =
+            SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        zip.start_file("workbook.json", json_opts)
+            .map_err(|err| CoreError::WorkbookIo(format!("write workbook.json header: {err}")))?;
+        zip.write_all(&manifest_json)
+            .map_err(|err| CoreError::WorkbookIo(format!("write workbook.json body: {err}")))?;
+
+        let parquet_opts =
+            SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for (rel_path, parquet_file_path) in &exported_files {
+            zip.start_file(rel_path, parquet_opts).map_err(|err| {
+                CoreError::WorkbookIo(format!("write {rel_path} zip header: {err}"))
+            })?;
+            let bytes = fs::read(parquet_file_path).map_err(|err| {
+                CoreError::WorkbookIo(format!("read exported parquet {rel_path}: {err}"))
+            })?;
+            zip.write_all(&bytes).map_err(|err| {
+                CoreError::WorkbookIo(format!("write {rel_path} zip body: {err}"))
+            })?;
+        }
+
+        let file = zip
+            .finish()
+            .map_err(|err| CoreError::WorkbookIo(format!("finalize archive: {err}")))?;
+        file.sync_all()
+            .map_err(|err| CoreError::WorkbookIo(format!("sync archive: {err}")))?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&tmp_zip_path);
+        return Err(err);
+    }
+
+    // Replace existing target cleanly across platforms (Windows requires removing existing destination before rename).
+    if let Err(rename_err) = fs::rename(&tmp_zip_path, target_path) {
+        if target_path.exists() {
+            let _ = fs::remove_file(target_path);
+            fs::rename(&tmp_zip_path, target_path).map_err(|err| {
+                let _ = fs::remove_file(&tmp_zip_path);
+                CoreError::WorkbookIo(format!(
+                    "replace workbook {}: {err} (initial: {rename_err})",
+                    target_path.display()
+                ))
+            })?;
+        } else {
+            let _ = fs::remove_file(&tmp_zip_path);
+            return Err(CoreError::WorkbookIo(format!(
+                "move workbook into {}: {rename_err}",
+                target_path.display()
+            )));
+        }
+    }
+
+    Ok(WorkbookFileStatus::from_path(Some(target_path)))
+}
+
+pub fn open_workbook_from_path(
+    path: &Path,
+    cli: &dyn CliRunner,
+) -> Result<(WorkbookSession, WorkbookOpenResult), CoreError> {
+    let file = File::open(path)
+        .map_err(|err| CoreError::WorkbookIo(format!("open workbook {}: {err}", path.display())))?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|err| CoreError::InvalidWorkbook(format!("invalid .soqlbi ZIP archive: {err}")))?;
+
+    let manifest: WorkbookManifest = {
+        let mut manifest_entry = archive.by_name("workbook.json").map_err(|_| {
+            CoreError::InvalidWorkbook("archive is missing required `workbook.json`".into())
+        })?;
+        let mut raw = String::new();
+        manifest_entry
+            .read_to_string(&mut raw)
+            .map_err(|err| CoreError::InvalidWorkbook(format!("read workbook.json: {err}")))?;
+        serde_json::from_str(&raw)
+            .map_err(|err| CoreError::InvalidWorkbook(format!("parse workbook.json: {err}")))?
+    };
+
+    if manifest.format_version == 0 || manifest.format_version > WORKBOOK_FORMAT_VERSION {
+        return Err(CoreError::InvalidWorkbook(format!(
+            "unsupported Workbook format version {} (supported up to {})",
+            manifest.format_version, WORKBOOK_FORMAT_VERSION
+        )));
+    }
+
+    let work_dir = TempWorkDir::new("soql-bi-open")?;
+    let mut session = WorkbookSession::open_in_memory()?;
+
+    // Hydrate Parquet Datasets into DuckDB.
+    for ds_manifest in manifest.datasets {
+        let table_name = format!("ds_{}", ds_manifest.summary.id.replace('-', "_"));
+        if let Some(rel_path) = ds_manifest.parquet_path {
+            validate_archive_parquet_path(&rel_path)?;
+            if !ds_manifest.summary.columns.is_empty() {
+                let mut entry = archive.by_name(&rel_path).map_err(|_| {
+                    CoreError::InvalidWorkbook(format!(
+                        "Dataset `{}` references missing Parquet entry `{rel_path}`",
+                        ds_manifest.summary.name
+                    ))
+                })?;
+                let temp_parquet = work_dir.path().join(format!(
+                    "{}.parquet",
+                    sanitize_parquet_stem(&ds_manifest.summary.id)
+                ));
+                let mut out_file = File::create(&temp_parquet)
+                    .map_err(|err| CoreError::WorkbookIo(format!("extract {rel_path}: {err}")))?;
+                std::io::copy(&mut entry, &mut out_file)
+                    .map_err(|err| CoreError::WorkbookIo(format!("copy {rel_path}: {err}")))?;
+                drop(out_file);
+
+                hydrate_parquet_table(&session.conn, &table_name, &temp_parquet)?;
+            }
+            if !session.datasets.contains_key(&ds_manifest.summary.id) {
+                session.dataset_order.push(ds_manifest.summary.id.clone());
+            }
+            session.datasets.insert(
+                ds_manifest.summary.id.clone(),
+                StoredDataset {
+                    summary: ds_manifest.summary,
+                    duckdb_table_name: table_name,
+                },
+            );
+        } else if ds_manifest.summary.columns.is_empty() {
+            if !session.datasets.contains_key(&ds_manifest.summary.id) {
+                session.dataset_order.push(ds_manifest.summary.id.clone());
+            }
+            session.datasets.insert(
+                ds_manifest.summary.id.clone(),
+                StoredDataset {
+                    summary: ds_manifest.summary,
+                    duckdb_table_name: table_name,
+                },
+            );
+        }
+    }
+
+    // Match Org Connections by Salesforce `orgId` against locally available `sf` CLI orgs.
+    // Failure to run `sf` CLI offline must never prevent opening a Workbook.
+    let local_orgs: Vec<DiscoveredSfOrg> = discover_sf_orgs(cli).unwrap_or_default();
+    let (org_connections, matched_org_count, unauthenticated_org_count) =
+        match_org_connections(manifest.org_connections, &local_orgs);
+
+    for conn in org_connections {
+        session.org_connections.insert(conn.id.clone(), conn);
+    }
+    for query in manifest.queries {
+        if !session.queries.contains_key(&query.id) {
+            session.query_order.push(query.id.clone());
+        }
+        session.queries.insert(query.id.clone(), query);
+    }
+    session.relationships = manifest.relationships;
+    session.reports = manifest.reports;
+    session.current_workbook_path = Some(path.to_path_buf());
+
+    let result = WorkbookOpenResult {
+        status: WorkbookFileStatus::from_path(Some(path)),
+        matched_org_count,
+        unauthenticated_org_count,
+    };
+    Ok((session, result))
+}
+
+fn hydrate_parquet_table(
+    conn: &Connection,
+    duckdb_table_name: &str,
+    parquet_path: &Path,
+) -> Result<(), CoreError> {
+    let quoted_table = quote_ident(duckdb_table_name);
+    let escaped = escape_duckdb_path(parquet_path);
+    conn.execute_batch(&format!(
+        "DROP TABLE IF EXISTS {quoted_table}; \
+         CREATE TABLE {quoted_table} AS SELECT * FROM read_parquet('{escaped}');"
+    ))
+    .map_err(CoreError::Engine)
+}
+
+fn match_org_connections(
+    saved: Vec<SavedOrgConnection>,
+    local_orgs: &[DiscoveredSfOrg],
+) -> (Vec<OrgConnection>, usize, usize) {
+    let mut by_org_id: HashMap<&str, Vec<&DiscoveredSfOrg>> = HashMap::new();
+    for org in local_orgs {
+        by_org_id.entry(org.org_id.as_str()).or_default().push(org);
+    }
+
+    let mut matched = 0usize;
+    let mut unauthenticated = 0usize;
+    let mut resolved = Vec::with_capacity(saved.len());
+
+    for conn in saved {
+        if let Some(candidates) = by_org_id.get(conn.org_id.as_str()) {
+            let best = candidates
+                .iter()
+                .copied()
+                .find(|c| c.username.eq_ignore_ascii_case(&conn.username))
+                .unwrap_or(candidates[0]);
+            matched += 1;
+            resolved.push(OrgConnection {
+                id: conn.id,
+                name: conn.name,
+                org_id: best.org_id.clone(),
+                instance_url: best.instance_url.clone(),
+                username: best.username.clone(),
+                api_version: best.api_version.clone(),
+                is_sandbox: best.is_sandbox,
+                auth_status: OrgAuthStatus::Authenticated,
+            });
+        } else {
+            unauthenticated += 1;
+            resolved.push(OrgConnection {
+                id: conn.id,
+                name: conn.name,
+                org_id: conn.org_id,
+                instance_url: conn.instance_url,
+                username: conn.username,
+                api_version: conn.api_version,
+                is_sandbox: conn.is_sandbox,
+                auth_status: OrgAuthStatus::Unauthenticated,
+            });
+        }
+    }
+
+    (resolved, matched, unauthenticated)
+}

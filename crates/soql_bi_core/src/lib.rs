@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -13,6 +14,7 @@ pub mod reporting;
 pub mod salesforce;
 pub mod sf_cli;
 pub mod soql;
+pub mod workbook;
 
 pub use data_model::{
     BrokenReferenceKind, DataModelSnapshot, FilterDirection, RefreshAllOutcome, RefreshFailure,
@@ -24,6 +26,9 @@ pub use reporting::{
     VisualConfig, VisualData, VisualInput, VisualTableColumn,
 };
 pub use sf_cli::{discover_sf_orgs, CliRunner, DiscoveredSfOrg, SystemSfCliRunner};
+pub use workbook::{
+    WorkbookFileStatus, WorkbookManifest, WorkbookOpenResult, WORKBOOK_FORMAT_VERSION,
+};
 
 pub const DEFAULT_MAX_ROWS: usize = 150_000;
 
@@ -95,12 +100,32 @@ pub enum CoreError {
         dataset_name: String,
         column: String,
     },
+
+    #[error("Org Connection `{org_name}` ({org_id}) is not authenticated on this machine; remap it to a local sf CLI org before refreshing")]
+    OrgConnectionUnauthenticated { org_name: String, org_id: String },
+
+    #[error("workbook file error: {0}")]
+    WorkbookIo(String),
+
+    #[error("invalid .soqlbi workbook: {0}")]
+    InvalidWorkbook(String),
+
+    #[error("no destination path set for this Workbook; use Save As first")]
+    NoWorkbookPath,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineHealth {
     pub duckdb_version: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OrgAuthStatus {
+    #[default]
+    Authenticated,
+    Unauthenticated,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +138,8 @@ pub struct OrgConnection {
     pub username: String,
     pub api_version: String,
     pub is_sandbox: bool,
+    #[serde(default)]
+    pub auth_status: OrgAuthStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,20 +280,21 @@ pub struct FetchedRefreshBatch {
 }
 
 #[derive(Debug, Clone)]
-struct StoredDataset {
-    summary: DatasetSummary,
-    duckdb_table_name: String,
+pub(crate) struct StoredDataset {
+    pub(crate) summary: DatasetSummary,
+    pub(crate) duckdb_table_name: String,
 }
 
 pub struct WorkbookSession {
-    conn: Connection,
-    org_connections: HashMap<String, OrgConnection>,
-    queries: HashMap<String, QueryDefinition>,
-    query_order: Vec<String>,
-    datasets: HashMap<String, StoredDataset>,
-    dataset_order: Vec<String>,
-    relationships: Vec<Relationship>,
-    reports: Vec<Report>,
+    pub(crate) conn: Connection,
+    pub(crate) org_connections: HashMap<String, OrgConnection>,
+    pub(crate) queries: HashMap<String, QueryDefinition>,
+    pub(crate) query_order: Vec<String>,
+    pub(crate) datasets: HashMap<String, StoredDataset>,
+    pub(crate) dataset_order: Vec<String>,
+    pub(crate) relationships: Vec<Relationship>,
+    pub(crate) reports: Vec<Report>,
+    pub(crate) current_workbook_path: Option<PathBuf>,
     sobjects_cache: HashMap<String, Vec<SObjectSummary>>,
     schema_cache: HashMap<(String, String), SObjectSchema>,
 }
@@ -283,9 +311,34 @@ impl WorkbookSession {
             dataset_order: Vec::new(),
             relationships: Vec::new(),
             reports: Vec::new(),
+            current_workbook_path: None,
             sobjects_cache: HashMap::new(),
             schema_cache: HashMap::new(),
         })
+    }
+
+    pub fn workbook_status(&self) -> WorkbookFileStatus {
+        WorkbookFileStatus::from_path(self.current_workbook_path.as_deref())
+    }
+
+    pub fn save_workbook(&mut self, path: Option<&Path>) -> Result<WorkbookFileStatus, CoreError> {
+        let target: PathBuf = match path {
+            Some(p) => p.to_path_buf(),
+            None => self
+                .current_workbook_path
+                .clone()
+                .ok_or(CoreError::NoWorkbookPath)?,
+        };
+        let status = workbook::save_workbook_to_path(self, &target)?;
+        self.current_workbook_path = Some(target);
+        Ok(status)
+    }
+
+    pub fn open_workbook(
+        path: &Path,
+        cli: &dyn CliRunner,
+    ) -> Result<(Self, WorkbookOpenResult), CoreError> {
+        workbook::open_workbook_from_path(path, cli)
     }
 
     pub fn engine_health(&self) -> Result<EngineHealth, CoreError> {
@@ -316,6 +369,7 @@ impl WorkbookSession {
             existing.instance_url = org.instance_url;
             existing.api_version = org.api_version;
             existing.is_sandbox = org.is_sandbox;
+            existing.auth_status = OrgAuthStatus::Authenticated;
             return existing.clone();
         }
 
@@ -327,9 +381,35 @@ impl WorkbookSession {
             username: org.username,
             api_version: org.api_version,
             is_sandbox: org.is_sandbox,
+            auth_status: OrgAuthStatus::Authenticated,
         };
         self.org_connections.insert(conn.id.clone(), conn.clone());
         conn
+    }
+
+    pub fn remap_org_connection(
+        &mut self,
+        org_connection_id: &str,
+        org: DiscoveredSfOrg,
+    ) -> Result<OrgConnection, CoreError> {
+        let existing = self
+            .org_connections
+            .get_mut(org_connection_id)
+            .ok_or_else(|| CoreError::OrgConnectionNotFound(org_connection_id.to_string()))?;
+        existing.org_id = org.org_id;
+        existing.instance_url = org.instance_url;
+        existing.username = org.username;
+        existing.api_version = org.api_version;
+        existing.is_sandbox = org.is_sandbox;
+        existing.auth_status = OrgAuthStatus::Authenticated;
+        let updated = existing.clone();
+
+        // Clear any cached schema metadata for this Org Connection after remapping.
+        self.sobjects_cache.remove(org_connection_id);
+        self.schema_cache
+            .retain(|(conn_id, _), _| conn_id != org_connection_id);
+
+        Ok(updated)
     }
 
     pub fn list_org_connections(&self) -> Vec<OrgConnection> {
@@ -1036,6 +1116,12 @@ fn client_for_org(
     org: &OrgConnection,
     cli: &dyn CliRunner,
 ) -> Result<salesforce::SalesforceClient, CoreError> {
+    if org.auth_status == OrgAuthStatus::Unauthenticated {
+        return Err(CoreError::OrgConnectionUnauthenticated {
+            org_name: org.name.clone(),
+            org_id: org.org_id.clone(),
+        });
+    }
     let auth = sf_cli::resolve_sf_auth(cli, &org.username, &org.instance_url, &org.api_version)?;
     Ok(salesforce::SalesforceClient::new(auth))
 }

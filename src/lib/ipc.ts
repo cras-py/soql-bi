@@ -17,6 +17,8 @@ export interface DiscoveredSfOrg {
   connectedStatus: string | null;
 }
 
+export type OrgAuthStatus = "authenticated" | "unauthenticated";
+
 export interface OrgConnection {
   id: string;
   name: string;
@@ -25,6 +27,18 @@ export interface OrgConnection {
   username: string;
   apiVersion: string;
   isSandbox: boolean;
+  authStatus?: OrgAuthStatus;
+}
+
+export interface WorkbookFileStatus {
+  path: string | null;
+  name: string;
+}
+
+export interface WorkbookOpenResult {
+  status: WorkbookFileStatus;
+  matchedOrgCount: number;
+  unauthenticatedOrgCount: number;
 }
 
 export interface QueryDefinition {
@@ -269,8 +283,44 @@ export async function importOrgConnection(
   });
 }
 
+export async function remapOrgConnection(
+  orgConnectionId: string,
+  org: DiscoveredSfOrg,
+): Promise<OrgConnection> {
+  return invoke<OrgConnection>("remap_org_connection", {
+    orgConnectionId,
+    org,
+  });
+}
+
 export async function listOrgConnections(): Promise<OrgConnection[]> {
   return invoke<OrgConnection[]>("list_org_connections");
+}
+
+export async function getWorkbookStatus(): Promise<WorkbookFileStatus> {
+  return invoke<WorkbookFileStatus>("get_workbook_status");
+}
+
+export async function pickSaveWorkbookPath(
+  defaultName?: string,
+): Promise<string | null> {
+  return invoke<string | null>("pick_save_workbook_path", {
+    defaultName: defaultName ?? null,
+  });
+}
+
+export async function pickOpenWorkbookPath(): Promise<string | null> {
+  return invoke<string | null>("pick_open_workbook_path");
+}
+
+export async function saveWorkbook(
+  path?: string | null,
+): Promise<WorkbookFileStatus> {
+  return invoke<WorkbookFileStatus>("save_workbook", { path: path ?? null });
+}
+
+export async function openWorkbook(path: string): Promise<WorkbookOpenResult> {
+  return invoke<WorkbookOpenResult>("open_workbook", { path });
 }
 
 export async function getDataModelSnapshot(): Promise<DataModelSnapshot> {
