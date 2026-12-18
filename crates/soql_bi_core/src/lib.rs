@@ -8,6 +8,7 @@ use thiserror::Error;
 
 pub mod data_model;
 pub mod duckdb_loader;
+pub mod reporting;
 pub mod salesforce;
 pub mod sf_cli;
 pub mod soql;
@@ -16,6 +17,10 @@ pub use data_model::{
     BrokenReferenceKind, DataModelSnapshot, FilterDirection, RefreshAllOutcome, RefreshFailure,
     Relationship, RelationshipInput, SchemaDriftWarning, DEFAULT_REFRESH_CONCURRENCY,
     MAX_REFRESH_CONCURRENCY, SOFT_QUERY_LIMIT,
+};
+pub use reporting::{
+    Aggregation, GridLayout, Page, Report, SortDirection, Visual, VisualConfig, VisualData,
+    VisualInput,
 };
 pub use sf_cli::{discover_sf_orgs, CliRunner, DiscoveredSfOrg, SystemSfCliRunner};
 
@@ -65,6 +70,24 @@ pub enum CoreError {
 
     #[error("{0}")]
     RelationshipCycle(String),
+
+    #[error("report not found: {0}")]
+    ReportNotFound(String),
+
+    #[error("page not found: {0}")]
+    PageNotFound(String),
+
+    #[error("visual not found: {0}")]
+    VisualNotFound(String),
+
+    #[error("invalid visual configuration: {0}")]
+    InvalidVisual(String),
+
+    #[error("column `{column}` is missing from Dataset `{dataset_name}` (schema drift)")]
+    VisualColumnMissing {
+        dataset_name: String,
+        column: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,6 +259,7 @@ pub struct WorkbookSession {
     datasets: HashMap<String, StoredDataset>,
     dataset_order: Vec<String>,
     relationships: Vec<Relationship>,
+    reports: Vec<Report>,
     sobjects_cache: HashMap<String, Vec<SObjectSummary>>,
     schema_cache: HashMap<(String, String), SObjectSchema>,
 }
@@ -251,6 +275,7 @@ impl WorkbookSession {
             datasets: HashMap::new(),
             dataset_order: Vec::new(),
             relationships: Vec::new(),
+            reports: Vec::new(),
             sobjects_cache: HashMap::new(),
             schema_cache: HashMap::new(),
         })
@@ -715,7 +740,226 @@ impl WorkbookSession {
 
     pub fn schema_drift_warnings(&self) -> Vec<SchemaDriftWarning> {
         let ds_map = self.dataset_summary_map();
-        data_model::compute_schema_drift_warnings(&self.relationships, &ds_map)
+        let mut warnings = data_model::compute_schema_drift_warnings(&self.relationships, &ds_map);
+        warnings.extend(reporting::compute_visual_schema_drift_warnings(
+            &self.reports,
+            &ds_map,
+        ));
+        warnings
+    }
+
+    // --- Reports, Pages & Visuals ---
+
+    pub fn list_reports(&self) -> Vec<Report> {
+        self.reports.clone()
+    }
+
+    pub fn create_report(&mut self, name: String) -> Result<Report, CoreError> {
+        let clean = name.trim().to_string();
+        if clean.is_empty() {
+            return Err(CoreError::InvalidVisual(
+                "Report name cannot be empty".into(),
+            ));
+        }
+        let report = Report {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: clean,
+            pages: vec![Page {
+                id: uuid::Uuid::new_v4().to_string(),
+                name: "Page 1".to_string(),
+                visuals: vec![],
+            }],
+        };
+        self.reports.push(report.clone());
+        Ok(report)
+    }
+
+    pub fn delete_report(&mut self, report_id: &str) -> Result<(), CoreError> {
+        let before = self.reports.len();
+        self.reports.retain(|r| r.id != report_id);
+        if self.reports.len() == before {
+            return Err(CoreError::ReportNotFound(report_id.to_string()));
+        }
+        Ok(())
+    }
+
+    pub fn create_page(&mut self, report_id: &str, name: String) -> Result<Page, CoreError> {
+        let clean = name.trim().to_string();
+        if clean.is_empty() {
+            return Err(CoreError::InvalidVisual("Page name cannot be empty".into()));
+        }
+        let report = self
+            .reports
+            .iter_mut()
+            .find(|r| r.id == report_id)
+            .ok_or_else(|| CoreError::ReportNotFound(report_id.to_string()))?;
+        let page = Page {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: clean,
+            visuals: vec![],
+        };
+        report.pages.push(page.clone());
+        Ok(page)
+    }
+
+    pub fn delete_page(&mut self, report_id: &str, page_id: &str) -> Result<(), CoreError> {
+        let report = self
+            .reports
+            .iter_mut()
+            .find(|r| r.id == report_id)
+            .ok_or_else(|| CoreError::ReportNotFound(report_id.to_string()))?;
+        if report.pages.len() <= 1 {
+            return Err(CoreError::InvalidVisual(
+                "a Report must contain at least one Page".into(),
+            ));
+        }
+        let before = report.pages.len();
+        report.pages.retain(|p| p.id != page_id);
+        if report.pages.len() == before {
+            return Err(CoreError::PageNotFound(page_id.to_string()));
+        }
+        Ok(())
+    }
+
+    pub fn save_visual(
+        &mut self,
+        report_id: &str,
+        page_id: &str,
+        input: VisualInput,
+    ) -> Result<Visual, CoreError> {
+        let title = input.title.trim().to_string();
+        if title.is_empty() {
+            return Err(CoreError::InvalidVisual(
+                "Visual title cannot be empty".into(),
+            ));
+        }
+
+        let ds_id = input.config.dataset_id();
+        if !self.datasets.contains_key(ds_id) {
+            return Err(CoreError::DatasetNotFound(ds_id.to_string()));
+        }
+
+        let page = self
+            .reports
+            .iter_mut()
+            .find(|r| r.id == report_id)
+            .ok_or_else(|| CoreError::ReportNotFound(report_id.to_string()))?
+            .pages
+            .iter_mut()
+            .find(|p| p.id == page_id)
+            .ok_or_else(|| CoreError::PageNotFound(page_id.to_string()))?;
+
+        let layout = input.layout.normalized();
+        if let Some(existing_id) = input.id {
+            let slot = page
+                .visuals
+                .iter_mut()
+                .find(|v| v.id == existing_id)
+                .ok_or_else(|| CoreError::VisualNotFound(existing_id.clone()))?;
+            slot.title = title;
+            slot.layout = layout;
+            slot.config = input.config;
+            return Ok(slot.clone());
+        }
+
+        let visual = Visual {
+            id: uuid::Uuid::new_v4().to_string(),
+            title,
+            layout,
+            config: input.config,
+        };
+        page.visuals.push(visual.clone());
+        Ok(visual)
+    }
+
+    pub fn delete_visual(
+        &mut self,
+        report_id: &str,
+        page_id: &str,
+        visual_id: &str,
+    ) -> Result<(), CoreError> {
+        let page = self
+            .reports
+            .iter_mut()
+            .find(|r| r.id == report_id)
+            .ok_or_else(|| CoreError::ReportNotFound(report_id.to_string()))?
+            .pages
+            .iter_mut()
+            .find(|p| p.id == page_id)
+            .ok_or_else(|| CoreError::PageNotFound(page_id.to_string()))?;
+        let before = page.visuals.len();
+        page.visuals.retain(|v| v.id != visual_id);
+        if page.visuals.len() == before {
+            return Err(CoreError::VisualNotFound(visual_id.to_string()));
+        }
+        Ok(())
+    }
+
+    pub fn reorder_visuals(
+        &mut self,
+        report_id: &str,
+        page_id: &str,
+        visual_ids: Vec<String>,
+    ) -> Result<Page, CoreError> {
+        let page = self
+            .reports
+            .iter_mut()
+            .find(|r| r.id == report_id)
+            .ok_or_else(|| CoreError::ReportNotFound(report_id.to_string()))?
+            .pages
+            .iter_mut()
+            .find(|p| p.id == page_id)
+            .ok_or_else(|| CoreError::PageNotFound(page_id.to_string()))?;
+
+        let mut by_id: HashMap<String, Visual> =
+            page.visuals.drain(..).map(|v| (v.id.clone(), v)).collect();
+        let mut reordered = Vec::with_capacity(by_id.len());
+        for id in visual_ids {
+            if let Some(v) = by_id.remove(&id) {
+                reordered.push(v);
+            }
+        }
+        for (_, v) in by_id {
+            reordered.push(v);
+        }
+        page.visuals = reordered;
+        Ok(page.clone())
+    }
+
+    pub fn query_visual(
+        &self,
+        report_id: &str,
+        page_id: &str,
+        visual_id: &str,
+        offset: usize,
+    ) -> Result<VisualData, CoreError> {
+        let visual = self
+            .reports
+            .iter()
+            .find(|r| r.id == report_id)
+            .ok_or_else(|| CoreError::ReportNotFound(report_id.to_string()))?
+            .pages
+            .iter()
+            .find(|p| p.id == page_id)
+            .ok_or_else(|| CoreError::PageNotFound(page_id.to_string()))?
+            .visuals
+            .iter()
+            .find(|v| v.id == visual_id)
+            .ok_or_else(|| CoreError::VisualNotFound(visual_id.to_string()))?;
+
+        let ds_id = visual.config.dataset_id();
+        let stored = self
+            .datasets
+            .get(ds_id)
+            .ok_or_else(|| CoreError::DatasetNotFound(ds_id.to_string()))?;
+
+        reporting::execute_visual_query(
+            &self.conn,
+            visual,
+            &stored.summary,
+            &stored.duckdb_table_name,
+            offset,
+        )
     }
 
     pub fn data_model_snapshot(&self) -> DataModelSnapshot {

@@ -18,6 +18,13 @@ if (typeof Range !== "undefined") {
   }
 }
 
+// ECharts text measurement calls canvas.getContext("2d").measureText even in SVG mode.
+if (typeof HTMLCanvasElement !== "undefined") {
+  HTMLCanvasElement.prototype.getContext = (() => ({
+    measureText: (text: string) => ({ width: text.length * 7 }),
+  })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+}
+
 afterEach(() => {
   cleanup();
 });

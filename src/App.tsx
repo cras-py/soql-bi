@@ -4,25 +4,34 @@ import { DatasetPreviewTable } from "./components/DatasetPreviewTable";
 import { OrgConnectionsPanel } from "./components/OrgConnectionsPanel";
 import { QueriesSidebarSection } from "./components/QueriesSidebarSection";
 import { QueryPanel } from "./components/QueryPanel";
+import { ReportView } from "./components/ReportView";
 import { OrgSchemaCache } from "./lib/orgSchemaCache";
 import { extractPrimarySObject } from "./lib/soqlCompletion";
 import {
   cancelQuery,
+  createPage,
   createQuery,
   createRelationship,
+  createReport,
   DEFAULT_MAX_ROWS,
+  deletePage,
   deleteQuery,
   deleteRelationship,
+  deleteReport,
+  deleteVisual,
   discoverSfOrgs,
   executeQuery,
   getDataModelSnapshot,
   getEngineHealth,
   importOrgConnection,
   listOrgConnections,
+  listReports,
   onQueryProgress,
   previewDataset,
   refreshAllDatasets,
   refreshDataset,
+  reorderVisuals,
+  saveVisual,
   updateQuery,
   updateRelationship,
   type DataModelSnapshot,
@@ -33,6 +42,8 @@ import {
   type QueryDefinition,
   type QueryProgress,
   type RelationshipInput,
+  type Report,
+  type VisualInput,
 } from "./lib/ipc";
 
 type HealthState =
@@ -40,7 +51,7 @@ type HealthState =
   | { status: "ready"; health: EngineHealth }
   | { status: "error"; message: string };
 
-type WorkbookView = "queries" | "data-model";
+type WorkbookView = "queries" | "data-model" | "reports";
 
 const PREVIEW_PAGE_SIZE = 100;
 const DEFAULT_SOQL = "SELECT Id, Name FROM Account LIMIT 50";
@@ -92,6 +103,9 @@ export function App() {
   const [preview, setPreview] = useState<DatasetPreview | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
 
+  const [reports, setReports] = useState<Report[]>([]);
+  const [dataVersion, setDataVersion] = useState(0);
+
   const schemaCacheRef = useRef<OrgSchemaCache | null>(null);
   if (!schemaCacheRef.current) {
     schemaCacheRef.current = new OrgSchemaCache();
@@ -104,6 +118,12 @@ export function App() {
   const syncSnapshot = useCallback(async () => {
     const next = await getDataModelSnapshot();
     setSnapshot(next);
+    return next;
+  }, []);
+
+  const syncReports = useCallback(async () => {
+    const next = await listReports();
+    setReports(next);
     return next;
   }, []);
 
@@ -156,6 +176,12 @@ export function App() {
     getDataModelSnapshot()
       .then((next) => {
         if (active) setSnapshot(next);
+      })
+      .catch(() => {});
+
+    listReports()
+      .then((next) => {
+        if (active) setReports(next);
       })
       .catch(() => {});
 
@@ -276,6 +302,7 @@ export function App() {
         maxRows: parseMaxRows(),
       });
       setSelectedQueryId(summary.id);
+      setDataVersion((v) => v + 1);
       await syncSnapshot();
       await loadPreview(summary.id, 0);
     });
@@ -293,6 +320,7 @@ export function App() {
   const handleRefreshSingle = async (queryId: string) => {
     await runTrackedOperation(async (runId) => {
       const summary = await refreshDataset(runId, queryId);
+      setDataVersion((v) => v + 1);
       await syncSnapshot();
       if (selectedQueryId === queryId || preview?.dataset.id === queryId) {
         await loadPreview(summary.id, 0);
@@ -304,6 +332,7 @@ export function App() {
     if (snapshot.queries.length === 0) return;
     await runTrackedOperation(async (runId) => {
       const outcome = await refreshAllDatasets(runId);
+      setDataVersion((v) => v + 1);
       await syncSnapshot();
       if (outcome.failures.length > 0) {
         setQueryError(
@@ -393,6 +422,59 @@ export function App() {
     await syncSnapshot();
   };
 
+  const handleCreateReport = async (name: string) => {
+    const created = await createReport(name);
+    await syncReports();
+    return created;
+  };
+
+  const handleDeleteReport = async (reportId: string) => {
+    await deleteReport(reportId);
+    await syncReports();
+    await syncSnapshot();
+  };
+
+  const handleCreatePage = async (reportId: string, name: string) => {
+    const page = await createPage(reportId, name);
+    await syncReports();
+    return page.id;
+  };
+
+  const handleDeletePage = async (reportId: string, pageId: string) => {
+    await deletePage(reportId, pageId);
+    await syncReports();
+    await syncSnapshot();
+  };
+
+  const handleSaveVisual = async (
+    reportId: string,
+    pageId: string,
+    visual: VisualInput,
+  ) => {
+    await saveVisual(reportId, pageId, visual);
+    await syncReports();
+    await syncSnapshot();
+  };
+
+  const handleDeleteVisual = async (
+    reportId: string,
+    pageId: string,
+    visualId: string,
+  ) => {
+    await deleteVisual(reportId, pageId, visualId);
+    await syncReports();
+    await syncSnapshot();
+  };
+
+  const handleReorderVisuals = async (
+    reportId: string,
+    pageId: string,
+    visualIds: string[],
+  ) => {
+    await reorderVisuals(reportId, pageId, visualIds);
+    await syncReports();
+  };
+
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
       <header className="flex shrink-0 items-center justify-between gap-4 border-b border-slate-800 px-5 py-3">
@@ -439,6 +521,17 @@ export function App() {
                   {snapshot.warnings.length}
                 </span>
               )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView("reports")}
+              className={`rounded-md px-3 py-1 font-medium transition ${
+                activeView === "reports"
+                  ? "bg-sky-600 text-white"
+                  : "text-slate-300 hover:bg-slate-800"
+              }`}
+            >
+              Reports ({reports.length})
             </button>
           </nav>
         </div>
@@ -494,7 +587,7 @@ export function App() {
           />
         </aside>
 
-        {activeView === "data-model" ? (
+        {activeView !== "queries" ? (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             {(running || queryError) && (
               <div className="space-y-2 border-b border-slate-800 bg-slate-900/60 px-5 py-2.5 text-xs">
@@ -528,14 +621,29 @@ export function App() {
                 )}
               </div>
             )}
-            <DataModelView
-              datasets={snapshot.datasets}
-              relationships={snapshot.relationships}
-              warnings={snapshot.warnings}
-              onCreateRelationship={handleCreateRelationship}
-              onUpdateRelationship={handleUpdateRelationship}
-              onDeleteRelationship={handleDeleteRelationship}
-            />
+            {activeView === "data-model" ? (
+              <DataModelView
+                datasets={snapshot.datasets}
+                relationships={snapshot.relationships}
+                warnings={snapshot.warnings}
+                onCreateRelationship={handleCreateRelationship}
+                onUpdateRelationship={handleUpdateRelationship}
+                onDeleteRelationship={handleDeleteRelationship}
+              />
+            ) : (
+              <ReportView
+                reports={reports}
+                datasets={snapshot.datasets}
+                dataVersion={dataVersion}
+                onCreateReport={handleCreateReport}
+                onDeleteReport={handleDeleteReport}
+                onCreatePage={handleCreatePage}
+                onDeletePage={handleDeletePage}
+                onSaveVisual={handleSaveVisual}
+                onDeleteVisual={handleDeleteVisual}
+                onReorderVisuals={handleReorderVisuals}
+              />
+            )}
           </div>
         ) : (
           <main className="flex min-w-0 flex-1 flex-col gap-4 overflow-hidden p-5">

@@ -5,9 +5,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use soql_bi_core::{
     discover_sf_orgs as core_discover_sf_orgs, fetch_query_data, fetch_queryable_sobjects,
     fetch_refresh_batch, fetch_sobject_schema, DataModelSnapshot, DatasetPreview, DatasetSummary,
-    DiscoveredSfOrg, EngineHealth, OrgConnection, QueryDefinition, QueryRequest, QuerySaveResult,
-    RefreshAllOutcome, Relationship, RelationshipInput, SObjectSchema, SObjectSummary,
-    SaveQueryInput, SystemSfCliRunner, WorkbookSession, DEFAULT_REFRESH_CONCURRENCY,
+    DiscoveredSfOrg, EngineHealth, OrgConnection, Page, QueryDefinition, QueryRequest,
+    QuerySaveResult, RefreshAllOutcome, Relationship, RelationshipInput, Report, SObjectSchema,
+    SObjectSummary, SaveQueryInput, SystemSfCliRunner, Visual, VisualData, VisualInput,
+    WorkbookSession, DEFAULT_REFRESH_CONCURRENCY,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -285,6 +286,104 @@ fn delete_relationship(state: State<'_, AppState>, relationship_id: String) -> R
         .map_err(|err| err.to_string())
 }
 
+#[tauri::command]
+fn list_reports(state: State<'_, AppState>) -> Result<Vec<Report>, String> {
+    Ok(state.lock_session()?.list_reports())
+}
+
+#[tauri::command]
+fn create_report(state: State<'_, AppState>, name: String) -> Result<Report, String> {
+    state
+        .lock_session()?
+        .create_report(name)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn delete_report(state: State<'_, AppState>, report_id: String) -> Result<(), String> {
+    state
+        .lock_session()?
+        .delete_report(&report_id)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn create_page(
+    state: State<'_, AppState>,
+    report_id: String,
+    name: String,
+) -> Result<Page, String> {
+    state
+        .lock_session()?
+        .create_page(&report_id, name)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn delete_page(
+    state: State<'_, AppState>,
+    report_id: String,
+    page_id: String,
+) -> Result<(), String> {
+    state
+        .lock_session()?
+        .delete_page(&report_id, &page_id)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn save_visual(
+    state: State<'_, AppState>,
+    report_id: String,
+    page_id: String,
+    visual: VisualInput,
+) -> Result<Visual, String> {
+    state
+        .lock_session()?
+        .save_visual(&report_id, &page_id, visual)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn delete_visual(
+    state: State<'_, AppState>,
+    report_id: String,
+    page_id: String,
+    visual_id: String,
+) -> Result<(), String> {
+    state
+        .lock_session()?
+        .delete_visual(&report_id, &page_id, &visual_id)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn reorder_visuals(
+    state: State<'_, AppState>,
+    report_id: String,
+    page_id: String,
+    visual_ids: Vec<String>,
+) -> Result<Page, String> {
+    state
+        .lock_session()?
+        .reorder_visuals(&report_id, &page_id, visual_ids)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn query_visual(
+    state: State<'_, AppState>,
+    report_id: String,
+    page_id: String,
+    visual_id: String,
+    offset: usize,
+) -> Result<VisualData, String> {
+    state
+        .lock_session()?
+        .query_visual(&report_id, &page_id, &visual_id, offset)
+        .map_err(|err| err.to_string())
+}
+
 async fn fetch_org_metadata_cached<T, ReadCache, Fetch, WriteCache>(
     state: &State<'_, AppState>,
     org_connection_id: &str,
@@ -381,6 +480,15 @@ pub fn run() {
             create_relationship,
             update_relationship,
             delete_relationship,
+            list_reports,
+            create_report,
+            delete_report,
+            create_page,
+            delete_page,
+            save_visual,
+            delete_visual,
+            reorder_visuals,
+            query_visual,
             list_org_sobjects,
             describe_org_sobject
         ])

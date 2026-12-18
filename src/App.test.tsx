@@ -31,6 +31,7 @@ function mockIpc(overrides: Record<string, IpcHandler> = {}) {
     get_engine_health: () => ({ duckdbVersion: "v1.2.1" }),
     list_org_connections: () => [],
     get_data_model_snapshot: () => EMPTY_SNAPSHOT,
+    list_reports: () => [],
     list_org_sobjects: () => [],
     describe_org_sobject: () => ({ name: "Account", fields: [] }),
   };

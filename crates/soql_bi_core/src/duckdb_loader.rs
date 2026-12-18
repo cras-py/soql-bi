@@ -157,6 +157,38 @@ pub fn load_dataset_into_duckdb(
     })
 }
 
+pub fn select_expr_for_column(col: &DatasetColumn) -> String {
+    let ident = quote_ident(&col.name);
+    if DuckDbType::from_sql(&col.duckdb_type).preview_as_varchar() {
+        format!("CAST({ident} AS VARCHAR)")
+    } else {
+        ident
+    }
+}
+
+pub fn value_ref_to_json(val: ValueRef<'_>) -> Value {
+    match val {
+        ValueRef::Null => Value::Null,
+        ValueRef::Boolean(b) => Value::Bool(b),
+        ValueRef::TinyInt(n) => Value::Number(Number::from(n)),
+        ValueRef::SmallInt(n) => Value::Number(Number::from(n)),
+        ValueRef::Int(n) => Value::Number(Number::from(n)),
+        ValueRef::BigInt(n) => Value::Number(Number::from(n)),
+        ValueRef::UTinyInt(n) => Value::Number(Number::from(n)),
+        ValueRef::USmallInt(n) => Value::Number(Number::from(n)),
+        ValueRef::UInt(n) => Value::Number(Number::from(n)),
+        ValueRef::UBigInt(n) => Value::Number(Number::from(n)),
+        ValueRef::Float(f) => Number::from_f64(f64::from(f))
+            .map(Value::Number)
+            .unwrap_or(Value::Null),
+        ValueRef::Double(f) => Number::from_f64(f)
+            .map(Value::Number)
+            .unwrap_or(Value::Null),
+        ValueRef::Text(bytes) => Value::String(String::from_utf8_lossy(bytes).into_owned()),
+        other => Value::String(format!("{other:?}")),
+    }
+}
+
 pub fn query_dataset_preview(
     conn: &Connection,
     duckdb_table_name: &str,
@@ -169,17 +201,7 @@ pub fn query_dataset_preview(
     }
 
     let quoted_table = quote_ident(duckdb_table_name);
-    let select_exprs: Vec<String> = columns
-        .iter()
-        .map(|col| {
-            let ident = quote_ident(&col.name);
-            if DuckDbType::from_sql(&col.duckdb_type).preview_as_varchar() {
-                format!("CAST({ident} AS VARCHAR)")
-            } else {
-                ident
-            }
-        })
-        .collect();
+    let select_exprs: Vec<String> = columns.iter().map(select_expr_for_column).collect();
 
     let sql = format!(
         "SELECT {} FROM {quoted_table} LIMIT {limit} OFFSET {offset}",
@@ -193,27 +215,7 @@ pub fn query_dataset_preview(
     while let Some(row) = rows_cursor.next()? {
         let mut cells = Vec::with_capacity(columns.len());
         for idx in 0..columns.len() {
-            let val = match row.get_ref(idx)? {
-                ValueRef::Null => Value::Null,
-                ValueRef::Boolean(b) => Value::Bool(b),
-                ValueRef::TinyInt(n) => Value::Number(Number::from(n)),
-                ValueRef::SmallInt(n) => Value::Number(Number::from(n)),
-                ValueRef::Int(n) => Value::Number(Number::from(n)),
-                ValueRef::BigInt(n) => Value::Number(Number::from(n)),
-                ValueRef::UTinyInt(n) => Value::Number(Number::from(n)),
-                ValueRef::USmallInt(n) => Value::Number(Number::from(n)),
-                ValueRef::UInt(n) => Value::Number(Number::from(n)),
-                ValueRef::UBigInt(n) => Value::Number(Number::from(n)),
-                ValueRef::Float(f) => Number::from_f64(f64::from(f))
-                    .map(Value::Number)
-                    .unwrap_or(Value::Null),
-                ValueRef::Double(f) => Number::from_f64(f)
-                    .map(Value::Number)
-                    .unwrap_or(Value::Null),
-                ValueRef::Text(bytes) => Value::String(String::from_utf8_lossy(bytes).into_owned()),
-                other => Value::String(format!("{other:?}")),
-            };
-            cells.push(val);
+            cells.push(value_ref_to_json(row.get_ref(idx)?));
         }
         out.push(cells);
     }

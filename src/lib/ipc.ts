@@ -155,6 +155,76 @@ export interface SObjectSchema {
   fields: SObjectFieldSummary[];
 }
 
+export type Aggregation = "sum" | "count" | "avg" | "min" | "max";
+export type SortDirection = "asc" | "desc";
+
+export interface GridLayout {
+  colSpan: number;
+  rowSpan: number;
+}
+
+export type VisualConfig =
+  | {
+      kind: "table";
+      datasetId: string;
+      columns: string[];
+      sortBy: string | null;
+      sortDirection: SortDirection;
+      pageSize: number;
+    }
+  | {
+      kind: "barChart";
+      datasetId: string;
+      dimension: string;
+      measureColumn: string;
+      aggregation: Aggregation;
+      sortDirection: SortDirection;
+      limit: number;
+    };
+
+export interface Visual {
+  id: string;
+  title: string;
+  layout: GridLayout;
+  config: VisualConfig;
+}
+
+export interface VisualInput {
+  id?: string | null;
+  title: string;
+  layout: GridLayout;
+  config: VisualConfig;
+}
+
+export interface Page {
+  id: string;
+  name: string;
+  visuals: Visual[];
+}
+
+export interface Report {
+  id: string;
+  name: string;
+  pages: Page[];
+}
+
+export type VisualData =
+  | {
+      kind: "table";
+      columns: DatasetColumn[];
+      rows: unknown[][];
+      totalRows: number;
+      offset: number;
+      limit: number;
+    }
+  | {
+      kind: "barChart";
+      dimensionLabel: string;
+      valueLabel: string;
+      categories: string[];
+      values: number[];
+    };
+
 export async function getEngineHealth(): Promise<EngineHealth> {
   return invoke<EngineHealth>("get_engine_health");
 }
@@ -273,6 +343,70 @@ export async function describeOrgSObject(
   return invoke<SObjectSchema>("describe_org_sobject", {
     orgConnectionId,
     sobject,
+  });
+}
+
+export async function listReports(): Promise<Report[]> {
+  return invoke<Report[]>("list_reports");
+}
+
+export async function createReport(name: string): Promise<Report> {
+  return invoke<Report>("create_report", { name });
+}
+
+export async function deleteReport(reportId: string): Promise<void> {
+  return invoke<void>("delete_report", { reportId });
+}
+
+export async function createPage(
+  reportId: string,
+  name: string,
+): Promise<Page> {
+  return invoke<Page>("create_page", { reportId, name });
+}
+
+export async function deletePage(
+  reportId: string,
+  pageId: string,
+): Promise<void> {
+  return invoke<void>("delete_page", { reportId, pageId });
+}
+
+export async function saveVisual(
+  reportId: string,
+  pageId: string,
+  visual: VisualInput,
+): Promise<Visual> {
+  return invoke<Visual>("save_visual", { reportId, pageId, visual });
+}
+
+export async function deleteVisual(
+  reportId: string,
+  pageId: string,
+  visualId: string,
+): Promise<void> {
+  return invoke<void>("delete_visual", { reportId, pageId, visualId });
+}
+
+export async function reorderVisuals(
+  reportId: string,
+  pageId: string,
+  visualIds: string[],
+): Promise<Page> {
+  return invoke<Page>("reorder_visuals", { reportId, pageId, visualIds });
+}
+
+export async function queryVisual(
+  reportId: string,
+  pageId: string,
+  visualId: string,
+  offset: number,
+): Promise<VisualData> {
+  return invoke<VisualData>("query_visual", {
+    reportId,
+    pageId,
+    visualId,
+    offset,
   });
 }
 

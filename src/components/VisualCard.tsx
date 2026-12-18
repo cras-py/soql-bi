@@ -1,0 +1,202 @@
+import { useEffect, useState } from "react";
+import { BarChartVisual } from "./BarChartVisual";
+import { TableVisual } from "./TableVisual";
+import {
+  queryVisual,
+  type GridLayout,
+  type Visual,
+  type VisualData,
+} from "../lib/ipc";
+
+interface VisualCardProps {
+  reportId: string;
+  pageId: string;
+  visual: Visual;
+  index: number;
+  totalCount: number;
+  dataVersion: number;
+  onMove: (fromIndex: number, toIndex: number) => void;
+  onResize: (visual: Visual, nextLayout: GridLayout) => void;
+  onSortTable: (visual: Visual, columnName: string) => void;
+  onEdit: (visual: Visual) => void;
+  onDelete: (visualId: string) => void;
+}
+
+const COL_SPAN_CLASS: Record<number, string> = {
+  4: "col-span-12 lg:col-span-4",
+  6: "col-span-12 lg:col-span-6",
+  8: "col-span-12 lg:col-span-8",
+  12: "col-span-12",
+};
+
+const WIDTH_CYCLE = [4, 6, 8, 12];
+
+export function VisualCard({
+  reportId,
+  pageId,
+  visual,
+  index,
+  totalCount,
+  dataVersion,
+  onMove,
+  onResize,
+  onSortTable,
+  onEdit,
+  onDelete,
+}: VisualCardProps) {
+  const [offset, setOffset] = useState(0);
+  const [data, setData] = useState<VisualData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Reset pagination when Visual config changes
+  const configKey = JSON.stringify(visual.config);
+  useEffect(() => {
+    setOffset(0);
+  }, [configKey]);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(null);
+
+    queryVisual(reportId, pageId, visual.id, offset)
+      .then((res) => {
+        if (active) setData(res);
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setData(null);
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [reportId, pageId, visual.id, configKey, offset, dataVersion]);
+
+  const spanClass = COL_SPAN_CLASS[visual.layout.colSpan] ?? COL_SPAN_CLASS[6];
+  const heightClass = visual.layout.rowSpan >= 2 ? "h-[34rem]" : "h-80";
+
+  const cycleWidth = () => {
+    const idx = WIDTH_CYCLE.indexOf(visual.layout.colSpan);
+    const nextSpan = WIDTH_CYCLE[(idx + 1) % WIDTH_CYCLE.length];
+    onResize(visual, { ...visual.layout, colSpan: nextSpan });
+  };
+
+  const toggleHeight = () => {
+    const nextRows = visual.layout.rowSpan >= 2 ? 1 : 2;
+    onResize(visual, { ...visual.layout, rowSpan: nextRows });
+  };
+
+  return (
+    <article
+      className={`${spanClass} ${heightClass} flex flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60`}
+    >
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 px-3.5 py-2">
+        <div className="min-w-0">
+          <h4 className="truncate text-xs font-semibold text-slate-100">
+            {visual.title}
+          </h4>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1 text-[11px]">
+          <button
+            type="button"
+            title="Move left"
+            aria-label={`Move ${visual.title} left`}
+            disabled={index === 0}
+            onClick={() => onMove(index, index - 1)}
+            className="rounded px-1.5 py-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-30"
+          >
+            ←
+          </button>
+          <button
+            type="button"
+            title="Move right"
+            aria-label={`Move ${visual.title} right`}
+            disabled={index === totalCount - 1}
+            onClick={() => onMove(index, index + 1)}
+            className="rounded px-1.5 py-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-30"
+          >
+            →
+          </button>
+          <button
+            type="button"
+            title="Cycle grid width"
+            aria-label={`Resize ${visual.title} width`}
+            onClick={cycleWidth}
+            className="rounded border border-slate-700 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 hover:bg-slate-800"
+          >
+            {visual.layout.colSpan}/12
+          </button>
+          <button
+            type="button"
+            title="Toggle height"
+            aria-label={`Resize ${visual.title} height`}
+            onClick={toggleHeight}
+            className="rounded border border-slate-700 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 hover:bg-slate-800"
+          >
+            {visual.layout.rowSpan}×
+          </button>
+          <button
+            type="button"
+            onClick={() => onEdit(visual)}
+            className="rounded border border-slate-700 px-2 py-0.5 text-slate-300 hover:bg-slate-800"
+          >
+            Edit
+          </button>
+          <button
+            type="button"
+            title={`Remove ${visual.title}`}
+            aria-label={`Remove ${visual.title}`}
+            onClick={() => onDelete(visual.id)}
+            className="rounded px-1.5 py-0.5 text-slate-400 hover:bg-slate-800 hover:text-rose-300"
+          >
+            ×
+          </button>
+        </div>
+      </header>
+
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {error ? (
+          <div
+            role="alert"
+            className="m-3 flex flex-1 flex-col items-center justify-center rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-center text-xs text-amber-200"
+          >
+            <p className="font-semibold">Unable to render Visual</p>
+            <p className="mt-1 text-[11px] text-amber-200/90">{error}</p>
+          </div>
+        ) : loading && !data ? (
+          <div className="flex flex-1 items-center justify-center text-xs text-slate-400">
+            Querying DuckDB…
+          </div>
+        ) : data?.kind === "table" && visual.config.kind === "table" ? (
+          <TableVisual
+            columns={data.columns}
+            rows={data.rows}
+            totalRows={data.totalRows}
+            offset={data.offset}
+            limit={data.limit}
+            sortBy={visual.config.sortBy}
+            sortDirection={visual.config.sortDirection}
+            loading={loading}
+            onSortChange={(col) => onSortTable(visual, col)}
+            onPageChange={setOffset}
+          />
+        ) : data?.kind === "barChart" ? (
+          <BarChartVisual
+            dimensionLabel={data.dimensionLabel}
+            valueLabel={data.valueLabel}
+            categories={data.categories}
+            values={data.values}
+          />
+        ) : null}
+      </div>
+    </article>
+  );
+}
