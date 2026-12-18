@@ -111,6 +111,37 @@ const MOCK_SCHEMAS: Record<string, SObjectSchema> = {
       },
     ],
   },
+  case: {
+    name: "Case",
+    fields: [
+      {
+        name: "Id",
+        label: "Case ID",
+        fieldType: "id",
+        relationshipName: null,
+        referenceTo: [],
+      },
+      {
+        name: "OwnerId",
+        label: "Owner ID",
+        fieldType: "reference",
+        relationshipName: "Owner",
+        referenceTo: ["Group", "User"],
+      },
+    ],
+  },
+  group: {
+    name: "Group",
+    fields: [
+      {
+        name: "DeveloperName",
+        label: "Developer Name",
+        fieldType: "string",
+        relationshipName: null,
+        referenceTo: [],
+      },
+    ],
+  },
 };
 
 const schemaProvider: SoqlSchemaProvider = {
@@ -267,5 +298,54 @@ describe("SOQL-only & org schema-aware completions", () => {
 
     view.destroy();
     parent.remove();
+  });
+
+  it("handles parenthesized WHERE expressions, HAVING aggregates, multi-word continuations, and polymorphic lookups", async () => {
+    // 1. Parenthesized WHERE expression + dot traversal
+    const parenDoc = "SELECT Id FROM Opportunity WHERE (Account.";
+    const parenRes = await getSoqlCompletions(
+      parenDoc,
+      parenDoc.length,
+      schemaProvider,
+      false,
+    );
+    expect(parenRes?.options.map((o) => o.label)).toContain("ShippingCity");
+
+    // 2. HAVING suggests aggregate functions and never GROUP BY
+    const havingDoc =
+      "SELECT StageName, COUNT(Id) FROM Opportunity GROUP BY StageName HAVING ";
+    const havingRes = await getSoqlCompletions(
+      havingDoc,
+      havingDoc.length,
+      schemaProvider,
+      true,
+    );
+    const havingLabels = havingRes!.options.map((o) => o.label);
+    expect(havingLabels).toContain("COUNT");
+    expect(havingLabels).toContain("SUM");
+    expect(havingLabels).not.toContain("GROUP BY");
+
+    // 3. Multi-word keyword continuation (`ORDER B|` -> `BY`, not `ORDER BY`)
+    const orderByDoc = "SELECT Id FROM Account ORDER B";
+    const orderByRes = await getSoqlCompletions(
+      orderByDoc,
+      orderByDoc.length,
+      schemaProvider,
+      false,
+    );
+    expect(orderByRes?.options.map((o) => o.label)).toEqual(["BY"]);
+
+    // 4. Polymorphic relationship (`Case.Owner.` -> only shared Name fields, not Group-only DeveloperName)
+    const polyDoc = "SELECT Id, Owner. FROM Case";
+    const polyPos = polyDoc.indexOf("Owner.") + "Owner.".length;
+    const polyRes = await getSoqlCompletions(
+      polyDoc,
+      polyPos,
+      schemaProvider,
+      false,
+    );
+    const polyLabels = polyRes!.options.map((o) => o.label);
+    expect(polyLabels).toEqual(["Id", "Name", "Type"]);
+    expect(polyLabels).not.toContain("DeveloperName");
   });
 });

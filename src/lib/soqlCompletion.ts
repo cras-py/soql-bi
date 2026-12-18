@@ -5,12 +5,10 @@ import type {
   CompletionSource,
 } from "@codemirror/autocomplete";
 import { SQLDialect } from "@codemirror/lang-sql";
-import {
-  describeOrgSObject,
-  listOrgSObjects,
-  type SObjectFieldSummary,
-  type SObjectSchema,
-  type SObjectSummary,
+import type {
+  SObjectFieldSummary,
+  SObjectSchema,
+  SObjectSummary,
 } from "./ipc";
 
 /**
@@ -98,13 +96,24 @@ export interface SoqlSchemaProvider {
   getSObjectSchema: (sobject: string) => Promise<SObjectSchema | null>;
 }
 
-const SOQL_FUNCTIONS: Completion[] = [
+const makeFnCompletion = (fn: string): Completion => ({
+  label: fn,
+  type: "function",
+  detail: "SOQL function",
+  apply: `${fn}()`,
+  boost: -1,
+});
+
+const SOQL_AGGREGATE_FUNCTIONS: Completion[] = [
   "COUNT",
   "COUNT_DISTINCT",
   "SUM",
   "AVG",
   "MIN",
   "MAX",
+].map(makeFnCompletion);
+
+const SOQL_DATE_FUNCTIONS: Completion[] = [
   "CALENDAR_YEAR",
   "CALENDAR_QUARTER",
   "CALENDAR_MONTH",
@@ -112,59 +121,68 @@ const SOQL_FUNCTIONS: Completion[] = [
   "DAY_ONLY",
   "FISCAL_YEAR",
   "FISCAL_QUARTER",
+].map(makeFnCompletion);
+
+const SOQL_SELECT_ONLY_FUNCTIONS: Completion[] = [
   "FORMAT",
   "TOLABEL",
   "CONVERTCURRENCY",
-].map((fn) => ({
-  label: fn,
-  type: "function",
-  detail: "SOQL function",
-  apply: `${fn}()`,
-  boost: -1,
+].map(makeFnCompletion);
+
+const SOQL_DATE_LITERALS: Completion[] = [
+  "TODAY",
+  "YESTERDAY",
+  "TOMORROW",
+  "THIS_WEEK",
+  "LAST_WEEK",
+  "NEXT_WEEK",
+  "THIS_MONTH",
+  "LAST_MONTH",
+  "NEXT_MONTH",
+  "THIS_QUARTER",
+  "LAST_QUARTER",
+  "NEXT_QUARTER",
+  "THIS_YEAR",
+  "LAST_YEAR",
+  "NEXT_YEAR",
+  "LAST_N_DAYS:",
+  "NEXT_N_DAYS:",
+  "LAST_N_MONTHS:",
+  "NEXT_N_MONTHS:",
+  "LAST_N_YEARS:",
+].map((lit) => ({
+  label: lit,
+  type: "constant",
+  detail: "SOQL date literal",
+  boost: -2,
 }));
 
-const WHERE_OPERATORS_AND_LITERALS: Completion[] = [
+const SHARED_PREDICATE_OPERATORS: Completion[] = [
   { label: "AND", type: "keyword", detail: "SOQL operator", boost: -1 },
   { label: "OR", type: "keyword", detail: "SOQL operator", boost: -1 },
   { label: "NOT", type: "keyword", detail: "SOQL operator", boost: -1 },
   { label: "IN", type: "keyword", detail: "SOQL operator", boost: -1 },
-  { label: "NOT IN", type: "keyword", detail: "SOQL operator", boost: -1 },
   { label: "LIKE", type: "keyword", detail: "SOQL operator", boost: -1 },
   { label: "INCLUDES", type: "keyword", detail: "Multi-picklist", boost: -2 },
   { label: "EXCLUDES", type: "keyword", detail: "Multi-picklist", boost: -2 },
   { label: "NULL", type: "keyword", detail: "Literal", boost: -2 },
   { label: "TRUE", type: "keyword", detail: "Boolean", boost: -2 },
   { label: "FALSE", type: "keyword", detail: "Boolean", boost: -2 },
-  ...[
-    "TODAY",
-    "YESTERDAY",
-    "TOMORROW",
-    "THIS_WEEK",
-    "LAST_WEEK",
-    "NEXT_WEEK",
-    "THIS_MONTH",
-    "LAST_MONTH",
-    "NEXT_MONTH",
-    "THIS_QUARTER",
-    "LAST_QUARTER",
-    "NEXT_QUARTER",
-    "THIS_YEAR",
-    "LAST_YEAR",
-    "NEXT_YEAR",
-    "LAST_N_DAYS:",
-    "NEXT_N_DAYS:",
-    "LAST_N_MONTHS:",
-    "NEXT_N_MONTHS:",
-    "LAST_N_YEARS:",
-  ].map(
-    (lit): Completion => ({
-      label: lit,
-      type: "constant",
-      detail: "SOQL date literal",
-      boost: -2,
-    }),
-  ),
+];
+
+const WHERE_KEYWORDS: Completion[] = [
+  ...SHARED_PREDICATE_OPERATORS,
+  ...SOQL_DATE_LITERALS,
+  ...SOQL_DATE_FUNCTIONS,
   { label: "GROUP BY", type: "keyword", detail: "SOQL clause", boost: -3 },
+  { label: "ORDER BY", type: "keyword", detail: "SOQL clause", boost: -3 },
+  { label: "LIMIT", type: "keyword", detail: "SOQL clause", boost: -3 },
+  { label: "OFFSET", type: "keyword", detail: "SOQL clause", boost: -3 },
+];
+
+const HAVING_KEYWORDS: Completion[] = [
+  ...SHARED_PREDICATE_OPERATORS,
+  ...SOQL_AGGREGATE_FUNCTIONS,
   { label: "ORDER BY", type: "keyword", detail: "SOQL clause", boost: -3 },
   { label: "LIMIT", type: "keyword", detail: "SOQL clause", boost: -3 },
   { label: "OFFSET", type: "keyword", detail: "SOQL clause", boost: -3 },
@@ -190,10 +208,39 @@ const ORDER_BY_KEYWORDS: Completion[] = [
 ];
 
 const GROUP_BY_KEYWORDS: Completion[] = [
+  ...SOQL_DATE_FUNCTIONS,
   { label: "HAVING", type: "keyword", detail: "SOQL clause", boost: -1 },
   { label: "ORDER BY", type: "keyword", detail: "SOQL clause", boost: -2 },
   { label: "LIMIT", type: "keyword", detail: "SOQL clause", boost: -3 },
   { label: "OFFSET", type: "keyword", detail: "SOQL clause", boost: -3 },
+];
+
+/**
+ * Guaranteed shared fields exposed on Salesforce's polymorphic `Name` relationship
+ * (e.g. `Case.Owner`, `Task.Who`, `Task.What`) without requiring `TYPEOF`.
+ */
+const POLYMORPHIC_NAME_FIELDS: SObjectFieldSummary[] = [
+  {
+    name: "Id",
+    label: "Record ID",
+    fieldType: "id",
+    relationshipName: null,
+    referenceTo: [],
+  },
+  {
+    name: "Name",
+    label: "Name",
+    fieldType: "string",
+    relationshipName: null,
+    referenceTo: [],
+  },
+  {
+    name: "Type",
+    label: "SObject Type",
+    fieldType: "string",
+    relationshipName: null,
+    referenceTo: [],
+  },
 ];
 
 type SoqlClause =
@@ -207,37 +254,67 @@ type SoqlClause =
   | "order_by"
   | "limit_offset";
 
-interface SimpleToken {
+const FIELD_BEARING_CLAUSES = new Set<SoqlClause>([
+  "select",
+  "where",
+  "group_by",
+  "having",
+  "order_by",
+]);
+
+const CONTINUATION_KEYWORDS: Record<string, Completion[]> = {
+  ORDER: [{ label: "BY", type: "keyword", detail: "SOQL clause" }],
+  GROUP: [{ label: "BY", type: "keyword", detail: "SOQL clause" }],
+  NULLS: [
+    { label: "FIRST", type: "keyword", detail: "Null ordering" },
+    { label: "LAST", type: "keyword", detail: "Null ordering" },
+  ],
+  WITH: [
+    { label: "SECURITY_ENFORCED", type: "keyword", detail: "SOQL security" },
+    { label: "USER_MODE", type: "keyword", detail: "SOQL security" },
+    { label: "SYSTEM_MODE", type: "keyword", detail: "SOQL security" },
+  ],
+  NOT: [
+    { label: "IN", type: "keyword", detail: "SOQL operator" },
+    { label: "LIKE", type: "keyword", detail: "SOQL operator" },
+  ],
+};
+
+interface TopLevelToken {
   text: string;
-  start: number;
   end: number;
-  depth: number;
 }
 
-function tokenizeTopLevel(input: string): SimpleToken[] {
-  const tokens: SimpleToken[] = [];
+function scanTopLevel(input: string): {
+  tokens: TopLevelToken[];
+  inStringAtEnd: boolean;
+} {
+  const tokens: TopLevelToken[] = [];
   let i = 0;
   let depth = 0;
+  let inString = false;
 
   while (i < input.length) {
     const ch = input[i];
+    if (inString) {
+      if (ch === "\\" && i + 1 < input.length) {
+        i += 2;
+        continue;
+      }
+      if (ch === "'") {
+        inString = false;
+      }
+      i++;
+      continue;
+    }
+
     if (/\s/.test(ch)) {
       i++;
       continue;
     }
     if (ch === "'") {
+      inString = true;
       i++;
-      while (i < input.length) {
-        if (input[i] === "\\" && i + 1 < input.length) {
-          i += 2;
-          continue;
-        }
-        if (input[i] === "'") {
-          i++;
-          break;
-        }
-        i++;
-      }
       continue;
     }
     if (ch === "(") {
@@ -251,7 +328,9 @@ function tokenizeTopLevel(input: string): SimpleToken[] {
       continue;
     }
     if (ch === ",") {
-      tokens.push({ text: ",", start: i, end: i + 1, depth });
+      if (depth === 0) {
+        tokens.push({ text: ",", end: i + 1 });
+      }
       i++;
       continue;
     }
@@ -260,32 +339,20 @@ function tokenizeTopLevel(input: string): SimpleToken[] {
     while (i < input.length && !/[\s(),']/.test(input[i])) {
       i++;
     }
-    tokens.push({ text: input.slice(start, i), start, end: i, depth });
-  }
-
-  return tokens;
-}
-
-function isInsideSingleQuotedString(doc: string, pos: number): boolean {
-  let inString = false;
-  for (let i = 0; i < pos && i < doc.length; i++) {
-    if (inString && doc[i] === "\\" && i + 1 < pos) {
-      i++;
-      continue;
-    }
-    if (doc[i] === "'") {
-      inString = !inString;
+    if (depth === 0) {
+      tokens.push({ text: input.slice(start, i), end: i });
     }
   }
-  return inString;
+
+  return { tokens, inStringAtEnd: inString };
 }
 
 export function extractPrimarySObject(doc: string): string | null {
-  const tokens = tokenizeTopLevel(doc);
+  const { tokens } = scanTopLevel(doc);
   for (let i = 0; i < tokens.length; i++) {
-    if (tokens[i].depth === 0 && tokens[i].text.toUpperCase() === "FROM") {
+    if (tokens[i].text.toUpperCase() === "FROM") {
       const next = tokens[i + 1];
-      if (next && next.depth === 0 && /^[A-Za-z_][A-Za-z0-9_]*$/.test(next.text)) {
+      if (next && /^[A-Za-z_][A-Za-z0-9_]*$/.test(next.text)) {
         return next.text;
       }
     }
@@ -293,14 +360,13 @@ export function extractPrimarySObject(doc: string): string | null {
   return null;
 }
 
-function detectClause(doc: string, pos: number): SoqlClause {
-  const prefix = doc.slice(0, pos);
-  const tokens = tokenizeTopLevel(prefix).filter((t) => t.depth === 0);
+function detectClause(tokens: TopLevelToken[], pos: number): SoqlClause {
   if (tokens.length === 0) return "statement_start";
 
-  const endsWithWhitespace = /\s$/.test(prefix);
-  // Ignore the partial token currently being typed when deciding which clause we are in
-  const completed = endsWithWhitespace ? tokens : tokens.slice(0, -1);
+  // Only drop the last depth-0 token if the cursor is actively typing that exact token
+  // (e.g. `FROM Acc|`), NOT when the cursor is inside parens after a keyword (`WHERE (Acc|`).
+  const last = tokens[tokens.length - 1];
+  const completed = last.end === pos ? tokens.slice(0, -1) : tokens;
   if (completed.length === 0) return "statement_start";
 
   let clause: SoqlClause = "statement_start";
@@ -333,6 +399,12 @@ function detectClause(doc: string, pos: number): SoqlClause {
   return clause;
 }
 
+function previousCompletedWord(doc: string, wordStart: number): string | null {
+  const before = doc.slice(0, wordStart).trimEnd();
+  const match = before.match(/([A-Za-z_][A-Za-z0-9_]*)$/);
+  return match ? match[1].toUpperCase() : null;
+}
+
 function fieldCompletions(fields: SObjectFieldSummary[]): Completion[] {
   const options: Completion[] = [];
   const seenRelationships = new Set<string>();
@@ -349,10 +421,14 @@ function fieldCompletions(fields: SObjectFieldSummary[]): Completion[] {
       const relKey = field.relationshipName.toLowerCase();
       if (!seenRelationships.has(relKey)) {
         seenRelationships.add(relKey);
+        const targetDetail =
+          field.referenceTo.length > 1
+            ? `→ polymorphic (${field.referenceTo.slice(0, 3).join(", ")}${field.referenceTo.length > 3 ? ", …" : ""})`
+            : `→ ${field.referenceTo[0]}`;
         options.push({
           label: field.relationshipName,
           type: "interface",
-          detail: `→ ${field.referenceTo.join(", ")}`,
+          detail: targetDetail,
           boost: 2,
         });
       }
@@ -369,7 +445,8 @@ async function resolveTraversalFields(
 ): Promise<SObjectFieldSummary[] | null> {
   let currentObject = primarySObject;
 
-  for (const segment of segments) {
+  for (let i = 0; i < segments.length; i++) {
+    const segment = segments[i];
     const currentSchema = await schema.getSObjectSchema(currentObject);
     if (!currentSchema) return null;
 
@@ -381,6 +458,13 @@ async function resolveTraversalFields(
     if (!relField || relField.referenceTo.length === 0) {
       return null;
     }
+
+    // Polymorphic relationships (e.g. Case.Owner -> [Group, User], Task.Who -> [Contact, Lead])
+    // only expose Salesforce's shared Name fields on direct dot traversal without TYPEOF.
+    if (relField.referenceTo.length > 1) {
+      return i === segments.length - 1 ? POLYMORPHIC_NAME_FIELDS : null;
+    }
+
     currentObject = relField.referenceTo[0];
   }
 
@@ -394,11 +478,12 @@ export async function getSoqlCompletions(
   schema: SoqlSchemaProvider | null,
   explicit: boolean,
 ): Promise<CompletionResult | null> {
-  if (isInsideSingleQuotedString(doc, pos)) {
+  const prefix = doc.slice(0, pos);
+  const { tokens: prefixTokens, inStringAtEnd } = scanTopLevel(prefix);
+  if (inStringAtEnd) {
     return null;
   }
 
-  const prefix = doc.slice(0, pos);
   const tokenMatch = prefix.match(/[A-Za-z0-9_.]*$/);
   const token = tokenMatch ? tokenMatch[0] : "";
 
@@ -406,8 +491,21 @@ export async function getSoqlCompletions(
     return null;
   }
 
-  const clause = detectClause(doc, pos);
+  const wordStart = pos - token.length;
+  const clause = detectClause(prefixTokens, pos);
   const primarySObject = extractPrimarySObject(doc);
+
+  // 0. Multi-word keyword second-token completion (e.g. `ORDER B|` -> `BY`, `NULLS F|` -> `FIRST`)
+  if (!token.includes(".")) {
+    const prevWord = previousCompletedWord(doc, wordStart);
+    if (prevWord && CONTINUATION_KEYWORDS[prevWord]) {
+      return {
+        from: wordStart,
+        options: CONTINUATION_KEYWORDS[prevWord],
+        validFor: /^[A-Za-z_]*$/,
+      };
+    }
+  }
 
   // 1. FROM <SObject>
   if (clause === "from") {
@@ -415,7 +513,7 @@ export async function getSoqlCompletions(
     const sobjects = await schema.getSObjects();
     if (sobjects.length === 0) return null;
     return {
-      from: pos - token.length,
+      from: wordStart,
       options: sobjects.map((s) => ({
         label: s.name,
         type: "class",
@@ -427,14 +525,7 @@ export async function getSoqlCompletions(
   }
 
   // 2. Parent relationship dot traversal (e.g. Account.Owner.Na|)
-  if (
-    token.includes(".") &&
-    (clause === "select" ||
-      clause === "where" ||
-      clause === "group_by" ||
-      clause === "having" ||
-      clause === "order_by")
-  ) {
+  if (token.includes(".") && FIELD_BEARING_CLAUSES.has(clause)) {
     if (!schema || !primarySObject) return null;
     const parts = token.split(".");
     const segments = parts.slice(0, -1).filter((s) => s.length > 0);
@@ -454,8 +545,6 @@ export async function getSoqlCompletions(
       validFor: /^[A-Za-z0-9_]*$/,
     };
   }
-
-  const wordStart = pos - token.length;
 
   // 3. Statement start / post-FROM clause transitions
   if (clause === "statement_start") {
@@ -488,29 +577,42 @@ export async function getSoqlCompletions(
   }
 
   let options: Completion[] = [];
-  if (clause === "select") {
-    options = [...fields, ...SOQL_FUNCTIONS];
-    // Suggest FROM only after a field/expression followed by whitespace (e.g. `SELECT Id fr|`)
-    const beforeToken = doc.slice(0, wordStart).trimEnd();
-    if (
-      beforeToken.length > 0 &&
-      !beforeToken.endsWith(",") &&
-      !/\bSELECT$/i.test(beforeToken) &&
-      !primarySObject
-    ) {
-      options.push({
-        label: "FROM",
-        type: "keyword",
-        detail: "SOQL clause",
-        boost: 0,
-      });
+  switch (clause) {
+    case "select": {
+      options = [
+        ...fields,
+        ...SOQL_AGGREGATE_FUNCTIONS,
+        ...SOQL_DATE_FUNCTIONS,
+        ...SOQL_SELECT_ONLY_FUNCTIONS,
+      ];
+      const beforeToken = doc.slice(0, wordStart).trimEnd();
+      if (
+        beforeToken.length > 0 &&
+        !beforeToken.endsWith(",") &&
+        !/\bSELECT$/i.test(beforeToken) &&
+        !primarySObject
+      ) {
+        options.push({
+          label: "FROM",
+          type: "keyword",
+          detail: "SOQL clause",
+          boost: 0,
+        });
+      }
+      break;
     }
-  } else if (clause === "where" || clause === "having") {
-    options = [...fields, ...WHERE_OPERATORS_AND_LITERALS];
-  } else if (clause === "order_by") {
-    options = [...fields, ...ORDER_BY_KEYWORDS];
-  } else if (clause === "group_by") {
-    options = [...fields, ...GROUP_BY_KEYWORDS];
+    case "where":
+      options = [...fields, ...WHERE_KEYWORDS];
+      break;
+    case "having":
+      options = [...fields, ...HAVING_KEYWORDS];
+      break;
+    case "order_by":
+      options = [...fields, ...ORDER_BY_KEYWORDS];
+      break;
+    case "group_by":
+      options = [...fields, ...GROUP_BY_KEYWORDS];
+      break;
   }
 
   if (options.length === 0) return null;
@@ -525,62 +627,11 @@ export async function getSoqlCompletions(
 export function createSoqlCompletionSource(
   getProvider: () => SoqlSchemaProvider | null,
 ): CompletionSource {
-  return (context: CompletionContext) => {
-    return getSoqlCompletions(
+  return (context: CompletionContext) =>
+    getSoqlCompletions(
       context.state.doc.toString(),
       context.pos,
       getProvider(),
       context.explicit,
     );
-  };
-}
-
-/**
- * In-memory per-Org Connection schema cache with in-flight promise deduplication.
- */
-export class OrgSchemaCache {
-  private sobjectsCache = new Map<string, Promise<SObjectSummary[]>>();
-  private describeCache = new Map<string, Promise<SObjectSchema | null>>();
-
-  providerFor(orgConnectionId: string): SoqlSchemaProvider | null {
-    if (!orgConnectionId) return null;
-    return {
-      getSObjects: () => this.getSObjects(orgConnectionId),
-      getSObjectSchema: (sobject) =>
-        this.getSObjectSchema(orgConnectionId, sobject),
-    };
-  }
-
-  prefetchOrg(orgConnectionId: string): void {
-    if (!orgConnectionId) return;
-    void this.getSObjects(orgConnectionId);
-  }
-
-  private getSObjects(orgConnectionId: string): Promise<SObjectSummary[]> {
-    let pending = this.sobjectsCache.get(orgConnectionId);
-    if (!pending) {
-      pending = listOrgSObjects(orgConnectionId).catch(() => {
-        this.sobjectsCache.delete(orgConnectionId);
-        return [];
-      });
-      this.sobjectsCache.set(orgConnectionId, pending);
-    }
-    return pending;
-  }
-
-  private getSObjectSchema(
-    orgConnectionId: string,
-    sobject: string,
-  ): Promise<SObjectSchema | null> {
-    const key = `${orgConnectionId}:${sobject.toLowerCase()}`;
-    let pending = this.describeCache.get(key);
-    if (!pending) {
-      pending = describeOrgSObject(orgConnectionId, sobject).catch(() => {
-        this.describeCache.delete(key);
-        return null;
-      });
-      this.describeCache.set(key, pending);
-    }
-    return pending;
-  }
 }

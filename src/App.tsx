@@ -2,10 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DatasetPreviewTable } from "./components/DatasetPreviewTable";
 import { OrgConnectionsPanel } from "./components/OrgConnectionsPanel";
 import { QueryPanel } from "./components/QueryPanel";
-import {
-  extractPrimarySObject,
-  OrgSchemaCache,
-} from "./lib/soqlCompletion";
+import { OrgSchemaCache } from "./lib/orgSchemaCache";
+import { extractPrimarySObject } from "./lib/soqlCompletion";
 import {
   cancelQuery,
   DEFAULT_MAX_ROWS,
@@ -79,15 +77,15 @@ export function App() {
   );
 
   useEffect(() => {
-    if (!selectedOrgId || !schemaProvider) return;
-    schemaCacheRef.current!.prefetchOrg(selectedOrgId);
+    if (!schemaProvider) return;
+    void schemaProvider.getSObjects();
     const primary = extractPrimarySObject(soql);
     if (primary) {
       void schemaProvider.getSObjectSchema(primary);
     }
     // Prefetch org SObjects and initial FROM target when Org Connection changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedOrgId, schemaProvider]);
+  }, [schemaProvider]);
 
   const loadPreview = useCallback(async (datasetId: string, offset: number) => {
     setLoadingPreview(true);

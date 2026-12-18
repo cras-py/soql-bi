@@ -399,13 +399,19 @@ impl WorkbookSession {
     }
 }
 
+fn client_for_org(
+    org: &OrgConnection,
+    cli: &dyn CliRunner,
+) -> Result<salesforce::SalesforceClient, CoreError> {
+    let auth = sf_cli::resolve_sf_auth(cli, &org.username, &org.instance_url, &org.api_version)?;
+    Ok(salesforce::SalesforceClient::new(auth))
+}
+
 pub fn fetch_queryable_sobjects(
     org: &OrgConnection,
     cli: &dyn CliRunner,
 ) -> Result<Vec<SObjectSummary>, CoreError> {
-    let auth = sf_cli::resolve_sf_auth(cli, &org.username, &org.instance_url, &org.api_version)?;
-    let client = salesforce::SalesforceClient::new(auth);
-    client.list_queryable_sobjects()
+    client_for_org(org, cli)?.list_queryable_sobjects()
 }
 
 pub fn fetch_sobject_schema(
@@ -419,9 +425,7 @@ pub fn fetch_sobject_schema(
             "invalid SObject name: {sobject}"
         )));
     }
-    let auth = sf_cli::resolve_sf_auth(cli, &org.username, &org.instance_url, &org.api_version)?;
-    let client = salesforce::SalesforceClient::new(auth);
-    client.describe_sobject_schema(clean)
+    client_for_org(org, cli)?.describe_sobject_schema(clean)
 }
 
 /// Executes the network portion of a SOQL Query (validation, `sf` CLI auth resolution,

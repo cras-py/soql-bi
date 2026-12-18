@@ -144,32 +144,55 @@ fn preview_dataset(
         .map_err(|err| err.to_string())
 }
 
-#[tauri::command]
-async fn list_org_sobjects(
-    state: State<'_, AppState>,
-    org_connection_id: String,
-) -> Result<Vec<SObjectSummary>, String> {
+async fn fetch_org_metadata_cached<T, ReadCache, Fetch, WriteCache>(
+    state: &State<'_, AppState>,
+    org_connection_id: &str,
+    read_cache: ReadCache,
+    fetch: Fetch,
+    write_cache: WriteCache,
+) -> Result<T, String>
+where
+    T: Clone + Send + 'static,
+    ReadCache: FnOnce(&WorkbookSession) -> Option<T>,
+    Fetch: FnOnce(&OrgConnection) -> Result<T, soql_bi_core::CoreError> + Send + 'static,
+    WriteCache: FnOnce(&mut WorkbookSession, T) + Send + 'static,
+{
     let org = {
         let session = state.lock_session()?;
-        if let Some(cached) = session.cached_sobjects(&org_connection_id) {
+        if let Some(cached) = read_cache(&session) {
             return Ok(cached);
         }
         session
-            .get_org_connection(&org_connection_id)
+            .get_org_connection(org_connection_id)
             .map_err(|err| err.to_string())?
     };
 
     let session = Arc::clone(&state.session);
     tauri::async_runtime::spawn_blocking(move || {
-        let sobjects =
-            fetch_queryable_sobjects(&org, &SystemSfCliRunner).map_err(|err| err.to_string())?;
+        let value = fetch(&org).map_err(|err| err.to_string())?;
         if let Ok(mut guard) = session.lock() {
-            guard.cache_sobjects(&org_connection_id, sobjects.clone());
+            write_cache(&mut guard, value.clone());
         }
-        Ok(sobjects)
+        Ok(value)
     })
     .await
     .map_err(|err| format!("background schema task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn list_org_sobjects(
+    state: State<'_, AppState>,
+    org_connection_id: String,
+) -> Result<Vec<SObjectSummary>, String> {
+    let conn_id = org_connection_id.clone();
+    fetch_org_metadata_cached(
+        &state,
+        &org_connection_id,
+        |session| session.cached_sobjects(&org_connection_id),
+        |org| fetch_queryable_sobjects(org, &SystemSfCliRunner),
+        move |session, sobjects| session.cache_sobjects(&conn_id, sobjects),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -178,27 +201,16 @@ async fn describe_org_sobject(
     org_connection_id: String,
     sobject: String,
 ) -> Result<SObjectSchema, String> {
-    let org = {
-        let session = state.lock_session()?;
-        if let Some(cached) = session.cached_sobject_schema(&org_connection_id, &sobject) {
-            return Ok(cached);
-        }
-        session
-            .get_org_connection(&org_connection_id)
-            .map_err(|err| err.to_string())?
-    };
-
-    let session = Arc::clone(&state.session);
-    tauri::async_runtime::spawn_blocking(move || {
-        let schema = fetch_sobject_schema(&org, &SystemSfCliRunner, &sobject)
-            .map_err(|err| err.to_string())?;
-        if let Ok(mut guard) = session.lock() {
-            guard.cache_sobject_schema(&org_connection_id, schema.clone());
-        }
-        Ok(schema)
-    })
+    let conn_id = org_connection_id.clone();
+    let sobject_for_fetch = sobject.clone();
+    fetch_org_metadata_cached(
+        &state,
+        &org_connection_id,
+        |session| session.cached_sobject_schema(&org_connection_id, &sobject),
+        move |org| fetch_sobject_schema(org, &SystemSfCliRunner, &sobject_for_fetch),
+        move |session, schema| session.cache_sobject_schema(&conn_id, schema),
+    )
     .await
-    .map_err(|err| format!("background describe task failed: {err}"))?
 }
 
 pub fn run() {
