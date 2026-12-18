@@ -26,6 +26,26 @@ function isNumericType(duckdbType: string): boolean {
   );
 }
 
+function deriveDatasetDefaults(ds: DatasetSummary | null) {
+  const cols = ds?.columns ?? [];
+  const defaultCols = cols.slice(0, 6).map((c) => c.name);
+  const defaultDim =
+    cols.find((c) => !isNumericType(c.duckdbType))?.name ??
+    cols[0]?.name ??
+    "";
+  const numericCol = cols.find((c) => isNumericType(c.duckdbType));
+  const defaultMeasure = numericCol?.name ?? cols[0]?.name ?? "";
+  const defaultAgg: Aggregation = numericCol ? "sum" : "count";
+  return { defaultCols, defaultDim, defaultMeasure, defaultAgg };
+}
+
+function hasColumn(ds: DatasetSummary | null, colName: string): boolean {
+  if (!ds || !colName) return false;
+  return ds.columns.some(
+    (c) => c.name.toLowerCase() === colName.toLowerCase(),
+  );
+}
+
 export function VisualConfigForm({
   datasets,
   initialKind,
@@ -46,22 +66,15 @@ export function VisualConfigForm({
 
   const initialDsId = initialConfig?.datasetId ?? datasets[0]?.id ?? "";
   const [datasetId, setDatasetId] = useState(initialDsId);
-  const selectedDs =
-    datasets.find((d) => d.id === datasetId) ?? datasets[0] ?? null;
-
-  const defaultCols = selectedDs?.columns.slice(0, 6).map((c) => c.name) ?? [];
-  const defaultNumeric =
-    selectedDs?.columns.find((c) => isNumericType(c.duckdbType))?.name ??
-    selectedDs?.columns[0]?.name ??
-    "";
-  const defaultDim =
-    selectedDs?.columns.find((c) => !isNumericType(c.duckdbType))?.name ??
-    selectedDs?.columns[0]?.name ??
-    "";
+  const selectedDs = datasets.find((d) => d.id === datasetId) ?? null;
+  const isDatasetMissing = datasetId !== "" && selectedDs === null;
+  const defaults = deriveDatasetDefaults(selectedDs);
 
   // Table config state
   const [selectedColumns, setSelectedColumns] = useState<string[]>(
-    initialConfig?.kind === "table" ? initialConfig.columns : defaultCols,
+    initialConfig?.kind === "table"
+      ? initialConfig.columns
+      : defaults.defaultCols,
   );
   const [sortBy, setSortBy] = useState<string>(
     initialConfig?.kind === "table" ? (initialConfig.sortBy ?? "") : "",
@@ -69,31 +82,28 @@ export function VisualConfigForm({
   const [sortDirection, setSortDirection] = useState<SortDirection>(
     initialConfig?.sortDirection ?? "desc",
   );
-  const [pageSize, setPageSize] = useState<number>(
-    initialConfig?.kind === "table" ? initialConfig.pageSize : 50,
+  const [pageSizeInput, setPageSizeInput] = useState<string>(
+    String(initialConfig?.kind === "table" ? initialConfig.pageSize : 50),
   );
 
   // Bar Chart config state
   const [dimension, setDimension] = useState<string>(
-    initialConfig?.kind === "barChart" ? initialConfig.dimension : defaultDim,
+    initialConfig?.kind === "barChart"
+      ? initialConfig.dimension
+      : defaults.defaultDim,
   );
   const [measureColumn, setMeasureColumn] = useState<string>(
     initialConfig?.kind === "barChart"
       ? initialConfig.measureColumn
-      : defaultNumeric,
+      : defaults.defaultMeasure,
   );
   const [aggregation, setAggregation] = useState<Aggregation>(
     initialConfig?.kind === "barChart"
       ? initialConfig.aggregation
-      : isNumericType(
-            selectedDs?.columns.find((c) => c.name === defaultNumeric)
-              ?.duckdbType ?? "",
-          )
-        ? "sum"
-        : "count",
+      : defaults.defaultAgg,
   );
-  const [limit, setLimit] = useState<number>(
-    initialConfig?.kind === "barChart" ? initialConfig.limit : 25,
+  const [limitInput, setLimitInput] = useState<string>(
+    String(initialConfig?.kind === "barChart" ? initialConfig.limit : 25),
   );
 
   const [error, setError] = useState<string | null>(null);
@@ -101,27 +111,13 @@ export function VisualConfigForm({
 
   const handleDatasetChange = (nextId: string) => {
     setDatasetId(nextId);
-    const ds = datasets.find((d) => d.id === nextId);
-    if (!ds) return;
-    setSelectedColumns(ds.columns.slice(0, 6).map((c) => c.name));
+    const ds = datasets.find((d) => d.id === nextId) ?? null;
+    const next = deriveDatasetDefaults(ds);
+    setSelectedColumns(next.defaultCols);
     setSortBy("");
-    const dim =
-      ds.columns.find((c) => !isNumericType(c.duckdbType))?.name ??
-      ds.columns[0]?.name ??
-      "";
-    const num =
-      ds.columns.find((c) => isNumericType(c.duckdbType))?.name ??
-      ds.columns[0]?.name ??
-      "";
-    setDimension(dim);
-    setMeasureColumn(num);
-    setAggregation(
-      isNumericType(
-        ds.columns.find((c) => c.name === num)?.duckdbType ?? "",
-      )
-        ? "sum"
-        : "count",
-    );
+    setDimension(next.defaultDim);
+    setMeasureColumn(next.defaultMeasure);
+    setAggregation(next.defaultAgg);
   };
 
   const toggleColumn = (colName: string) => {
@@ -132,32 +128,89 @@ export function VisualConfigForm({
     );
   };
 
+  const missingSelectedColumns = selectedColumns.filter(
+    (col) => !hasColumn(selectedDs, col),
+  );
+  const isSortByMissing = sortBy !== "" && !hasColumn(selectedDs, sortBy);
+  const isDimensionMissing =
+    dimension !== "" && !hasColumn(selectedDs, dimension);
+  const isMeasureMissing =
+    measureColumn !== "" && !hasColumn(selectedDs, measureColumn);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!datasetId) {
-      setError("Select a Dataset first.");
+    if (!selectedDs) {
+      setError("Select a valid Dataset first.");
       return;
     }
+
+    if (kind === "table") {
+      if (selectedDs.columns.length > 0 && selectedColumns.length === 0) {
+        setError("Select at least one column for this Table Visual.");
+        return;
+      }
+      if (missingSelectedColumns.length > 0) {
+        setError(
+          `Remove missing column(s) first: ${missingSelectedColumns.join(", ")}.`,
+        );
+        return;
+      }
+      if (isSortByMissing) {
+        setError(`Sort column \`${sortBy}\` is missing; pick another column or None.`);
+        return;
+      }
+    } else {
+      if (!dimension || isDimensionMissing) {
+        setError("Select a valid Dimension column.");
+        return;
+      }
+      if (!measureColumn || isMeasureMissing) {
+        setError("Select a valid Measure Field column.");
+        return;
+      }
+      const measureMeta = selectedDs.columns.find(
+        (c) => c.name.toLowerCase() === measureColumn.toLowerCase(),
+      );
+      if (
+        aggregation !== "count" &&
+        measureMeta &&
+        !isNumericType(measureMeta.duckdbType)
+      ) {
+        setError(
+          `${aggregation.toUpperCase()} requires a numeric column, but \`${measureMeta.name}\` has type ${measureMeta.duckdbType}. Switch to COUNT or pick a numeric field.`,
+        );
+        return;
+      }
+    }
+
+    const parsedPageSize = Math.min(
+      500,
+      Math.max(5, Number.parseInt(pageSizeInput, 10) || 50),
+    );
+    const parsedLimit = Math.min(
+      200,
+      Math.max(1, Number.parseInt(limitInput, 10) || 25),
+    );
 
     const config: VisualConfig =
       kind === "table"
         ? {
             kind: "table",
-            datasetId,
+            datasetId: selectedDs.id,
             columns: selectedColumns,
             sortBy: sortBy || null,
             sortDirection,
-            pageSize: Math.max(1, pageSize),
+            pageSize: parsedPageSize,
           }
         : {
             kind: "barChart",
-            datasetId,
+            datasetId: selectedDs.id,
             dimension,
             measureColumn,
             aggregation,
             sortDirection,
-            limit: Math.max(1, limit),
+            limit: parsedLimit,
           };
 
     setSaving(true);
@@ -230,6 +283,11 @@ export function VisualConfigForm({
             onChange={(e) => handleDatasetChange(e.target.value)}
             className={SELECT_CLASS}
           >
+            {isDatasetMissing && (
+              <option value={datasetId} className="bg-slate-950 text-amber-300">
+                Missing Dataset ({datasetId})
+              </option>
+            )}
             {datasets.map((ds) => (
               <option
                 key={ds.id}
@@ -289,6 +347,20 @@ export function VisualConfigForm({
           <div>
             <span className="text-slate-400">Columns</span>
             <div className="mt-1.5 flex flex-wrap gap-2">
+              {missingSelectedColumns.map((colName) => (
+                <label
+                  key={`missing-${colName}`}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-amber-500/60 bg-amber-500/15 px-2 py-1 text-[11px] text-amber-200"
+                >
+                  <input
+                    type="checkbox"
+                    checked
+                    onChange={() => toggleColumn(colName)}
+                    className="accent-amber-500"
+                  />
+                  <span className="font-mono">{colName} (missing)</span>
+                </label>
+              ))}
               {(selectedDs?.columns ?? []).map((col) => {
                 const checked = selectedColumns.includes(col.name);
                 return (
@@ -325,6 +397,11 @@ export function VisualConfigForm({
                 <option value="" className="bg-slate-950 text-slate-400">
                   None
                 </option>
+                {isSortByMissing && (
+                  <option value={sortBy} className="bg-slate-950 text-amber-300">
+                    {sortBy} (missing)
+                  </option>
+                )}
                 {(selectedDs?.columns ?? []).map((col) => (
                   <option
                     key={col.name}
@@ -363,8 +440,8 @@ export function VisualConfigForm({
                 type="number"
                 min={5}
                 max={500}
-                value={pageSize}
-                onChange={(e) => setPageSize(Number(e.target.value) || 50)}
+                value={pageSizeInput}
+                onChange={(e) => setPageSizeInput(e.target.value)}
                 className="rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100"
               />
             </label>
@@ -380,6 +457,11 @@ export function VisualConfigForm({
               onChange={(e) => setDimension(e.target.value)}
               className={SELECT_CLASS}
             >
+              {isDimensionMissing && (
+                <option value={dimension} className="bg-slate-950 text-amber-300">
+                  {dimension} (missing)
+                </option>
+              )}
               {(selectedDs?.columns ?? []).map((col) => (
                 <option
                   key={col.name}
@@ -400,6 +482,14 @@ export function VisualConfigForm({
               onChange={(e) => setMeasureColumn(e.target.value)}
               className={SELECT_CLASS}
             >
+              {isMeasureMissing && (
+                <option
+                  value={measureColumn}
+                  className="bg-slate-950 text-amber-300"
+                >
+                  {measureColumn} (missing)
+                </option>
+              )}
               {(selectedDs?.columns ?? []).map((col) => (
                 <option
                   key={col.name}
@@ -441,7 +531,7 @@ export function VisualConfigForm({
           <label className="flex flex-col gap-1">
             <span className="text-slate-400">Sort</span>
             <select
-              aria-label="Chart Sort Direction"
+              aria-label="Bar Chart Sort Direction"
               value={sortDirection}
               onChange={(e) =>
                 setSortDirection(e.target.value as SortDirection)
@@ -464,8 +554,8 @@ export function VisualConfigForm({
               type="number"
               min={1}
               max={200}
-              value={limit}
-              onChange={(e) => setLimit(Number(e.target.value) || 25)}
+              value={limitInput}
+              onChange={(e) => setLimitInput(e.target.value)}
               className="rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100"
             />
           </label>

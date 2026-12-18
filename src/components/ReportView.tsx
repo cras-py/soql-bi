@@ -103,41 +103,72 @@ export function ReportView({
     }
   };
 
+  const runGuarded = async (action: () => Promise<void>) => {
+    setError(null);
+    try {
+      await action();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleDeleteReport = async (reportId: string) => {
+    await runGuarded(() => onDeleteReport(reportId));
+  };
+
+  const handleDeletePage = async (reportId: string, pageId: string) => {
+    await runGuarded(() => onDeletePage(reportId, pageId));
+  };
+
+  const handleDeleteVisual = async (visualId: string) => {
+    if (!activeReport || !activePage) return;
+    await runGuarded(() =>
+      onDeleteVisual(activeReport.id, activePage.id, visualId),
+    );
+  };
+
   const handleMoveVisual = async (fromIdx: number, toIdx: number) => {
     if (!activeReport || !activePage) return;
     const ids = activePage.visuals.map((v) => v.id);
     if (toIdx < 0 || toIdx >= ids.length) return;
     const [moved] = ids.splice(fromIdx, 1);
     ids.splice(toIdx, 0, moved);
-    await onReorderVisuals(activeReport.id, activePage.id, ids);
+    await runGuarded(() =>
+      onReorderVisuals(activeReport.id, activePage.id, ids),
+    );
   };
 
   const handleResizeVisual = async (visual: Visual, nextLayout: GridLayout) => {
     if (!activeReport || !activePage) return;
-    await onSaveVisual(activeReport.id, activePage.id, {
-      id: visual.id,
-      title: visual.title,
-      layout: nextLayout,
-      config: visual.config,
-    });
+    await runGuarded(() =>
+      onSaveVisual(activeReport.id, activePage.id, {
+        id: visual.id,
+        title: visual.title,
+        layout: nextLayout,
+        config: visual.config,
+      }),
+    );
   };
 
   const handleSortTableVisual = async (visual: Visual, columnName: string) => {
     if (!activeReport || !activePage || visual.config.kind !== "table") return;
+    const tableConfig = visual.config;
     const isSameCol =
-      visual.config.sortBy?.toLowerCase() === columnName.toLowerCase();
+      tableConfig.sortBy?.toLowerCase() === columnName.toLowerCase();
     const nextDirection =
-      isSameCol && visual.config.sortDirection === "desc" ? "asc" : "desc";
-    await onSaveVisual(activeReport.id, activePage.id, {
-      id: visual.id,
-      title: visual.title,
-      layout: visual.layout,
-      config: {
-        ...visual.config,
-        sortBy: columnName,
-        sortDirection: nextDirection,
-      },
-    });
+      isSameCol && tableConfig.sortDirection === "desc" ? "asc" : "desc";
+    await runGuarded(() =>
+      onSaveVisual(activeReport.id, activePage.id, {
+        id: visual.id,
+        title: visual.title,
+        layout: visual.layout,
+        config: {
+          ...tableConfig,
+          sortBy: columnName,
+          sortDirection: nextDirection,
+        },
+      }),
+    );
   };
 
   if (!activeReport) {
@@ -226,7 +257,7 @@ export function ReportView({
 
           <button
             type="button"
-            onClick={() => void onDeleteReport(activeReport.id)}
+            onClick={() => void handleDeleteReport(activeReport.id)}
             className="rounded-md border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-rose-200 hover:bg-rose-500/20"
           >
             Delete Report
@@ -242,7 +273,7 @@ export function ReportView({
             }
             className="rounded-md bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-40"
           >
-            + Bar Chart
+            + Bar Chart Visual
           </button>
           <button
             type="button"
@@ -270,6 +301,11 @@ export function ReportView({
 
         {formState.open && activePage && (
           <VisualConfigForm
+            key={
+              formState.editing
+                ? `edit-${formState.editing.id}`
+                : `new-${formState.kind}`
+            }
             datasets={datasets}
             initialKind={formState.kind}
             editingVisual={formState.editing}
@@ -290,13 +326,13 @@ export function ReportView({
             </p>
             <p className="mt-1 max-w-md text-xs text-slate-500">
               {datasets.length === 0
-                ? "Load at least one Dataset in the Queries tab first, then add Table or Bar Chart Visuals here."
-                : "Click + Bar Chart or + Table Visual above to place live DuckDB-backed Visuals on this snap-to-grid Page."}
+                ? "Load at least one Dataset in the Queries view first, then add Table or Bar Chart Visuals here."
+                : "Click + Bar Chart Visual or + Table Visual above to place live DuckDB-backed Visuals on this snap-to-grid Page."}
             </p>
           </div>
         ) : (
           activePage && (
-            <div className="grid grid-cols-12 gap-4">
+            <div className="grid grid-cols-12 grid-flow-dense auto-rows-[20rem] gap-4">
               {activePage.visuals.map((visual, idx) => (
                 <VisualCard
                   key={visual.id}
@@ -316,9 +352,7 @@ export function ReportView({
                       editing: v,
                     })
                   }
-                  onDelete={(vid) =>
-                    void onDeleteVisual(activeReport.id, activePage.id, vid)
-                  }
+                  onDelete={(vid) => void handleDeleteVisual(vid)}
                 />
               ))}
             </div>
@@ -326,7 +360,7 @@ export function ReportView({
         )}
       </div>
 
-      {/* Bottom Page Tabs */}
+      {/* Report Page Strip */}
       <footer className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-t border-slate-800 bg-slate-900/60 px-4 py-2 text-xs">
         {activeReport.pages.map((page) => {
           const isSelected = page.id === activePage?.id;
@@ -351,7 +385,7 @@ export function ReportView({
                   type="button"
                   title={`Delete ${page.name}`}
                   aria-label={`Delete ${page.name}`}
-                  onClick={() => void onDeletePage(activeReport.id, page.id)}
+                  onClick={() => void handleDeletePage(activeReport.id, page.id)}
                   className="ml-1 text-slate-400 hover:text-rose-300"
                 >
                   ×

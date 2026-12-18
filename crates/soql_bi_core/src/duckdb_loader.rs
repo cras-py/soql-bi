@@ -59,6 +59,10 @@ impl DuckDbType {
     fn preview_as_varchar(&self) -> bool {
         matches!(self, Self::Decimal { .. } | Self::Date | Self::TimestampTz)
     }
+
+    pub fn is_numeric(&self) -> bool {
+        matches!(self, Self::BigInt | Self::Double | Self::Decimal { .. })
+    }
 }
 
 #[derive(Debug, Clone)]

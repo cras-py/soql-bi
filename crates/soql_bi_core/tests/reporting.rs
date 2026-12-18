@@ -144,13 +144,14 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
         (
             200,
             json!({
-                "totalSize": 4,
+                "totalSize": 5,
                 "done": true,
                 "records": [
                     { "attributes": { "type": "Opportunity" }, "Id": "0061", "Name": "Deal A", "StageName": "Closed Won", "Amount": 1000.00 },
                     { "attributes": { "type": "Opportunity" }, "Id": "0062", "Name": "Deal B", "StageName": "Closed Won", "Amount": 2500.50 },
                     { "attributes": { "type": "Opportunity" }, "Id": "0063", "Name": "Deal C", "StageName": "Prospecting", "Amount": 400.00 },
-                    { "attributes": { "type": "Opportunity" }, "Id": "0064", "Name": "Deal D", "StageName": null, "Amount": 100.00 }
+                    { "attributes": { "type": "Opportunity" }, "Id": "0064", "Name": "Deal D", "StageName": null, "Amount": 100.00 },
+                    { "attributes": { "type": "Opportunity" }, "Id": "0065", "Name": "Deal E", "StageName": "Pending", "Amount": null }
                 ]
             })
             .to_string(),
@@ -231,9 +232,11 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
             columns,
             rows,
             total_rows,
+            offset,
             ..
         } => {
-            assert_eq!(total_rows, 4);
+            assert_eq!(total_rows, 5);
+            assert_eq!(offset, 0);
             assert_eq!(columns.len(), 2);
             assert_eq!(rows.len(), 2);
             assert_eq!(rows[0][0], Value::String("Deal B".to_string()));
@@ -243,7 +246,63 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
         other => panic!("expected Table data, got {other:?}"),
     }
 
-    // Bar Chart Visual: SUM(Amount) by StageName
+    // Table pagination (offset > 0) + NULLS LAST verification
+    let table_page2 = session
+        .query_visual(&report.id, &page1_id, &table_visual.id, 2)
+        .expect("query table page 2");
+    match table_page2 {
+        VisualData::Table { rows, offset, .. } => {
+            assert_eq!(offset, 2);
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0][0], Value::String("Deal C".to_string()));
+            assert_eq!(rows[1][0], Value::String("Deal D".to_string()));
+        }
+        other => panic!("expected Table data, got {other:?}"),
+    }
+    let table_page3 = session
+        .query_visual(&report.id, &page1_id, &table_visual.id, 4)
+        .expect("query table page 3");
+    match table_page3 {
+        VisualData::Table { rows, .. } => {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0][0], Value::String("Deal E".to_string()));
+            assert_eq!(rows[0][1], Value::Null);
+        }
+        other => panic!("expected Table data, got {other:?}"),
+    }
+
+    // Table Visual with SortDirection::Asc and empty columns (selects all Dataset columns)
+    let asc_table = session
+        .save_visual(
+            &report.id,
+            &page2.id,
+            VisualInput {
+                id: None,
+                title: "All Columns Asc".to_string(),
+                layout: GridLayout::default(),
+                config: VisualConfig::Table {
+                    dataset_id: opp_q.id.clone(),
+                    columns: vec![],
+                    sort_by: Some("Amount".to_string()),
+                    sort_direction: SortDirection::Asc,
+                    page_size: 10,
+                },
+            },
+        )
+        .expect("save asc table");
+    match session
+        .query_visual(&report.id, &page2.id, &asc_table.id, 0)
+        .unwrap()
+    {
+        VisualData::Table { columns, rows, .. } => {
+            assert_eq!(columns.len(), 4);
+            assert_eq!(rows[0][1], Value::String("Deal D".to_string()));
+            assert_eq!(rows[4][1], Value::String("Deal E".to_string()));
+        }
+        other => panic!("expected Table data, got {other:?}"),
+    }
+
+    // Bar Chart Visual: SUM(Amount) by StageName (including NULL aggregate -> None, NULLS LAST)
     let bar_visual = session
         .save_visual(
             &report.id,
@@ -278,10 +337,17 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
             ..
         } => {
             assert_eq!(value_label, "SUM(Amount)");
-            assert_eq!(categories, vec!["Closed Won", "Prospecting", "(Blank)"]);
-            assert!((values[0] - 3500.50).abs() < 1e-6);
-            assert!((values[1] - 400.0).abs() < 1e-6);
-            assert!((values[2] - 100.0).abs() < 1e-6);
+            assert_eq!(
+                categories,
+                vec!["Closed Won", "Prospecting", "(Blank)", "Pending"]
+            );
+            assert!((values[0].unwrap() - 3500.50).abs() < 1e-6);
+            assert!((values[1].unwrap() - 400.0).abs() < 1e-6);
+            assert!((values[2].unwrap() - 100.0).abs() < 1e-6);
+            assert_eq!(
+                values[3], None,
+                "all-NULL aggregate must stay None, not 0.0"
+            );
         }
         other => panic!("expected BarChart data, got {other:?}"),
     }
@@ -324,13 +390,69 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
             } => {
                 assert_eq!(categories[0], "Closed Won");
                 assert!(
-                    (values[0] - expected_top).abs() < 1e-6,
-                    "agg {agg:?}: expected {expected_top}, got {}",
+                    (values[0].unwrap() - expected_top).abs() < 1e-6,
+                    "agg {agg:?}: expected {expected_top}, got {:?}",
                     values[0]
                 );
             }
             _ => unreachable!(),
         }
+    }
+
+    // Reject SUM on non-numeric VARCHAR column on save_visual
+    let non_numeric_err = session
+        .save_visual(
+            &report.id,
+            &page2.id,
+            VisualInput {
+                id: None,
+                title: "Bad Sum".to_string(),
+                layout: GridLayout::default(),
+                config: VisualConfig::BarChart {
+                    dataset_id: opp_q.id.clone(),
+                    dimension: "StageName".to_string(),
+                    measure_column: "Name".to_string(),
+                    aggregation: Aggregation::Sum,
+                    sort_direction: SortDirection::Desc,
+                    limit: 5,
+                },
+            },
+        )
+        .expect_err("SUM on VARCHAR must fail");
+    assert!(matches!(non_numeric_err, CoreError::InvalidVisual(_)));
+
+    // COUNT on VARCHAR with SortDirection::Asc and limit truncation works
+    let count_varchar = session
+        .save_visual(
+            &report.id,
+            &page2.id,
+            VisualInput {
+                id: None,
+                title: "Deals by Stage (Top 2 Asc)".to_string(),
+                layout: GridLayout::default(),
+                config: VisualConfig::BarChart {
+                    dataset_id: opp_q.id.clone(),
+                    dimension: "StageName".to_string(),
+                    measure_column: "StageName".to_string(),
+                    aggregation: Aggregation::Count,
+                    sort_direction: SortDirection::Asc,
+                    limit: 2,
+                },
+            },
+        )
+        .expect("COUNT on VARCHAR succeeds");
+    match session
+        .query_visual(&report.id, &page2.id, &count_varchar.id, 0)
+        .unwrap()
+    {
+        VisualData::BarChart {
+            categories, values, ..
+        } => {
+            assert_eq!(categories.len(), 2, "limit=2 should truncate results");
+            assert_eq!(categories[0], "(Blank)");
+            assert_eq!(values[0], Some(0.0));
+        }
+        _ => unreachable!(),
     }
 
     // Reorder visuals
@@ -373,23 +495,35 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
     let warnings = session.data_model_snapshot().warnings;
     assert_eq!(
         warnings.len(),
-        2,
-        "both table and bar visual should warn on missing Amount"
+        3,
+        "table_visual, bar_visual, and asc_table (sorted by Amount) should warn on missing Amount"
     );
     assert!(warnings
         .iter()
         .all(|w| w.target_kind == BrokenReferenceKind::Visual && w.missing_column == "Amount"));
 
-    let err = session
+    let bar_err = session
         .query_visual(&report.id, &page1_id, &bar_visual.id, 0)
-        .expect_err("querying drifted visual must return clean column-missing error");
-    assert!(matches!(err, CoreError::VisualColumnMissing { .. }));
+        .expect_err("querying drifted bar visual must return clean column-missing error");
+    assert!(matches!(bar_err, CoreError::VisualColumnMissing { .. }));
 
-    // Delete page2 and visual cleanly
+    let table_err = session
+        .query_visual(&report.id, &page1_id, &table_visual.id, 0)
+        .expect_err("querying drifted table visual must return clean column-missing error");
+    assert!(matches!(table_err, CoreError::VisualColumnMissing { .. }));
+
+    // Delete page2, reject deleting the last remaining page, delete visual, and delete report cleanly
     session
         .delete_page(&report.id, &page2.id)
         .expect("delete page2");
+    let last_page_err = session
+        .delete_page(&report.id, &page1_id)
+        .expect_err("cannot delete last remaining page");
+    assert!(matches!(last_page_err, CoreError::InvalidPage(_)));
+
     session
         .delete_visual(&report.id, &page1_id, &table_visual.id)
         .expect("delete visual");
+    session.delete_report(&report.id).expect("delete report");
+    assert!(session.list_reports().is_empty());
 }

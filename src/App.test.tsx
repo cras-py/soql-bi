@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -394,5 +394,105 @@ describe("App shell, SOQL query workflow, and Data Model", () => {
     expect(await screen.findByText("Accounts.Id")).toBeInTheDocument();
     expect(screen.getByText("Opportunities.AccountId")).toBeInTheDocument();
     expect(screen.getByText("1 → many")).toBeInTheDocument();
+  });
+
+  it("re-queries Report Visuals when a Dataset is refreshed or deleted from the sidebar", async () => {
+    let visualQueryCalls = 0;
+    const datasetSummary = {
+      id: "ds-opp",
+      name: "Opportunities",
+      orgConnectionId: "conn-1",
+      soql: "SELECT Id, StageName, Amount FROM Opportunity",
+      maxRows: 150000,
+      rowCount: 2,
+      columns: [
+        { name: "StageName", duckdbType: "VARCHAR", salesforceType: "picklist" },
+        { name: "Amount", duckdbType: "DECIMAL(18,2)", salesforceType: "currency" },
+      ],
+    };
+
+    let snapshot: DataModelSnapshot = {
+      queries: [
+        {
+          id: "ds-opp",
+          name: "Opportunities",
+          orgConnectionId: "conn-1",
+          soql: datasetSummary.soql,
+          maxRows: 150000,
+        },
+      ],
+      datasets: [datasetSummary],
+      relationships: [],
+      warnings: [],
+      queryLimitWarning: null,
+    };
+
+    mockIpc({
+      get_data_model_snapshot: () => snapshot,
+      list_reports: () => [
+        {
+          id: "rep-1",
+          name: "Pipeline",
+          pages: [
+            {
+              id: "p-1",
+              name: "Page 1",
+              visuals: [
+                {
+                  id: "v-1",
+                  title: "Stage Revenue",
+                  layout: { colSpan: 6, rowSpan: 1 },
+                  config: {
+                    kind: "barChart",
+                    datasetId: "ds-opp",
+                    dimension: "StageName",
+                    measureColumn: "Amount",
+                    aggregation: "sum",
+                    sortDirection: "desc",
+                    limit: 25,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      refresh_dataset: () => datasetSummary,
+      delete_query: () => {
+        snapshot = { ...snapshot, queries: [], datasets: [] };
+      },
+      query_visual: () => {
+        visualQueryCalls++;
+        if (snapshot.datasets.length === 0) {
+          throw new Error("dataset not found: ds-opp");
+        }
+        return {
+          kind: "barChart",
+          dimensionLabel: "StageName",
+          valueLabel: "SUM(Amount)",
+          categories: ["Closed Won"],
+          values: [5000],
+        };
+      },
+    });
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /reports \(1\)/i }));
+
+    expect(
+      await screen.findByText("SUM(Amount) by StageName"),
+    ).toBeInTheDocument();
+    expect(visualQueryCalls).toBe(1);
+
+    // Refreshing the Dataset in the sidebar triggers Visual re-query
+    fireEvent.click(screen.getByLabelText("Refresh Opportunities"));
+    await waitFor(() => expect(visualQueryCalls).toBe(2));
+
+    // Deleting the Dataset in the sidebar triggers Visual re-query and shows non-crashing error
+    fireEvent.click(screen.getByLabelText("Delete Opportunities"));
+    await waitFor(() => expect(visualQueryCalls).toBe(3));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /dataset not found/i,
+    );
   });
 });

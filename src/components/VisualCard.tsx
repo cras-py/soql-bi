@@ -23,9 +23,15 @@ interface VisualCardProps {
 }
 
 const COL_SPAN_CLASS: Record<number, string> = {
+  3: "col-span-12 lg:col-span-3",
   4: "col-span-12 lg:col-span-4",
+  5: "col-span-12 lg:col-span-5",
   6: "col-span-12 lg:col-span-6",
+  7: "col-span-12 lg:col-span-7",
   8: "col-span-12 lg:col-span-8",
+  9: "col-span-12 lg:col-span-9",
+  10: "col-span-12 lg:col-span-10",
+  11: "col-span-12 lg:col-span-11",
   12: "col-span-12",
 };
 
@@ -44,23 +50,25 @@ export function VisualCard({
   onEdit,
   onDelete,
 }: VisualCardProps) {
-  const [offset, setOffset] = useState(0);
+  const configKey = JSON.stringify(visual.config);
+  const queryScopeKey = `${reportId}|${pageId}|${visual.id}|${configKey}|${dataVersion}`;
+  const [offsetState, setOffsetState] = useState<{
+    scope: string;
+    offset: number;
+  }>({ scope: queryScopeKey, offset: 0 });
+  const effectiveOffset =
+    offsetState.scope === queryScopeKey ? offsetState.offset : 0;
+
   const [data, setData] = useState<VisualData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-
-  // Reset pagination when Visual config changes
-  const configKey = JSON.stringify(visual.config);
-  useEffect(() => {
-    setOffset(0);
-  }, [configKey]);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError(null);
 
-    queryVisual(reportId, pageId, visual.id, offset)
+    queryVisual(reportId, pageId, visual.id, effectiveOffset)
       .then((res) => {
         if (active) setData(res);
       })
@@ -77,10 +85,10 @@ export function VisualCard({
     return () => {
       active = false;
     };
-  }, [reportId, pageId, visual.id, configKey, offset, dataVersion]);
+  }, [reportId, pageId, visual.id, queryScopeKey, effectiveOffset]);
 
   const spanClass = COL_SPAN_CLASS[visual.layout.colSpan] ?? COL_SPAN_CLASS[6];
-  const heightClass = visual.layout.rowSpan >= 2 ? "h-[34rem]" : "h-80";
+  const rowSpanClass = visual.layout.rowSpan >= 2 ? "row-span-2" : "row-span-1";
 
   const cycleWidth = () => {
     const idx = WIDTH_CYCLE.indexOf(visual.layout.colSpan);
@@ -95,7 +103,7 @@ export function VisualCard({
 
   return (
     <article
-      className={`${spanClass} ${heightClass} flex flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60`}
+      className={`${spanClass} ${rowSpanClass} flex h-full flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60`}
     >
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 px-3.5 py-2">
         <div className="min-w-0">
@@ -186,7 +194,9 @@ export function VisualCard({
             sortDirection={visual.config.sortDirection}
             loading={loading}
             onSortChange={(col) => onSortTable(visual, col)}
-            onPageChange={setOffset}
+            onPageChange={(nextOffset) =>
+              setOffsetState({ scope: queryScopeKey, offset: nextOffset })
+            }
           />
         ) : data?.kind === "barChart" ? (
           <BarChartVisual

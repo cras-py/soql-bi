@@ -4,7 +4,7 @@ use duckdb::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::duckdb_loader::{quote_ident, select_expr_for_column, value_ref_to_json};
+use crate::duckdb_loader::{quote_ident, select_expr_for_column, value_ref_to_json, DuckDbType};
 use crate::{BrokenReferenceKind, CoreError, DatasetColumn, DatasetSummary, SchemaDriftWarning};
 
 pub const DEFAULT_TABLE_PAGE_SIZE: usize = 50;
@@ -55,7 +55,7 @@ impl SortDirection {
 pub struct GridLayout {
     /// Width in a 12-column snap grid (clamped to 3..=12).
     pub col_span: u8,
-    /// Height in grid rows (clamped to 1..=3).
+    /// Height in grid rows (clamped to 1..=2).
     pub row_span: u8,
 }
 
@@ -72,7 +72,7 @@ impl GridLayout {
     pub fn normalized(self) -> Self {
         Self {
             col_span: self.col_span.clamp(3, 12),
-            row_span: self.row_span.clamp(1, 3),
+            row_span: self.row_span.clamp(1, 2),
         }
     }
 }
@@ -125,8 +125,14 @@ impl VisualConfig {
             Self::Table {
                 columns, sort_by, ..
             } => {
-                let mut refs: Vec<&str> = columns.iter().map(String::as_str).collect();
-                if let Some(sort_col) = sort_by.as_deref() {
+                let mut refs: Vec<&str> = Vec::with_capacity(columns.len() + 1);
+                for col in columns {
+                    if !refs.iter().any(|c| c.eq_ignore_ascii_case(col)) {
+                        refs.push(col.as_str());
+                    }
+                }
+                if let Some(sort_col) = sort_by.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                {
                     if !refs.iter().any(|c| c.eq_ignore_ascii_case(sort_col)) {
                         refs.push(sort_col);
                     }
@@ -137,7 +143,13 @@ impl VisualConfig {
                 dimension,
                 measure_column,
                 ..
-            } => vec![dimension.as_str(), measure_column.as_str()],
+            } => {
+                let mut refs = vec![dimension.as_str()];
+                if !measure_column.eq_ignore_ascii_case(dimension) {
+                    refs.push(measure_column.as_str());
+                }
+                refs
+            }
         }
     }
 }
@@ -194,8 +206,43 @@ pub enum VisualData {
         dimension_label: String,
         value_label: String,
         categories: Vec<String>,
-        values: Vec<f64>,
+        values: Vec<Option<f64>>,
     },
+}
+
+pub fn validate_visual_config(
+    config: &VisualConfig,
+    dataset: &DatasetSummary,
+) -> Result<(), CoreError> {
+    match config {
+        VisualConfig::Table {
+            columns, sort_by, ..
+        } => {
+            for col in columns {
+                resolve_dataset_column(dataset, col)?;
+            }
+            if let Some(sort_col) = sort_by.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                resolve_dataset_column(dataset, sort_col)?;
+            }
+            Ok(())
+        }
+        VisualConfig::BarChart {
+            dimension,
+            measure_column,
+            aggregation,
+            ..
+        } => {
+            resolve_dataset_column(dataset, dimension)?;
+            let measure_col = resolve_dataset_column(dataset, measure_column)?;
+            validate_bar_chart_aggregation(measure_col, *aggregation)?;
+            Ok(())
+        }
+    }
+}
+
+struct DatasetTarget<'a> {
+    summary: &'a DatasetSummary,
+    duckdb_table_name: &'a str,
 }
 
 pub fn execute_visual_query(
@@ -205,40 +252,13 @@ pub fn execute_visual_query(
     duckdb_table_name: &str,
     offset: usize,
 ) -> Result<VisualData, CoreError> {
+    let target = DatasetTarget {
+        summary: dataset,
+        duckdb_table_name,
+    };
     match &visual.config {
-        VisualConfig::Table {
-            columns,
-            sort_by,
-            sort_direction,
-            page_size,
-            ..
-        } => execute_table_visual(
-            conn,
-            dataset,
-            duckdb_table_name,
-            columns,
-            sort_by.as_deref(),
-            *sort_direction,
-            offset,
-            (*page_size).clamp(1, 500),
-        ),
-        VisualConfig::BarChart {
-            dimension,
-            measure_column,
-            aggregation,
-            sort_direction,
-            limit,
-            ..
-        } => execute_bar_chart_visual(
-            conn,
-            dataset,
-            duckdb_table_name,
-            dimension,
-            measure_column,
-            *aggregation,
-            *sort_direction,
-            (*limit).clamp(1, 200),
-        ),
+        VisualConfig::Table { .. } => execute_table_visual(conn, &target, &visual.config, offset),
+        VisualConfig::BarChart { .. } => execute_bar_chart_visual(conn, &target, &visual.config),
     }
 }
 
@@ -256,29 +276,53 @@ fn resolve_dataset_column<'a>(
         })
 }
 
-#[allow(clippy::too_many_arguments)]
+fn validate_bar_chart_aggregation(
+    measure_col: &DatasetColumn,
+    aggregation: Aggregation,
+) -> Result<(), CoreError> {
+    if aggregation != Aggregation::Count
+        && !DuckDbType::from_sql(&measure_col.duckdb_type).is_numeric()
+    {
+        return Err(CoreError::InvalidVisual(format!(
+            "{} requires a numeric column, but `{}` has type {}",
+            aggregation.sql_fn(),
+            measure_col.name,
+            measure_col.duckdb_type
+        )));
+    }
+    Ok(())
+}
+
 fn execute_table_visual(
     conn: &Connection,
-    dataset: &DatasetSummary,
-    duckdb_table_name: &str,
-    requested_columns: &[String],
-    sort_by: Option<&str>,
-    sort_direction: SortDirection,
+    target: &DatasetTarget<'_>,
+    config: &VisualConfig,
     offset: usize,
-    limit: usize,
 ) -> Result<VisualData, CoreError> {
+    let VisualConfig::Table {
+        columns: requested_columns,
+        sort_by,
+        sort_direction,
+        page_size,
+        ..
+    } = config
+    else {
+        unreachable!("execute_table_visual requires VisualConfig::Table");
+    };
+
+    let limit = (*page_size).clamp(1, 500);
     let selected_cols: Vec<DatasetColumn> = if requested_columns.is_empty() {
-        dataset.columns.clone()
+        target.summary.columns.clone()
     } else {
         requested_columns
             .iter()
-            .map(|name| resolve_dataset_column(dataset, name).cloned())
+            .map(|name| resolve_dataset_column(target.summary, name).cloned())
             .collect::<Result<Vec<_>, _>>()?
     };
 
-    let order_clause = match sort_by {
+    let order_clause = match sort_by.as_deref() {
         Some(col_name) if !col_name.trim().is_empty() => {
-            let resolved = resolve_dataset_column(dataset, col_name)?;
+            let resolved = resolve_dataset_column(target.summary, col_name)?;
             format!(
                 " ORDER BY {} {} NULLS LAST",
                 quote_ident(&resolved.name),
@@ -288,22 +332,22 @@ fn execute_table_visual(
         _ => String::new(),
     };
 
-    let quoted_table = quote_ident(duckdb_table_name);
+    if selected_cols.is_empty() {
+        return Ok(VisualData::Table {
+            columns: vec![],
+            rows: vec![],
+            total_rows: 0,
+            offset,
+            limit,
+        });
+    }
+
+    let quoted_table = quote_ident(target.duckdb_table_name);
     let total_rows_i64: i64 =
         conn.query_row(&format!("SELECT COUNT(*) FROM {quoted_table}"), [], |row| {
             row.get(0)
         })?;
     let total_rows = usize::try_from(total_rows_i64).unwrap_or(0);
-
-    if selected_cols.is_empty() {
-        return Ok(VisualData::Table {
-            columns: vec![],
-            rows: vec![],
-            total_rows,
-            offset,
-            limit,
-        });
-    }
 
     let select_exprs: Vec<String> = selected_cols.iter().map(select_expr_for_column).collect();
     let sql = format!(
@@ -331,41 +375,36 @@ fn execute_table_visual(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn execute_bar_chart_visual(
     conn: &Connection,
-    dataset: &DatasetSummary,
-    duckdb_table_name: &str,
-    dimension: &str,
-    measure_column: &str,
-    aggregation: Aggregation,
-    sort_direction: SortDirection,
-    limit: usize,
+    target: &DatasetTarget<'_>,
+    config: &VisualConfig,
 ) -> Result<VisualData, CoreError> {
-    let dim_col = resolve_dataset_column(dataset, dimension)?;
-    let measure_col = resolve_dataset_column(dataset, measure_column)?;
+    let VisualConfig::BarChart {
+        dimension,
+        measure_column,
+        aggregation,
+        sort_direction,
+        limit,
+        ..
+    } = config
+    else {
+        unreachable!("execute_bar_chart_visual requires VisualConfig::BarChart");
+    };
 
-    let quoted_table = quote_ident(duckdb_table_name);
+    let limit = (*limit).clamp(1, 200);
+    let dim_col = resolve_dataset_column(target.summary, dimension)?;
+    let measure_col = resolve_dataset_column(target.summary, measure_column)?;
+    validate_bar_chart_aggregation(measure_col, *aggregation)?;
+
+    let quoted_table = quote_ident(target.duckdb_table_name);
     let dim_ident = quote_ident(&dim_col.name);
     let measure_ident = quote_ident(&measure_col.name);
 
-    let agg_expr = match aggregation {
-        Aggregation::Count => format!("CAST(COUNT({measure_ident}) AS DOUBLE)"),
-        Aggregation::Sum | Aggregation::Avg | Aggregation::Min | Aggregation::Max => {
-            if !is_numeric_duckdb_type(&measure_col.duckdb_type) {
-                return Err(CoreError::InvalidVisual(format!(
-                    "{} requires a numeric column, but `{}` has type {}",
-                    aggregation.sql_fn(),
-                    measure_col.name,
-                    measure_col.duckdb_type
-                )));
-            }
-            format!("CAST({}({measure_ident}) AS DOUBLE)", aggregation.sql_fn())
-        }
-    };
+    let agg_expr = format!("CAST({}({measure_ident}) AS DOUBLE)", aggregation.sql_fn());
 
     let sql = format!(
-        "SELECT COALESCE(CAST({dim_ident} AS VARCHAR), '(Blank)') AS category, {agg_expr} AS metric \
+        "SELECT COALESCE(CAST({dim_ident} AS VARCHAR), '(Blank)') AS category, {agg_expr} AS aggregated_value \
          FROM {quoted_table} \
          GROUP BY 1 \
          ORDER BY 2 {} NULLS LAST, 1 ASC \
@@ -382,7 +421,7 @@ fn execute_bar_chart_visual(
         let cat: String = row.get(0)?;
         let val: Option<f64> = row.get(1)?;
         categories.push(cat);
-        values.push(val.unwrap_or(0.0));
+        values.push(val);
     }
 
     Ok(VisualData::BarChart {
@@ -391,11 +430,6 @@ fn execute_bar_chart_visual(
         categories,
         values,
     })
-}
-
-fn is_numeric_duckdb_type(duckdb_type: &str) -> bool {
-    let upper = duckdb_type.to_ascii_uppercase();
-    upper == "BIGINT" || upper == "DOUBLE" || upper.starts_with("DECIMAL")
 }
 
 pub fn compute_visual_schema_drift_warnings(

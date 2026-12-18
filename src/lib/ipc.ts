@@ -222,7 +222,7 @@ export type VisualData =
       dimensionLabel: string;
       valueLabel: string;
       categories: string[];
-      values: number[];
+      values: Array<number | null>;
     };
 
 export async function getEngineHealth(): Promise<EngineHealth> {

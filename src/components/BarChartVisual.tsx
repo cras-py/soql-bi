@@ -10,7 +10,7 @@ interface BarChartVisualProps {
   dimensionLabel: string;
   valueLabel: string;
   categories: string[];
-  values: number[];
+  values: Array<number | null>;
 }
 
 export function BarChartVisual({

@@ -65,7 +65,7 @@ export function TableVisual({
             }
             return (
               <span className="font-mono text-xs text-slate-200">
-                {typeof val === "boolean" ? String(val) : String(val)}
+                {String(val)}
               </span>
             );
           },

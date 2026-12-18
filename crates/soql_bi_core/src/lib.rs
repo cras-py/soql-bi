@@ -80,6 +80,12 @@ pub enum CoreError {
     #[error("visual not found: {0}")]
     VisualNotFound(String),
 
+    #[error("invalid report: {0}")]
+    InvalidReport(String),
+
+    #[error("invalid page: {0}")]
+    InvalidPage(String),
+
     #[error("invalid visual configuration: {0}")]
     InvalidVisual(String),
 
@@ -750,6 +756,32 @@ impl WorkbookSession {
 
     // --- Reports, Pages & Visuals ---
 
+    fn find_report_mut(&mut self, report_id: &str) -> Result<&mut Report, CoreError> {
+        self.reports
+            .iter_mut()
+            .find(|r| r.id == report_id)
+            .ok_or_else(|| CoreError::ReportNotFound(report_id.to_string()))
+    }
+
+    fn find_page(&self, report_id: &str, page_id: &str) -> Result<&Page, CoreError> {
+        self.reports
+            .iter()
+            .find(|r| r.id == report_id)
+            .ok_or_else(|| CoreError::ReportNotFound(report_id.to_string()))?
+            .pages
+            .iter()
+            .find(|p| p.id == page_id)
+            .ok_or_else(|| CoreError::PageNotFound(page_id.to_string()))
+    }
+
+    fn find_page_mut(&mut self, report_id: &str, page_id: &str) -> Result<&mut Page, CoreError> {
+        self.find_report_mut(report_id)?
+            .pages
+            .iter_mut()
+            .find(|p| p.id == page_id)
+            .ok_or_else(|| CoreError::PageNotFound(page_id.to_string()))
+    }
+
     pub fn list_reports(&self) -> Vec<Report> {
         self.reports.clone()
     }
@@ -757,7 +789,7 @@ impl WorkbookSession {
     pub fn create_report(&mut self, name: String) -> Result<Report, CoreError> {
         let clean = name.trim().to_string();
         if clean.is_empty() {
-            return Err(CoreError::InvalidVisual(
+            return Err(CoreError::InvalidReport(
                 "Report name cannot be empty".into(),
             ));
         }
@@ -786,13 +818,9 @@ impl WorkbookSession {
     pub fn create_page(&mut self, report_id: &str, name: String) -> Result<Page, CoreError> {
         let clean = name.trim().to_string();
         if clean.is_empty() {
-            return Err(CoreError::InvalidVisual("Page name cannot be empty".into()));
+            return Err(CoreError::InvalidPage("Page name cannot be empty".into()));
         }
-        let report = self
-            .reports
-            .iter_mut()
-            .find(|r| r.id == report_id)
-            .ok_or_else(|| CoreError::ReportNotFound(report_id.to_string()))?;
+        let report = self.find_report_mut(report_id)?;
         let page = Page {
             id: uuid::Uuid::new_v4().to_string(),
             name: clean,
@@ -803,13 +831,9 @@ impl WorkbookSession {
     }
 
     pub fn delete_page(&mut self, report_id: &str, page_id: &str) -> Result<(), CoreError> {
-        let report = self
-            .reports
-            .iter_mut()
-            .find(|r| r.id == report_id)
-            .ok_or_else(|| CoreError::ReportNotFound(report_id.to_string()))?;
+        let report = self.find_report_mut(report_id)?;
         if report.pages.len() <= 1 {
-            return Err(CoreError::InvalidVisual(
+            return Err(CoreError::InvalidPage(
                 "a Report must contain at least one Page".into(),
             ));
         }
@@ -835,33 +859,34 @@ impl WorkbookSession {
         }
 
         let ds_id = input.config.dataset_id();
-        if !self.datasets.contains_key(ds_id) {
-            return Err(CoreError::DatasetNotFound(ds_id.to_string()));
-        }
-
-        let page = self
-            .reports
-            .iter_mut()
-            .find(|r| r.id == report_id)
-            .ok_or_else(|| CoreError::ReportNotFound(report_id.to_string()))?
-            .pages
-            .iter_mut()
-            .find(|p| p.id == page_id)
-            .ok_or_else(|| CoreError::PageNotFound(page_id.to_string()))?;
+        let dataset_summary = self
+            .datasets
+            .get(ds_id)
+            .map(|stored| stored.summary.clone())
+            .ok_or_else(|| CoreError::DatasetNotFound(ds_id.to_string()))?;
 
         let layout = input.layout.normalized();
+
         if let Some(existing_id) = input.id {
+            let page = self.find_page_mut(report_id, page_id)?;
             let slot = page
                 .visuals
                 .iter_mut()
                 .find(|v| v.id == existing_id)
                 .ok_or_else(|| CoreError::VisualNotFound(existing_id.clone()))?;
+            // Validate config whenever the data binding or aggregation changed;
+            // allow layout/title updates on a schema-drifted Visual.
+            if slot.config != input.config {
+                reporting::validate_visual_config(&input.config, &dataset_summary)?;
+            }
             slot.title = title;
             slot.layout = layout;
             slot.config = input.config;
             return Ok(slot.clone());
         }
 
+        reporting::validate_visual_config(&input.config, &dataset_summary)?;
+        let page = self.find_page_mut(report_id, page_id)?;
         let visual = Visual {
             id: uuid::Uuid::new_v4().to_string(),
             title,
@@ -878,15 +903,7 @@ impl WorkbookSession {
         page_id: &str,
         visual_id: &str,
     ) -> Result<(), CoreError> {
-        let page = self
-            .reports
-            .iter_mut()
-            .find(|r| r.id == report_id)
-            .ok_or_else(|| CoreError::ReportNotFound(report_id.to_string()))?
-            .pages
-            .iter_mut()
-            .find(|p| p.id == page_id)
-            .ok_or_else(|| CoreError::PageNotFound(page_id.to_string()))?;
+        let page = self.find_page_mut(report_id, page_id)?;
         let before = page.visuals.len();
         page.visuals.retain(|v| v.id != visual_id);
         if page.visuals.len() == before {
@@ -901,15 +918,7 @@ impl WorkbookSession {
         page_id: &str,
         visual_ids: Vec<String>,
     ) -> Result<Page, CoreError> {
-        let page = self
-            .reports
-            .iter_mut()
-            .find(|r| r.id == report_id)
-            .ok_or_else(|| CoreError::ReportNotFound(report_id.to_string()))?
-            .pages
-            .iter_mut()
-            .find(|p| p.id == page_id)
-            .ok_or_else(|| CoreError::PageNotFound(page_id.to_string()))?;
+        let page = self.find_page_mut(report_id, page_id)?;
 
         let mut by_id: HashMap<String, Visual> =
             page.visuals.drain(..).map(|v| (v.id.clone(), v)).collect();
@@ -934,14 +943,7 @@ impl WorkbookSession {
         offset: usize,
     ) -> Result<VisualData, CoreError> {
         let visual = self
-            .reports
-            .iter()
-            .find(|r| r.id == report_id)
-            .ok_or_else(|| CoreError::ReportNotFound(report_id.to_string()))?
-            .pages
-            .iter()
-            .find(|p| p.id == page_id)
-            .ok_or_else(|| CoreError::PageNotFound(page_id.to_string()))?
+            .find_page(report_id, page_id)?
             .visuals
             .iter()
             .find(|v| v.id == visual_id)

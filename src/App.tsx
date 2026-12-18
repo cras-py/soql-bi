@@ -362,6 +362,7 @@ export function App() {
         setPreview(null);
       }
       await syncSnapshot();
+      setDataVersion((v) => v + 1);
     } catch (err) {
       setQueryError(errorMessage(err));
     }
@@ -475,6 +476,13 @@ export function App() {
     await syncReports();
   };
 
+  const relationshipWarningCount = snapshot.warnings.filter(
+    (w) => w.targetKind === "relationship",
+  ).length;
+  const visualWarningCount = snapshot.warnings.filter(
+    (w) => w.targetKind === "visual",
+  ).length;
+
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
       <header className="flex shrink-0 items-center justify-between gap-4 border-b border-slate-800 px-5 py-3">
@@ -516,22 +524,27 @@ export function App() {
               }`}
             >
               Data Model ({snapshot.relationships.length})
-              {snapshot.warnings.length > 0 && (
+              {relationshipWarningCount > 0 && (
                 <span className="rounded-full bg-amber-400 px-1.5 text-[10px] font-bold text-slate-950">
-                  {snapshot.warnings.length}
+                  {relationshipWarningCount}
                 </span>
               )}
             </button>
             <button
               type="button"
               onClick={() => setActiveView("reports")}
-              className={`rounded-md px-3 py-1 font-medium transition ${
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
                 activeView === "reports"
                   ? "bg-sky-600 text-white"
                   : "text-slate-300 hover:bg-slate-800"
               }`}
             >
               Reports ({reports.length})
+              {visualWarningCount > 0 && (
+                <span className="rounded-full bg-amber-400 px-1.5 text-[10px] font-bold text-slate-950">
+                  {visualWarningCount}
+                </span>
+              )}
             </button>
           </nav>
         </div>

@@ -101,7 +101,7 @@ export function QueriesSidebarSection({
                       </span>
                       {hasWarning && (
                         <span
-                          title="Schema drift detected on a Relationship using this Dataset"
+                          title="Schema drift detected on a Relationship or Visual using this Dataset"
                           className="h-2 w-2 shrink-0 rounded-full bg-amber-400"
                         />
                       )}
