@@ -85,6 +85,11 @@ impl SalesforceClient {
 
             page_num += 1;
             let page: QueryPageResponse = self.get_json(&next_path)?;
+
+            if cancel.load(Ordering::SeqCst) {
+                return Err(CoreError::Cancelled);
+            }
+
             all_records.extend(page.records);
 
             if all_records.len() > max_rows || (all_records.len() == max_rows && !page.done) {
@@ -103,12 +108,12 @@ impl SalesforceClient {
                 done: is_done,
             });
 
-            if is_done {
-                break;
-            }
-
             if cancel.load(Ordering::SeqCst) {
                 return Err(CoreError::Cancelled);
+            }
+
+            if is_done {
+                break;
             }
 
             next_path = page.next_records_url.unwrap();
@@ -121,18 +126,22 @@ impl SalesforceClient {
         &self,
         primary_sobject: &str,
         columns: &[String],
-    ) -> HashMap<String, DescribeField> {
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<HashMap<String, DescribeField>, CoreError> {
         let mut cache: HashMap<String, Option<SObjectDescribe>> = HashMap::new();
         let mut resolved = HashMap::new();
 
         for col in columns {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(CoreError::Cancelled);
+            }
             let parts: Vec<&str> = col.split('.').collect();
-            if let Some(field) = self.resolve_path(primary_sobject, &parts, &mut cache) {
+            if let Some(field) = self.resolve_path(primary_sobject, &parts, &mut cache, cancel)? {
                 resolved.insert(col.clone(), field);
             }
         }
 
-        resolved
+        Ok(resolved)
     }
 
     fn resolve_path(
@@ -140,24 +149,27 @@ impl SalesforceClient {
         sobject: &str,
         path: &[&str],
         cache: &mut HashMap<String, Option<SObjectDescribe>>,
-    ) -> Option<DescribeField> {
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Option<DescribeField>, CoreError> {
         if path.is_empty() {
-            return None;
+            return Ok(None);
         }
 
-        let describe = self.get_describe_cached(sobject, cache)?;
+        let Some(describe) = self.get_describe_cached(sobject, cache, cancel)? else {
+            return Ok(None);
+        };
 
         if path.len() == 1 {
             let target = path[0];
-            return describe
+            return Ok(describe
                 .fields
                 .iter()
                 .find(|f| f.name.eq_ignore_ascii_case(target))
-                .cloned();
+                .cloned());
         }
 
         let rel_name = path[0];
-        let next_sobject = describe
+        let Some(next_sobject) = describe
             .fields
             .iter()
             .find(|f| {
@@ -166,27 +178,37 @@ impl SalesforceClient {
                     .is_some_and(|r| r.eq_ignore_ascii_case(rel_name))
             })
             .and_then(|f| f.reference_to.first())
-            .cloned()?;
+            .cloned()
+        else {
+            return Ok(None);
+        };
 
-        self.resolve_path(&next_sobject, &path[1..], cache)
+        self.resolve_path(&next_sobject, &path[1..], cache, cancel)
     }
 
     fn get_describe_cached(
         &self,
         sobject: &str,
         cache: &mut HashMap<String, Option<SObjectDescribe>>,
-    ) -> Option<SObjectDescribe> {
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Option<SObjectDescribe>, CoreError> {
         let key = sobject.to_ascii_lowercase();
         if let Some(existing) = cache.get(&key) {
-            return existing.clone();
+            return Ok(existing.clone());
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return Err(CoreError::Cancelled);
         }
         let path = format!(
             "/services/data/v{}/sobjects/{sobject}/describe",
             self.auth.api_version
         );
         let fetched = self.get_json::<SObjectDescribe>(&path).ok();
+        if cancel.load(Ordering::SeqCst) {
+            return Err(CoreError::Cancelled);
+        }
         cache.insert(key, fetched.clone());
-        fetched
+        Ok(fetched)
     }
 
     fn get_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T, CoreError> {

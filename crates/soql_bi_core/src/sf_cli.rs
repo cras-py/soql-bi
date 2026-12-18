@@ -70,7 +70,7 @@ struct SfCliEnvelope<T> {
     result: Option<T>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SfOrgListResult {
     #[serde(default)]
@@ -113,22 +113,8 @@ struct SfAccessTokenResult {
 }
 
 pub fn discover_sf_orgs(cli: &dyn CliRunner) -> Result<Vec<DiscoveredSfOrg>, CoreError> {
-    let raw = cli.run_sf(&["org", "list", "--json"])?;
-    let envelope: SfCliEnvelope<SfOrgListResult> = parse_sf_json(&raw, "sf org list")?;
-
-    if envelope.status != 0 {
-        return Err(CoreError::SfCli(envelope.message.unwrap_or_else(|| {
-            format!("sf org list returned status {}", envelope.status)
-        })));
-    }
-
-    let result = envelope.result.unwrap_or(SfOrgListResult {
-        other: vec![],
-        non_scratch_orgs: vec![],
-        sandboxes: vec![],
-        dev_hubs: vec![],
-        scratch_orgs: vec![],
-    });
+    let result: SfOrgListResult =
+        run_sf_json(cli, &["org", "list", "--json"], "sf org list")?.unwrap_or_default();
 
     let mut seen = HashSet::new();
     let mut orgs = Vec::new();
@@ -148,8 +134,7 @@ pub fn discover_sf_orgs(cli: &dyn CliRunner) -> Result<Vec<DiscoveredSfOrg>, Cor
             continue;
         };
 
-        let key = (org_id.clone(), username.clone());
-        if !seen.insert(key) {
+        if !seen.insert((org_id.clone(), username.clone())) {
             continue;
         }
 
@@ -178,19 +163,12 @@ pub fn resolve_sf_auth(
     fallback_instance_url: &str,
     fallback_api_version: &str,
 ) -> Result<SfAuthSession, CoreError> {
-    let display_raw = cli.run_sf(&["org", "display", "-o", target_org, "--json"])?;
-    let display: SfCliEnvelope<SfOrgDisplayResult> = parse_sf_json(&display_raw, "sf org display")?;
-
-    if display.status != 0 {
-        return Err(CoreError::SfCli(display.message.unwrap_or_else(|| {
-            format!(
-                "sf org display failed for {target_org} (status {})",
-                display.status
-            )
-        })));
-    }
-
-    let result = display.result.ok_or_else(|| {
+    let result: SfOrgDisplayResult = run_sf_json(
+        cli,
+        &["org", "display", "-o", target_org, "--json"],
+        "sf org display",
+    )?
+    .ok_or_else(|| {
         CoreError::SfCli(format!(
             "sf org display returned no result for {target_org}"
         ))
@@ -208,33 +186,25 @@ pub fn resolve_sf_auth(
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| fallback_api_version.to_string());
 
-    let access_token = match result.access_token {
-        Some(token) if !token.trim().is_empty() && !token.starts_with("[REDACTED]") => token,
-        _ => {
-            let token_raw = cli.run_sf(&[
-                "org",
-                "auth",
-                "show-access-token",
-                "-o",
-                target_org,
-                "--json",
-            ])?;
-            let token_env: SfCliEnvelope<SfAccessTokenResult> =
-                parse_sf_json(&token_raw, "sf org auth show-access-token")?;
+    let access_token = match result.access_token.filter(|t| is_usable_token(t)) {
+        Some(token) => token,
+        None => {
+            let token_result: Option<SfAccessTokenResult> = run_sf_json(
+                cli,
+                &[
+                    "org",
+                    "auth",
+                    "show-access-token",
+                    "-o",
+                    target_org,
+                    "--json",
+                ],
+                "sf org auth show-access-token",
+            )?;
 
-            if token_env.status != 0 {
-                return Err(CoreError::SfCli(token_env.message.unwrap_or_else(|| {
-                    format!(
-                        "sf org auth show-access-token failed for {target_org} (status {})",
-                        token_env.status
-                    )
-                })));
-            }
-
-            token_env
-                .result
+            token_result
                 .and_then(|r| r.access_token)
-                .filter(|t| !t.trim().is_empty() && !t.starts_with("[REDACTED]"))
+                .filter(|t| is_usable_token(t))
                 .ok_or_else(|| {
                     CoreError::SfCli(format!(
                         "could not obtain an access token for {target_org}; try re-authenticating with `sf org login web`"
@@ -250,8 +220,27 @@ pub fn resolve_sf_auth(
     })
 }
 
+fn is_usable_token(token: &str) -> bool {
+    let trimmed = token.trim();
+    !trimmed.is_empty() && !trimmed.starts_with("[REDACTED]")
+}
+
+fn run_sf_json<T: for<'de> Deserialize<'de>>(
+    cli: &dyn CliRunner,
+    args: &[&str],
+    cmd_label: &str,
+) -> Result<Option<T>, CoreError> {
+    let raw = cli.run_sf(args)?;
+    let envelope: SfCliEnvelope<T> = parse_sf_json(&raw, cmd_label)?;
+    if envelope.status != 0 {
+        return Err(CoreError::SfCli(envelope.message.unwrap_or_else(|| {
+            format!("{cmd_label} returned status {}", envelope.status)
+        })));
+    }
+    Ok(envelope.result)
+}
+
 fn parse_sf_json<T: for<'de> Deserialize<'de>>(raw: &str, cmd: &str) -> Result<T, CoreError> {
-    // Some sf CLI builds emit warnings before the JSON payload; find the JSON object start.
     let trimmed = raw.trim();
     let json_slice = trimmed
         .find('{')

@@ -1,4 +1,4 @@
-use soql_bi_core::{CliRunner, CoreError, WorkbookSession};
+use soql_bi_core::{discover_sf_orgs, CliRunner, CoreError, WorkbookSession};
 
 struct MockSfCli {
     org_list_json: String,
@@ -58,8 +58,7 @@ fn discovers_and_deduplicates_sf_cli_orgs_and_imports_without_secrets() {
         .to_string(),
     };
 
-    let mut session = WorkbookSession::open_in_memory().expect("session opens");
-    let orgs = session.discover_sf_orgs(&cli).expect("discover succeeds");
+    let orgs = discover_sf_orgs(&cli).expect("discover succeeds");
 
     assert_eq!(
         orgs.len(),
@@ -77,8 +76,9 @@ fn discovers_and_deduplicates_sf_cli_orgs_and_imports_without_secrets() {
         "fallback API version when absent"
     );
 
-    let imported = session.import_org_connection(None, orgs[0].clone());
-    assert_eq!(imported.name, "my-dev");
+    let mut session = WorkbookSession::open_in_memory().expect("session opens");
+    let imported = session.import_org_connection(Some("Production".to_string()), orgs[0].clone());
+    assert_eq!(imported.name, "Production");
     assert_eq!(imported.org_id, "00D000000000001AAA");
     assert_eq!(session.list_org_connections().len(), 1);
 

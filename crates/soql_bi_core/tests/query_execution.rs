@@ -5,11 +5,25 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::{json, Value};
 use soql_bi_core::{
     CliRunner, CoreError, DiscoveredSfOrg, QueryProgress, QueryRequest, WorkbookSession,
     DEFAULT_MAX_ROWS,
 };
+
+const QUERY_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
+fn query_route(soql: &str) -> String {
+    format!(
+        "/services/data/v64.0/query?q={}",
+        utf8_percent_encode(soql, QUERY_ENCODE_SET)
+    )
+}
 
 struct MockSalesforceServer {
     base_url: String,
@@ -154,7 +168,17 @@ impl CliRunner for MockAuthCli {
     }
 }
 
-fn seed_session_with_org(instance_url: &str) -> (WorkbookSession, String) {
+fn setup_harness(
+    routes: HashMap<String, (u16, String)>,
+    token: &'static str,
+    redacted_display: bool,
+) -> (MockSalesforceServer, MockAuthCli, WorkbookSession, String) {
+    let server = MockSalesforceServer::start(routes, token);
+    let cli = MockAuthCli {
+        instance_url: server.base_url.clone(),
+        token: token.to_string(),
+        redacted_display,
+    };
     let mut session = WorkbookSession::open_in_memory().expect("session opens");
     let conn = session.import_org_connection(
         Some("Dev Org".to_string()),
@@ -162,22 +186,18 @@ fn seed_session_with_org(instance_url: &str) -> (WorkbookSession, String) {
             alias: Some("my-dev".to_string()),
             username: "analyst@example.com".to_string(),
             org_id: "00D000000000001AAA".to_string(),
-            instance_url: instance_url.to_string(),
+            instance_url: server.base_url.clone(),
             api_version: "64.0".to_string(),
             is_sandbox: false,
             connected_status: Some("Connected".to_string()),
         },
     );
-    (session, conn.id)
+    (server, cli, session, conn.id)
 }
 
 #[test]
 fn executes_paginated_query_flattens_parent_lookups_types_from_describe_and_previews() {
-    let soql = "SELECT Id, Name, Amount, UnitPrice__c, CloseDate, CreatedDate, IsWon, EmployeeCount__c, Probability, Account.Name, Account.Owner.Name FROM Opportunity";
-    let encoded_query = format!(
-        "/services/data/v64.0/query?q={}",
-        soql.replace(' ', "%20").replace(',', "%2C")
-    );
+    let soql = "SELECT Id, Name, Amount, UnitPrice__c, ZeroPrecCurrency__c, CloseDate, CreatedDate, IsWon, EmployeeCount__c, Probability, Account.Name, Account.Owner.Name FROM Opportunity";
 
     let mut routes = HashMap::new();
     routes.insert(
@@ -191,6 +211,7 @@ fn executes_paginated_query_flattens_parent_lookups_types_from_describe_and_prev
                     { "name": "Name", "type": "string" },
                     { "name": "Amount", "type": "currency", "precision": 18, "scale": 2 },
                     { "name": "UnitPrice__c", "type": "currency", "precision": 16, "scale": 4 },
+                    { "name": "ZeroPrecCurrency__c", "type": "currency", "precision": 0, "scale": 2 },
                     { "name": "CloseDate", "type": "date" },
                     { "name": "CreatedDate", "type": "datetime" },
                     { "name": "IsWon", "type": "boolean" },
@@ -222,15 +243,13 @@ fn executes_paginated_query_flattens_parent_lookups_types_from_describe_and_prev
             200,
             json!({
                 "name": "User",
-                "fields": [
-                    { "name": "Name", "type": "string" }
-                ]
+                "fields": [{ "name": "Name", "type": "string" }]
             })
             .to_string(),
         ),
     );
     routes.insert(
-        encoded_query,
+        query_route(soql),
         (
             200,
             json!({
@@ -244,6 +263,7 @@ fn executes_paginated_query_flattens_parent_lookups_types_from_describe_and_prev
                         "Name": "Enterprise Expansion",
                         "Amount": 12500.50,
                         "UnitPrice__c": 19.1234,
+                        "ZeroPrecCurrency__c": 420.50,
                         "CloseDate": "2026-06-30",
                         "CreatedDate": "2026-01-15T12:34:56.000+0000",
                         "IsWon": true,
@@ -264,6 +284,7 @@ fn executes_paginated_query_flattens_parent_lookups_types_from_describe_and_prev
                         "Name": "Orphan Deal",
                         "Amount": null,
                         "UnitPrice__c": 0.5,
+                        "ZeroPrecCurrency__c": 10.00,
                         "CloseDate": "2026-07-01",
                         "CreatedDate": "2026-02-01T08:00:00.000+0000",
                         "IsWon": false,
@@ -290,6 +311,7 @@ fn executes_paginated_query_flattens_parent_lookups_types_from_describe_and_prev
                         "Name": "Renewal",
                         "Amount": 5000.00,
                         "UnitPrice__c": 10.0,
+                        "ZeroPrecCurrency__c": 99.95,
                         "CloseDate": "2026-08-15",
                         "CreatedDate": "2026-03-10T15:00:00.000+0000",
                         "IsWon": true,
@@ -310,13 +332,8 @@ fn executes_paginated_query_flattens_parent_lookups_types_from_describe_and_prev
         ),
     );
 
-    let server = MockSalesforceServer::start(routes, "live-token-123");
-    let cli = MockAuthCli {
-        instance_url: server.base_url.clone(),
-        token: "live-token-123".to_string(),
-        redacted_display: true,
-    };
-    let (mut session, org_connection_id) = seed_session_with_org(&server.base_url);
+    let (_server, cli, mut session, org_connection_id) =
+        setup_harness(routes, "live-token-123", true);
 
     let mut progress_events: Vec<QueryProgress> = Vec::new();
     let summary = session
@@ -326,7 +343,7 @@ fn executes_paginated_query_flattens_parent_lookups_types_from_describe_and_prev
                 org_connection_id,
                 dataset_name: "Open Opportunities".to_string(),
                 soql: soql.to_string(),
-                max_rows: None,
+                max_rows: Some(25_000),
             },
             Arc::new(AtomicBool::new(false)),
             |p| progress_events.push(p),
@@ -335,6 +352,7 @@ fn executes_paginated_query_flattens_parent_lookups_types_from_describe_and_prev
 
     assert_eq!(summary.name, "Open Opportunities");
     assert_eq!(summary.row_count, 3);
+    assert_eq!(summary.max_rows, 25_000);
     assert!(progress_events.len() >= 2);
     assert_eq!(progress_events.last().unwrap().rows_fetched, 3);
     assert!(progress_events.last().unwrap().done);
@@ -348,6 +366,11 @@ fn executes_paginated_query_flattens_parent_lookups_types_from_describe_and_prev
     };
     assert_eq!(col_type("Amount"), Some("DECIMAL(18,2)"));
     assert_eq!(col_type("UnitPrice__c"), Some("DECIMAL(16,4)"));
+    assert_eq!(
+        col_type("ZeroPrecCurrency__c"),
+        Some("DECIMAL(18,2)"),
+        "precision 0 should fall back to 18 instead of clamping to 1"
+    );
     assert_eq!(col_type("CloseDate"), Some("DATE"));
     assert_eq!(col_type("CreatedDate"), Some("TIMESTAMPTZ"));
     assert_eq!(col_type("IsWon"), Some("BOOLEAN"));
@@ -398,16 +421,106 @@ fn executes_paginated_query_flattens_parent_lookups_types_from_describe_and_prev
 }
 
 #[test]
+fn infers_types_for_aggregates_and_preserves_dot_columns_when_all_parents_are_null() {
+    let agg_soql = "SELECT StageName, COUNT(Id) deal_count, SUM(Amount) total_amt, MAX(CloseDate) max_close, MIN(SubjectNote) note_sample FROM Opportunity GROUP BY StageName";
+    let all_null_parent_soql = "SELECT Id, Account.Name, Account.Owner.Name FROM Opportunity";
+
+    let mut routes = HashMap::new();
+    // Intentionally omit Describe for Opportunity so value inference runs on all aggregate columns
+    routes.insert(
+        query_route(agg_soql),
+        (
+            200,
+            json!({
+                "totalSize": 1,
+                "done": true,
+                "records": [{
+                    "attributes": { "type": "AggregateResult" },
+                    "StageName": "Closed Won",
+                    "deal_count": 12,
+                    "total_amt": 45000.75,
+                    "max_close": "2026-12-31",
+                    "note_sample": "2026-01-15 Call with Acme"
+                }]
+            })
+            .to_string(),
+        ),
+    );
+    routes.insert(
+        query_route(all_null_parent_soql),
+        (
+            200,
+            json!({
+                "totalSize": 1,
+                "done": true,
+                "records": [{
+                    "attributes": { "type": "Opportunity" },
+                    "Id": "006NULL",
+                    "Account": null
+                }]
+            })
+            .to_string(),
+        ),
+    );
+
+    let (_server, cli, mut session, org_connection_id) = setup_harness(routes, "tok", false);
+
+    let agg_summary = session
+        .execute_query(
+            &cli,
+            QueryRequest {
+                org_connection_id: org_connection_id.clone(),
+                dataset_name: "Pipeline Summary".to_string(),
+                soql: agg_soql.to_string(),
+                max_rows: None,
+            },
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .expect("aggregate query should succeed with value inference");
+
+    assert_eq!(agg_summary.max_rows, DEFAULT_MAX_ROWS);
+    fn col_type<'a>(summary: &'a soql_bi_core::DatasetSummary, name: &str) -> Option<&'a str> {
+        summary
+            .columns
+            .iter()
+            .find(|c| c.name == name)
+            .map(|c| c.duckdb_type.as_str())
+    }
+    assert_eq!(col_type(&agg_summary, "deal_count"), Some("BIGINT"));
+    assert_eq!(col_type(&agg_summary, "total_amt"), Some("DOUBLE"));
+    assert_eq!(col_type(&agg_summary, "max_close"), Some("DATE"));
+    assert_eq!(
+        col_type(&agg_summary, "note_sample"),
+        Some("VARCHAR"),
+        "free-text starting with YYYY-MM-DD must not be misclassified as TIMESTAMPTZ"
+    );
+
+    let null_parent_summary = session
+        .execute_query(
+            &cli,
+            QueryRequest {
+                org_connection_id,
+                dataset_name: "Null Parents".to_string(),
+                soql: all_null_parent_soql.to_string(),
+                max_rows: None,
+            },
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .expect("all-null parent query should succeed");
+
+    let col_names: Vec<&str> = null_parent_summary
+        .columns
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(col_names, vec!["Id", "Account.Name", "Account.Owner.Name"]);
+}
+
+#[test]
 fn rejects_child_subqueries_and_non_select_statements_but_allows_where_semi_joins() {
     let soql_semi = "SELECT Id, Name FROM Account WHERE Id IN (SELECT AccountId FROM Contact)";
-    let encoded = format!(
-        "/services/data/v64.0/query?q={}",
-        soql_semi
-            .replace(' ', "%20")
-            .replace(',', "%2C")
-            .replace('(', "%28")
-            .replace(')', "%29")
-    );
     let mut routes = HashMap::new();
     routes.insert(
         "/services/data/v64.0/sobjects/Account/describe".to_string(),
@@ -424,7 +537,7 @@ fn rejects_child_subqueries_and_non_select_statements_but_allows_where_semi_join
         ),
     );
     routes.insert(
-        encoded,
+        query_route(soql_semi),
         (
             200,
             json!({
@@ -436,13 +549,7 @@ fn rejects_child_subqueries_and_non_select_statements_but_allows_where_semi_join
         ),
     );
 
-    let server = MockSalesforceServer::start(routes, "tok");
-    let cli = MockAuthCli {
-        instance_url: server.base_url.clone(),
-        token: "tok".to_string(),
-        redacted_display: false,
-    };
-    let (mut session, org_connection_id) = seed_session_with_org(&server.base_url);
+    let (_server, cli, mut session, org_connection_id) = setup_harness(routes, "tok", false);
 
     let child_err = session
         .execute_query(
@@ -491,11 +598,11 @@ fn rejects_child_subqueries_and_non_select_statements_but_allows_where_semi_join
 }
 
 #[test]
-fn enforces_row_cap_and_mid_flight_cancellation() {
+fn enforces_row_cap_and_mid_flight_cancellation_including_single_page() {
     assert_eq!(DEFAULT_MAX_ROWS, 150_000);
 
-    let soql = "SELECT Id FROM Account";
-    let encoded = format!("/services/data/v64.0/query?q={}", soql.replace(' ', "%20"));
+    let multi_soql = "SELECT Id FROM Account";
+    let single_soql = "SELECT Id FROM Contact";
 
     let mut routes = HashMap::new();
     routes.insert(
@@ -506,7 +613,14 @@ fn enforces_row_cap_and_mid_flight_cancellation() {
         ),
     );
     routes.insert(
-        encoded,
+        "/services/data/v64.0/sobjects/Contact/describe".to_string(),
+        (
+            200,
+            json!({ "name": "Contact", "fields": [{ "name": "Id", "type": "id" }] }).to_string(),
+        ),
+    );
+    routes.insert(
+        query_route(multi_soql),
         (
             200,
             json!({
@@ -528,30 +642,34 @@ fn enforces_row_cap_and_mid_flight_cancellation() {
             json!({
                 "totalSize": 3,
                 "done": true,
-                "records": [
-                    { "attributes": { "type": "Account" }, "Id": "0013" }
-                ]
+                "records": [{ "attributes": { "type": "Account" }, "Id": "0013" }]
+            })
+            .to_string(),
+        ),
+    );
+    routes.insert(
+        query_route(single_soql),
+        (
+            200,
+            json!({
+                "totalSize": 1,
+                "done": true,
+                "records": [{ "attributes": { "type": "Contact" }, "Id": "0031" }]
             })
             .to_string(),
         ),
     );
 
-    let server = MockSalesforceServer::start(routes, "tok");
-    let cli = MockAuthCli {
-        instance_url: server.base_url.clone(),
-        token: "tok".to_string(),
-        redacted_display: false,
-    };
-    let (mut session, org_connection_id) = seed_session_with_org(&server.base_url);
+    let (server, cli, mut session, org_connection_id) = setup_harness(routes, "tok", false);
 
-    // 1. Cap exceeded when page 1 already hits 2 rows and done=false
+    // 1. Cap exceeded when page 1 hits 2 rows with done=false
     let cap_err = session
         .execute_query(
             &cli,
             QueryRequest {
                 org_connection_id: org_connection_id.clone(),
                 dataset_name: "Capped".to_string(),
-                soql: soql.to_string(),
+                soql: multi_soql.to_string(),
                 max_rows: Some(2),
             },
             Arc::new(AtomicBool::new(false)),
@@ -570,9 +688,9 @@ fn enforces_row_cap_and_mid_flight_cancellation() {
         .execute_query(
             &cli,
             QueryRequest {
-                org_connection_id,
+                org_connection_id: org_connection_id.clone(),
                 dataset_name: "Cancelled".to_string(),
-                soql: soql.to_string(),
+                soql: multi_soql.to_string(),
                 max_rows: Some(100),
             },
             cancel,
@@ -587,5 +705,36 @@ fn enforces_row_cap_and_mid_flight_cancellation() {
     assert!(
         !server.paths().iter().any(|p| p.ends_with("/page2")),
         "page 2 must not be fetched after cancellation"
+    );
+
+    // 3. Cancel triggered on a single-page (done=true) query halts before Describe/commit
+    let single_cancel = Arc::new(AtomicBool::new(false));
+    let single_cancel_cb = Arc::clone(&single_cancel);
+    let single_err = session
+        .execute_query(
+            &cli,
+            QueryRequest {
+                org_connection_id,
+                dataset_name: "CancelledSingle".to_string(),
+                soql: single_soql.to_string(),
+                max_rows: Some(100),
+            },
+            single_cancel,
+            move |_| {
+                single_cancel_cb.store(true, Ordering::SeqCst);
+            },
+        )
+        .expect_err("single-page cancel must halt before commit");
+    assert!(matches!(single_err, CoreError::Cancelled));
+    assert!(
+        session.list_datasets().is_empty(),
+        "cancelled dataset must not be stored"
+    );
+    assert!(
+        !server
+            .paths()
+            .iter()
+            .any(|p| p.contains("/Contact/describe")),
+        "Describe must not run after single-page cancellation"
     );
 }

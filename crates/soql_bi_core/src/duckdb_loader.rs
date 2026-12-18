@@ -5,58 +5,108 @@ use duckdb::{params_from_iter, Connection};
 use serde_json::{Number, Value};
 
 use crate::salesforce::DescribeField;
-use crate::soql::FlattenedTable;
+use crate::soql::FlattenedDataset;
 use crate::{CoreError, DatasetColumn};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DuckDbType {
+    Varchar,
+    Boolean,
+    BigInt,
+    Double,
+    Decimal { precision: u8, scale: u8 },
+    Date,
+    TimestampTz,
+}
+
+impl DuckDbType {
+    pub fn to_sql(&self) -> String {
+        match self {
+            Self::Varchar => "VARCHAR".to_string(),
+            Self::Boolean => "BOOLEAN".to_string(),
+            Self::BigInt => "BIGINT".to_string(),
+            Self::Double => "DOUBLE".to_string(),
+            Self::Decimal { precision, scale } => format!("DECIMAL({precision},{scale})"),
+            Self::Date => "DATE".to_string(),
+            Self::TimestampTz => "TIMESTAMPTZ".to_string(),
+        }
+    }
+
+    pub fn from_sql(sql: &str) -> Self {
+        let upper = sql.trim().to_ascii_uppercase();
+        if let Some(inner) = upper
+            .strip_prefix("DECIMAL(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            let mut parts = inner.split(',');
+            if let (Some(p), Some(s)) = (parts.next(), parts.next()) {
+                if let (Ok(precision), Ok(scale)) = (p.trim().parse::<u8>(), s.trim().parse::<u8>())
+                {
+                    return Self::Decimal { precision, scale };
+                }
+            }
+        }
+        match upper.as_str() {
+            "BOOLEAN" => Self::Boolean,
+            "BIGINT" => Self::BigInt,
+            "DOUBLE" => Self::Double,
+            "DATE" => Self::Date,
+            "TIMESTAMPTZ" => Self::TimestampTz,
+            _ => Self::Varchar,
+        }
+    }
+
+    fn preview_as_varchar(&self) -> bool {
+        matches!(self, Self::Decimal { .. } | Self::Date | Self::TimestampTz)
+    }
+}
+
 #[derive(Debug, Clone)]
-pub struct LoadedTableMetadata {
-    pub table_name: String,
+pub struct LoadedDatasetMetadata {
+    pub duckdb_table_name: String,
     pub row_count: usize,
     pub columns: Vec<DatasetColumn>,
 }
 
-pub fn load_table_into_duckdb(
+pub fn load_dataset_into_duckdb(
     conn: &Connection,
-    table_name: &str,
-    table: &FlattenedTable,
+    duckdb_table_name: &str,
+    dataset: &FlattenedDataset,
     describes: &HashMap<String, DescribeField>,
-    fallback_columns: &[String],
-) -> Result<LoadedTableMetadata, CoreError> {
-    let col_names: Vec<String> = if table.columns.is_empty() {
-        fallback_columns.to_vec()
-    } else {
-        table.columns.clone()
-    };
-
-    if col_names.is_empty() {
-        return Ok(LoadedTableMetadata {
-            table_name: table_name.to_string(),
+) -> Result<LoadedDatasetMetadata, CoreError> {
+    if dataset.columns.is_empty() {
+        return Ok(LoadedDatasetMetadata {
+            duckdb_table_name: duckdb_table_name.to_string(),
             row_count: 0,
             columns: vec![],
         });
     }
 
-    let mut columns = Vec::with_capacity(col_names.len());
-    for name in &col_names {
+    let mut typed_cols: Vec<(DatasetColumn, DuckDbType)> =
+        Vec::with_capacity(dataset.columns.len());
+    for name in &dataset.columns {
         let describe = describes.get(name);
-        let sample_values: Vec<&Value> = table
+        let sample_values: Vec<&Value> = dataset
             .rows
             .iter()
             .filter_map(|r| r.get(name))
             .filter(|v| !v.is_null())
             .collect();
-        let (duckdb_type, salesforce_type) = map_column_type(describe, &sample_values);
-        columns.push(DatasetColumn {
-            name: name.clone(),
-            duckdb_type,
-            salesforce_type,
-        });
+        let (duck_type, salesforce_type) = map_column_type(describe, &sample_values);
+        typed_cols.push((
+            DatasetColumn {
+                name: name.clone(),
+                duckdb_type: duck_type.to_sql(),
+                salesforce_type,
+            },
+            duck_type,
+        ));
     }
 
-    let quoted_table = quote_ident(table_name);
-    let col_defs: Vec<String> = columns
+    let quoted_table = quote_ident(duckdb_table_name);
+    let col_defs: Vec<String> = typed_cols
         .iter()
-        .map(|c| format!("{} {}", quote_ident(&c.name), c.duckdb_type))
+        .map(|(c, _)| format!("{} {}", quote_ident(&c.name), c.duckdb_type))
         .collect();
     let create_sql = format!(
         "CREATE OR REPLACE TABLE {quoted_table} ({})",
@@ -67,10 +117,10 @@ pub fn load_table_into_duckdb(
     let load_res = (|| -> Result<(), CoreError> {
         conn.execute(&create_sql, [])?;
 
-        if !table.rows.is_empty() {
-            let placeholders: Vec<String> = columns
+        if !dataset.rows.is_empty() {
+            let placeholders: Vec<String> = typed_cols
                 .iter()
-                .map(|c| format!("CAST(? AS {})", c.duckdb_type))
+                .map(|(c, _)| format!("CAST(? AS {})", c.duckdb_type))
                 .collect();
             let insert_sql = format!(
                 "INSERT INTO {quoted_table} VALUES ({})",
@@ -78,11 +128,11 @@ pub fn load_table_into_duckdb(
             );
             let mut stmt = conn.prepare(&insert_sql)?;
 
-            for row in &table.rows {
-                let mut params: Vec<Option<String>> = Vec::with_capacity(columns.len());
-                for col in &columns {
+            for row in &dataset.rows {
+                let mut params: Vec<Option<String>> = Vec::with_capacity(typed_cols.len());
+                for (col, duck_type) in &typed_cols {
                     let cell = row.get(&col.name).unwrap_or(&Value::Null);
-                    params.push(format_param_for_duckdb(cell, &col.duckdb_type));
+                    params.push(format_param_for_duckdb(cell, duck_type));
                 }
                 stmt.execute(params_from_iter(params.iter()))?;
             }
@@ -100,16 +150,16 @@ pub fn load_table_into_duckdb(
         }
     }
 
-    Ok(LoadedTableMetadata {
-        table_name: table_name.to_string(),
-        row_count: table.rows.len(),
-        columns,
+    Ok(LoadedDatasetMetadata {
+        duckdb_table_name: duckdb_table_name.to_string(),
+        row_count: dataset.rows.len(),
+        columns: typed_cols.into_iter().map(|(c, _)| c).collect(),
     })
 }
 
-pub fn query_table_preview(
+pub fn query_dataset_preview(
     conn: &Connection,
-    table_name: &str,
+    duckdb_table_name: &str,
     columns: &[DatasetColumn],
     offset: usize,
     limit: usize,
@@ -118,15 +168,12 @@ pub fn query_table_preview(
         return Ok(vec![]);
     }
 
-    let quoted_table = quote_ident(table_name);
+    let quoted_table = quote_ident(duckdb_table_name);
     let select_exprs: Vec<String> = columns
         .iter()
         .map(|col| {
             let ident = quote_ident(&col.name);
-            if col.duckdb_type.starts_with("DECIMAL")
-                || col.duckdb_type == "DATE"
-                || col.duckdb_type == "TIMESTAMPTZ"
-            {
+            if DuckDbType::from_sql(&col.duckdb_type).preview_as_varchar() {
                 format!("CAST({ident} AS VARCHAR)")
             } else {
                 ident
@@ -177,79 +224,129 @@ pub fn query_table_preview(
 fn map_column_type(
     describe: Option<&DescribeField>,
     samples: &[&Value],
-) -> (String, Option<String>) {
+) -> (DuckDbType, Option<String>) {
     if let Some(field) = describe {
         let sf_type = field.field_type.to_ascii_lowercase();
         let duck_type = match sf_type.as_str() {
             "currency" => {
-                let precision = field.precision.unwrap_or(18).clamp(1, 38);
+                let precision = field
+                    .precision
+                    .filter(|&p| p > 0)
+                    .unwrap_or(18)
+                    .clamp(1, 38);
                 let scale = field.scale.unwrap_or(2).min(precision);
-                format!("DECIMAL({precision},{scale})")
+                DuckDbType::Decimal { precision, scale }
             }
-            "double" | "percent" => "DOUBLE".to_string(),
-            "int" | "long" => "BIGINT".to_string(),
-            "boolean" => "BOOLEAN".to_string(),
-            "date" => "DATE".to_string(),
-            "datetime" => "TIMESTAMPTZ".to_string(),
-            _ => "VARCHAR".to_string(),
+            "double" | "percent" => DuckDbType::Double,
+            "int" | "long" => DuckDbType::BigInt,
+            "boolean" => DuckDbType::Boolean,
+            "date" => DuckDbType::Date,
+            "datetime" => DuckDbType::TimestampTz,
+            _ => DuckDbType::Varchar,
         };
         return (duck_type, Some(field.field_type.clone()));
     }
 
-    (infer_duckdb_type(samples).to_string(), None)
+    (infer_duckdb_type(samples), None)
 }
 
-fn infer_duckdb_type(samples: &[&Value]) -> &'static str {
+fn infer_duckdb_type(samples: &[&Value]) -> DuckDbType {
     if samples.is_empty() {
-        return "VARCHAR";
+        return DuckDbType::Varchar;
     }
     if samples.iter().all(|v| v.is_boolean()) {
-        return "BOOLEAN";
+        return DuckDbType::Boolean;
     }
     if samples.iter().all(|v| v.is_i64() || v.is_u64()) {
-        return "BIGINT";
+        return DuckDbType::BigInt;
     }
     if samples.iter().all(|v| v.is_number()) {
-        return "DOUBLE";
+        return DuckDbType::Double;
     }
     if samples
         .iter()
         .all(|v| v.as_str().is_some_and(looks_like_iso_date))
     {
-        return "DATE";
+        return DuckDbType::Date;
     }
     if samples
         .iter()
         .all(|v| v.as_str().is_some_and(looks_like_iso_datetime))
     {
-        return "TIMESTAMPTZ";
+        return DuckDbType::TimestampTz;
     }
-    "VARCHAR"
+    DuckDbType::Varchar
 }
 
 fn looks_like_iso_date(s: &str) -> bool {
     let b = s.as_bytes();
-    b.len() == 10
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b[0..4].iter().all(u8::is_ascii_digit)
-        && b[5..7].iter().all(u8::is_ascii_digit)
-        && b[8..10].iter().all(u8::is_ascii_digit)
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let (Ok(_year), Ok(month), Ok(day)) = (
+        s[0..4].parse::<u16>(),
+        s[5..7].parse::<u8>(),
+        s[8..10].parse::<u8>(),
+    ) else {
+        return false;
+    };
+    (1..=12).contains(&month) && (1..=31).contains(&day)
 }
 
 fn looks_like_iso_datetime(s: &str) -> bool {
-    s.len() >= 19
-        && looks_like_iso_date(&s[..10])
-        && (s.as_bytes()[10] == b'T' || s.as_bytes()[10] == b' ')
+    if s.len() < 19 || !looks_like_iso_date(&s[..10]) {
+        return false;
+    }
+    let b = s.as_bytes();
+    if b[10] != b'T' && b[10] != b' ' {
+        return false;
+    }
+    if b[13] != b':' || b[16] != b':' {
+        return false;
+    }
+    let (Ok(hour), Ok(min), Ok(sec)) = (
+        s[11..13].parse::<u8>(),
+        s[14..16].parse::<u8>(),
+        s[17..19].parse::<u8>(),
+    ) else {
+        return false;
+    };
+    if hour > 23 || min > 59 || sec > 59 {
+        return false;
+    }
+    // Validate remaining suffix (optional fractional seconds and timezone offset/Z)
+    let rest = &s[19..];
+    let rest = if let Some(after_dot) = rest.strip_prefix('.') {
+        let digits = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return false;
+        }
+        &after_dot[digits..]
+    } else {
+        rest
+    };
+
+    rest.is_empty() || rest == "Z" || rest == "z" || is_valid_tz_offset(rest)
 }
 
-fn format_param_for_duckdb(value: &Value, duckdb_type: &str) -> Option<String> {
+fn is_valid_tz_offset(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() == 5 && (b[0] == b'+' || b[0] == b'-') {
+        return b[1..].iter().all(u8::is_ascii_digit);
+    }
+    if b.len() == 6 && (b[0] == b'+' || b[0] == b'-') && b[3] == b':' {
+        return b[1..3].iter().all(u8::is_ascii_digit) && b[4..6].iter().all(u8::is_ascii_digit);
+    }
+    false
+}
+
+fn format_param_for_duckdb(value: &Value, duckdb_type: &DuckDbType) -> Option<String> {
     match value {
         Value::Null => None,
         Value::Bool(b) => Some(b.to_string()),
         Value::Number(n) => Some(n.to_string()),
         Value::String(s) => {
-            if duckdb_type == "TIMESTAMPTZ" {
+            if matches!(duckdb_type, DuckDbType::TimestampTz) {
                 Some(normalize_sf_timestamp(s))
             } else {
                 Some(s.clone())
@@ -260,8 +357,6 @@ fn format_param_for_duckdb(value: &Value, duckdb_type: &str) -> Option<String> {
 }
 
 fn normalize_sf_timestamp(s: &str) -> String {
-    // Convert Salesforce's `+0000` / `-0500` timezone offset suffix to `+00:00` / `-05:00`
-    // so DuckDB's TIMESTAMPTZ parser accepts it uniformly.
     let bytes = s.as_bytes();
     if bytes.len() >= 5 {
         let sign_idx = bytes.len() - 5;

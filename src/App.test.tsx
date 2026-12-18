@@ -15,6 +15,22 @@ vi.mock("@tauri-apps/api/event", () => ({
 const invokeMock = vi.mocked(invoke);
 const listenMock = vi.mocked(listen);
 
+type IpcHandler = (args?: Record<string, unknown>) => unknown | Promise<unknown>;
+
+function mockIpc(overrides: Record<string, IpcHandler> = {}) {
+  const defaults: Record<string, IpcHandler> = {
+    get_engine_health: () => ({ duckdbVersion: "v1.2.1" }),
+    list_org_connections: () => [],
+    list_datasets: () => [],
+  };
+  const handlers = { ...defaults, ...overrides };
+  invokeMock.mockImplementation(async (cmd, args) => {
+    const handler = handlers[cmd];
+    if (!handler) throw new Error(`unexpected command: ${cmd}`);
+    return handler(args as Record<string, unknown> | undefined);
+  });
+}
+
 describe("App shell and SOQL query workflow", () => {
   beforeEach(() => {
     invokeMock.mockReset();
@@ -23,13 +39,7 @@ describe("App shell and SOQL query workflow", () => {
   });
 
   it("displays the embedded DuckDB engine version returned over Tauri IPC", async () => {
-    invokeMock.mockImplementation(async (cmd) => {
-      if (cmd === "get_engine_health") return { duckdbVersion: "v1.2.1" };
-      if (cmd === "list_org_connections") return [];
-      if (cmd === "list_datasets") return [];
-      throw new Error(`unexpected command: ${cmd}`);
-    });
-
+    mockIpc();
     render(<App />);
 
     expect(await screen.findByText(/v1\.2\.1/)).toBeInTheDocument();
@@ -38,13 +48,11 @@ describe("App shell and SOQL query workflow", () => {
   });
 
   it("displays an error message when the analytical engine health check fails", async () => {
-    invokeMock.mockImplementation(async (cmd) => {
-      if (cmd === "get_engine_health") throw new Error("engine offline");
-      if (cmd === "list_org_connections") return [];
-      if (cmd === "list_datasets") return [];
-      return null;
+    mockIpc({
+      get_engine_health: () => {
+        throw new Error("engine offline");
+      },
     });
-
     render(<App />);
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -52,7 +60,7 @@ describe("App shell and SOQL query workflow", () => {
     );
   });
 
-  it("discovers an sf CLI org, imports it, runs a SOQL query, and previews the DuckDB dataset", async () => {
+  it("discovers an sf CLI org, imports it with a custom name, runs a SOQL query, and previews the DuckDB dataset", async () => {
     const discoveredOrg = {
       alias: "my-dev",
       username: "analyst@example.com",
@@ -63,75 +71,70 @@ describe("App shell and SOQL query workflow", () => {
       connectedStatus: "Connected",
     };
 
-    const importedConn = {
-      id: "conn-1",
-      name: "my-dev",
-      orgId: discoveredOrg.orgId,
-      instanceUrl: discoveredOrg.instanceUrl,
-      username: discoveredOrg.username,
-      apiVersion: discoveredOrg.apiVersion,
-      isSandbox: false,
-    };
-
     const datasetSummary = {
       id: "ds-1",
       name: "Opportunities",
       orgConnectionId: "conn-1",
-      soql: "SELECT Id, Name, Amount, Account.Name FROM Opportunity",
+      soql: "SELECT Id, Amount, Account.Name FROM Opportunity",
+      maxRows: 50000,
       rowCount: 2,
       columns: [
         { name: "Id", duckdbType: "VARCHAR", salesforceType: "id" },
-        { name: "Amount", duckdbType: "DECIMAL(18,2)", salesforceType: "currency" },
+        {
+          name: "Amount",
+          duckdbType: "DECIMAL(18,2)",
+          salesforceType: "currency",
+        },
         { name: "Account.Name", duckdbType: "VARCHAR", salesforceType: "string" },
       ],
     };
 
-    invokeMock.mockImplementation(async (cmd) => {
-      switch (cmd) {
-        case "get_engine_health":
-          return { duckdbVersion: "v1.2.1" };
-        case "list_org_connections":
-          return [];
-        case "list_datasets":
-          return [];
-        case "discover_sf_orgs":
-          return [discoveredOrg];
-        case "import_org_connection":
-          return importedConn;
-        case "execute_query":
-          return datasetSummary;
-        case "preview_dataset":
-          return {
-            dataset: datasetSummary,
-            offset: 0,
-            limit: 100,
-            rows: [
-              ["0061", "12500.50", "Acme Corp"],
-              ["0062", "4000.00", "Globex"],
-            ],
-          };
-        default:
-          throw new Error(`unexpected command: ${cmd}`);
-      }
+    mockIpc({
+      discover_sf_orgs: () => [discoveredOrg],
+      import_org_connection: (args) => ({
+        id: "conn-1",
+        name: (args?.name as string) || discoveredOrg.alias,
+        orgId: discoveredOrg.orgId,
+        instanceUrl: discoveredOrg.instanceUrl,
+        username: discoveredOrg.username,
+        apiVersion: discoveredOrg.apiVersion,
+        isSandbox: false,
+      }),
+      execute_query: () => datasetSummary,
+      preview_dataset: () => ({
+        dataset: datasetSummary,
+        offset: 0,
+        limit: 100,
+        rows: [
+          ["0061", "12500.50", "Acme Corp"],
+          ["0062", "4000.00", "Globex"],
+        ],
+      }),
     });
 
     render(<App />);
 
-    const discoverBtn = await screen.findByRole("button", {
-      name: /discover sf orgs/i,
+    fireEvent.click(
+      await screen.findByRole("button", { name: /discover sf orgs/i }),
+    );
+
+    const nameInput = await screen.findByLabelText(/connection name for my-dev/i);
+    fireEvent.change(nameInput, { target: { value: "Prod Sales" } });
+    fireEvent.click(screen.getByRole("button", { name: /^import$/i }));
+
+    expect(await screen.findByText("Prod Sales")).toBeInTheDocument();
+    expect(invokeMock).toHaveBeenCalledWith(
+      "import_org_connection",
+      expect.objectContaining({ name: "Prod Sales" }),
+    );
+
+    fireEvent.change(screen.getByLabelText(/dataset name/i), {
+      target: { value: "Opportunities" },
     });
-    fireEvent.click(discoverBtn);
-
-    const importBtn = await screen.findByRole("button", { name: /^import$/i });
-    fireEvent.click(importBtn);
-
-    expect(await screen.findByText("analyst@example.com")).toBeInTheDocument();
-
-    const datasetInput = screen.getByLabelText(/dataset name/i);
-    fireEvent.change(datasetInput, { target: { value: "Opportunities" } });
-
-    const runBtn = screen.getByRole("button", { name: /run query/i });
-    fireEvent.click(runBtn);
+    fireEvent.change(screen.getByLabelText(/row cap/i), {
+      target: { value: "50000" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /run query/i }));
 
     expect(await screen.findByText("Acme Corp")).toBeInTheDocument();
     expect(screen.getByText("12500.50")).toBeInTheDocument();
@@ -145,41 +148,29 @@ describe("App shell and SOQL query workflow", () => {
       rejectQuery = reject;
     });
 
-    invokeMock.mockImplementation(async (cmd) => {
-      switch (cmd) {
-        case "get_engine_health":
-          return { duckdbVersion: "v1.2.1" };
-        case "list_org_connections":
-          return [
-            {
-              id: "conn-1",
-              name: "my-dev",
-              orgId: "00D1",
-              instanceUrl: "https://acme.my.salesforce.com",
-              username: "analyst@example.com",
-              apiVersion: "68.0",
-              isSandbox: false,
-            },
-          ];
-        case "list_datasets":
-          return [];
-        case "execute_query":
-          return pendingQuery;
-        case "cancel_query":
-          rejectQuery(new Error("query cancelled"));
-          return true;
-        default:
-          throw new Error(`unexpected command: ${cmd}`);
-      }
+    mockIpc({
+      list_org_connections: () => [
+        {
+          id: "conn-1",
+          name: "my-dev",
+          orgId: "00D1",
+          instanceUrl: "https://acme.my.salesforce.com",
+          username: "analyst@example.com",
+          apiVersion: "68.0",
+          isSandbox: false,
+        },
+      ],
+      execute_query: () => pendingQuery,
+      cancel_query: () => {
+        rejectQuery(new Error("query cancelled"));
+        return true;
+      },
     });
 
     render(<App />);
 
-    const runBtn = await screen.findByRole("button", { name: /run query/i });
-    fireEvent.click(runBtn);
-
-    const cancelBtn = await screen.findByRole("button", { name: /cancel/i });
-    fireEvent.click(cancelBtn);
+    fireEvent.click(await screen.findByRole("button", { name: /run query/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /cancel/i }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       /query cancelled/i,

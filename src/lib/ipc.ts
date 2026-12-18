@@ -53,6 +53,7 @@ export interface DatasetSummary {
   name: string;
   orgConnectionId: string;
   soql: string;
+  maxRows: number;
   rowCount: number;
   columns: DatasetColumn[];
 }

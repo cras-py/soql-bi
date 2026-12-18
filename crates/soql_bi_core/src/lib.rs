@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use duckdb::Connection;
@@ -11,7 +11,7 @@ pub mod salesforce;
 pub mod sf_cli;
 pub mod soql;
 
-pub use sf_cli::{CliRunner, DiscoveredSfOrg, SystemSfCliRunner};
+pub use sf_cli::{discover_sf_orgs, CliRunner, DiscoveredSfOrg, SystemSfCliRunner};
 
 pub const DEFAULT_MAX_ROWS: usize = 150_000;
 
@@ -101,6 +101,7 @@ pub struct DatasetSummary {
     pub name: String,
     pub org_connection_id: String,
     pub soql: String,
+    pub max_rows: usize,
     pub row_count: usize,
     pub columns: Vec<DatasetColumn>,
 }
@@ -119,9 +120,9 @@ pub struct FetchedQueryData {
     pub org_connection_id: String,
     pub dataset_name: String,
     pub soql: String,
-    pub table: soql::FlattenedTable,
+    pub max_rows: usize,
+    pub dataset: soql::FlattenedDataset,
     pub describes: HashMap<String, salesforce::DescribeField>,
-    pub fallback_columns: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -154,10 +155,6 @@ impl WorkbookSession {
             .query_row("SELECT version()", [], |row| row.get(0))?;
 
         Ok(EngineHealth { duckdb_version })
-    }
-
-    pub fn discover_sf_orgs(&self, cli: &dyn CliRunner) -> Result<Vec<DiscoveredSfOrg>, CoreError> {
-        sf_cli::discover_sf_orgs(cli)
     }
 
     pub fn import_org_connection(
@@ -221,6 +218,9 @@ impl WorkbookSession {
     {
         let org = self.get_org_connection(&request.org_connection_id)?;
         let fetched = fetch_query_data(&org, cli, request, &cancel, on_progress)?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(CoreError::Cancelled);
+        }
         self.store_fetched_dataset(fetched)
     }
 
@@ -234,7 +234,7 @@ impl WorkbookSession {
             .find(|d| d.summary.name.eq_ignore_ascii_case(&fetched.dataset_name))
             .map(|d| d.summary.id.clone());
 
-        let (dataset_id, table_name) = match existing_id {
+        let (dataset_id, duckdb_table_name) = match existing_id {
             Some(id) => {
                 let tbl = self.datasets[&id].duckdb_table_name.clone();
                 (id, tbl)
@@ -246,12 +246,11 @@ impl WorkbookSession {
             }
         };
 
-        let loaded = duckdb_loader::load_table_into_duckdb(
+        let loaded = duckdb_loader::load_dataset_into_duckdb(
             &self.conn,
-            &table_name,
-            &fetched.table,
+            &duckdb_table_name,
+            &fetched.dataset,
             &fetched.describes,
-            &fetched.fallback_columns,
         )?;
 
         let summary = DatasetSummary {
@@ -259,6 +258,7 @@ impl WorkbookSession {
             name: fetched.dataset_name,
             org_connection_id: fetched.org_connection_id,
             soql: fetched.soql,
+            max_rows: fetched.max_rows,
             row_count: loaded.row_count,
             columns: loaded.columns,
         };
@@ -270,7 +270,7 @@ impl WorkbookSession {
             dataset_id,
             StoredDataset {
                 summary: summary.clone(),
-                duckdb_table_name: loaded.table_name,
+                duckdb_table_name: loaded.duckdb_table_name,
             },
         );
 
@@ -295,7 +295,7 @@ impl WorkbookSession {
             .get(dataset_id)
             .ok_or_else(|| CoreError::DatasetNotFound(dataset_id.to_string()))?;
 
-        let rows = duckdb_loader::query_table_preview(
+        let rows = duckdb_loader::query_dataset_preview(
             &self.conn,
             &stored.duckdb_table_name,
             &stored.summary.columns,
@@ -334,6 +334,10 @@ where
     let parsed = soql::parse_and_validate_soql(&request.soql)?;
     let max_rows = request.max_rows.unwrap_or(DEFAULT_MAX_ROWS);
 
+    if cancel.load(Ordering::SeqCst) {
+        return Err(CoreError::Cancelled);
+    }
+
     let auth = sf_cli::resolve_sf_auth(cli, &org.username, &org.instance_url, &org.api_version)?;
     let client = salesforce::SalesforceClient::new(auth);
 
@@ -345,21 +349,20 @@ where
         on_progress,
     )?;
 
-    let table = soql::flatten_records(&records)?;
+    let dataset = soql::flatten_records(&records, &parsed.select_fields)?;
+    let describes =
+        client.resolve_column_describes(&parsed.primary_sobject, &dataset.columns, cancel)?;
 
-    let describe_columns: Vec<String> = if table.columns.is_empty() {
-        parsed.select_fields.clone()
-    } else {
-        table.columns.clone()
-    };
-    let describes = client.resolve_column_describes(&parsed.primary_sobject, &describe_columns);
+    if cancel.load(Ordering::SeqCst) {
+        return Err(CoreError::Cancelled);
+    }
 
     Ok(FetchedQueryData {
         org_connection_id: org.id.clone(),
         dataset_name,
         soql: parsed.normalized,
-        table,
+        max_rows,
+        dataset,
         describes,
-        fallback_columns: parsed.select_fields,
     })
 }

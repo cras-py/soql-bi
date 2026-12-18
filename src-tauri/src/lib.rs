@@ -1,20 +1,36 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use soql_bi_core::{
-    fetch_query_data, DatasetPreview, DatasetSummary, DiscoveredSfOrg, EngineHealth, OrgConnection,
-    QueryRequest, SystemSfCliRunner, WorkbookSession,
+    discover_sf_orgs as core_discover_sf_orgs, fetch_query_data, DatasetPreview, DatasetSummary,
+    DiscoveredSfOrg, EngineHealth, OrgConnection, QueryRequest, SystemSfCliRunner, WorkbookSession,
 };
 use tauri::{AppHandle, Emitter, State};
 
+type CancelRegistry = HashMap<String, Arc<AtomicBool>>;
+
 struct AppState {
     session: Arc<Mutex<WorkbookSession>>,
-    active_cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    active_cancels: Arc<Mutex<CancelRegistry>>,
+}
+
+impl AppState {
+    fn lock_session(&self) -> Result<MutexGuard<'_, WorkbookSession>, String> {
+        self.session
+            .lock()
+            .map_err(|_| "workbook session lock poisoned".to_string())
+    }
+
+    fn lock_cancels(&self) -> Result<MutexGuard<'_, CancelRegistry>, String> {
+        self.active_cancels
+            .lock()
+            .map_err(|_| "cancel registry lock poisoned".to_string())
+    }
 }
 
 struct CancelGuard {
-    cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    cancels: Arc<Mutex<CancelRegistry>>,
     run_id: String,
 }
 
@@ -28,23 +44,16 @@ impl Drop for CancelGuard {
 
 #[tauri::command]
 fn get_engine_health(state: State<'_, AppState>) -> Result<EngineHealth, String> {
-    let session = state
-        .session
-        .lock()
-        .map_err(|_| "workbook session lock poisoned".to_string())?;
-    session.engine_health().map_err(|err| err.to_string())
+    state
+        .lock_session()?
+        .engine_health()
+        .map_err(|err| err.to_string())
 }
 
 #[tauri::command]
-async fn discover_sf_orgs(state: State<'_, AppState>) -> Result<Vec<DiscoveredSfOrg>, String> {
-    let session = Arc::clone(&state.session);
+async fn discover_sf_orgs() -> Result<Vec<DiscoveredSfOrg>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let guard = session
-            .lock()
-            .map_err(|_| "workbook session lock poisoned".to_string())?;
-        guard
-            .discover_sf_orgs(&SystemSfCliRunner)
-            .map_err(|err| err.to_string())
+        core_discover_sf_orgs(&SystemSfCliRunner).map_err(|err| err.to_string())
     })
     .await
     .map_err(|err| format!("background task failed: {err}"))?
@@ -56,20 +65,12 @@ fn import_org_connection(
     name: Option<String>,
     org: DiscoveredSfOrg,
 ) -> Result<OrgConnection, String> {
-    let mut session = state
-        .session
-        .lock()
-        .map_err(|_| "workbook session lock poisoned".to_string())?;
-    Ok(session.import_org_connection(name, org))
+    Ok(state.lock_session()?.import_org_connection(name, org))
 }
 
 #[tauri::command]
 fn list_org_connections(state: State<'_, AppState>) -> Result<Vec<OrgConnection>, String> {
-    let session = state
-        .session
-        .lock()
-        .map_err(|_| "workbook session lock poisoned".to_string())?;
-    Ok(session.list_org_connections())
+    Ok(state.lock_session()?.list_org_connections())
 }
 
 #[tauri::command]
@@ -79,24 +80,15 @@ async fn execute_query(
     run_id: String,
     request: QueryRequest,
 ) -> Result<DatasetSummary, String> {
-    let org = {
-        let session = state
-            .session
-            .lock()
-            .map_err(|_| "workbook session lock poisoned".to_string())?;
-        session
-            .get_org_connection(&request.org_connection_id)
-            .map_err(|err| err.to_string())?
-    };
+    let org = state
+        .lock_session()?
+        .get_org_connection(&request.org_connection_id)
+        .map_err(|err| err.to_string())?;
 
     let cancel = Arc::new(AtomicBool::new(false));
-    {
-        let mut cancels = state
-            .active_cancels
-            .lock()
-            .map_err(|_| "cancel registry lock poisoned".to_string())?;
-        cancels.insert(run_id.clone(), Arc::clone(&cancel));
-    }
+    state
+        .lock_cancels()?
+        .insert(run_id.clone(), Arc::clone(&cancel));
 
     let session = Arc::clone(&state.session);
     let cancels = Arc::clone(&state.active_cancels);
@@ -107,6 +99,10 @@ async fn execute_query(
             let _ = app.emit("query-progress", &progress);
         })
         .map_err(|err| err.to_string())?;
+
+        if cancel.load(Ordering::SeqCst) {
+            return Err("query cancelled".to_string());
+        }
 
         let mut guard = session
             .lock()
@@ -121,11 +117,7 @@ async fn execute_query(
 
 #[tauri::command]
 fn cancel_query(state: State<'_, AppState>, run_id: String) -> Result<bool, String> {
-    let cancels = state
-        .active_cancels
-        .lock()
-        .map_err(|_| "cancel registry lock poisoned".to_string())?;
-    if let Some(flag) = cancels.get(&run_id) {
+    if let Some(flag) = state.lock_cancels()?.get(&run_id) {
         flag.store(true, Ordering::SeqCst);
         Ok(true)
     } else {
@@ -135,11 +127,7 @@ fn cancel_query(state: State<'_, AppState>, run_id: String) -> Result<bool, Stri
 
 #[tauri::command]
 fn list_datasets(state: State<'_, AppState>) -> Result<Vec<DatasetSummary>, String> {
-    let session = state
-        .session
-        .lock()
-        .map_err(|_| "workbook session lock poisoned".to_string())?;
-    Ok(session.list_datasets())
+    Ok(state.lock_session()?.list_datasets())
 }
 
 #[tauri::command]
@@ -149,11 +137,8 @@ fn preview_dataset(
     offset: usize,
     limit: usize,
 ) -> Result<DatasetPreview, String> {
-    let session = state
-        .session
-        .lock()
-        .map_err(|_| "workbook session lock poisoned".to_string())?;
-    session
+    state
+        .lock_session()?
         .preview_dataset(&dataset_id, offset, limit)
         .map_err(|err| err.to_string())
 }

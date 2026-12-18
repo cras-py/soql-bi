@@ -12,7 +12,7 @@ pub struct ParsedSoql {
 }
 
 #[derive(Debug, Clone)]
-pub struct FlattenedTable {
+pub struct FlattenedDataset {
     pub columns: Vec<String>,
     pub rows: Vec<HashMap<String, Value>>,
 }
@@ -23,7 +23,7 @@ pub fn parse_and_validate_soql(raw: &str) -> Result<ParsedSoql, CoreError> {
         return Err(CoreError::InvalidSoql("SOQL query cannot be empty".into()));
     }
 
-    let tokens = tokenize_soql(trimmed)?;
+    let tokens = tokenize_soql(trimmed);
     let Some(first) = tokens.first() else {
         return Err(CoreError::InvalidSoql("SOQL query cannot be empty".into()));
     };
@@ -64,7 +64,6 @@ pub fn parse_and_validate_soql(raw: &str) -> Result<ParsedSoql, CoreError> {
         .cloned()
         .ok_or_else(|| CoreError::InvalidSoql("expected an SObject name after FROM".into()))?;
 
-    // Extract simple select field identifiers for empty-result schema fallback.
     let select_fields = extract_select_fields(&tokens[1..from_pos]);
 
     Ok(ParsedSoql {
@@ -108,8 +107,6 @@ fn finalize_field_expr(tokens: &[String]) -> Option<String> {
     if tokens.is_empty() {
         return None;
     }
-    // If an alias is present at the end (e.g. `COUNT(Id) total`), use the alias;
-    // for a simple path (`Account.Name`), use it directly.
     if tokens.len() == 1 {
         return Some(tokens[0].clone());
     }
@@ -118,10 +115,10 @@ fn finalize_field_expr(tokens: &[String]) -> Option<String> {
             return Some(last.clone());
         }
     }
-    Some(tokens.join(""))
+    None
 }
 
-fn tokenize_soql(input: &str) -> Result<Vec<String>, CoreError> {
+fn tokenize_soql(input: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let chars: Vec<char> = input.chars().collect();
     let mut i = 0;
@@ -132,7 +129,6 @@ fn tokenize_soql(input: &str) -> Result<Vec<String>, CoreError> {
             i += 1;
             continue;
         }
-        // Single-quoted string literal
         if ch == '\'' {
             let start = i;
             i += 1;
@@ -147,8 +143,7 @@ fn tokenize_soql(input: &str) -> Result<Vec<String>, CoreError> {
                 }
                 i += 1;
             }
-            let literal: String = chars[start..i].iter().collect();
-            tokens.push(literal);
+            tokens.push(chars[start..i].iter().collect());
             continue;
         }
         if matches!(ch, '(' | ')' | ',') {
@@ -167,14 +162,69 @@ fn tokenize_soql(input: &str) -> Result<Vec<String>, CoreError> {
         tokens.push(chars[start..i].iter().collect());
     }
 
-    Ok(tokens)
+    tokens
 }
 
-pub fn flatten_records(records: &[Value]) -> Result<FlattenedTable, CoreError> {
+#[derive(Default)]
+struct ColumnTracker {
+    order: Vec<String>,
+    canonical_by_lower: HashMap<String, String>,
+    object_prefixes_lower: HashSet<String>,
+}
+
+impl ColumnTracker {
+    fn seed_select_fields(&mut self, select_fields: &[String]) {
+        for field in select_fields {
+            if field.contains('(') || field.contains(')') {
+                continue;
+            }
+            // Register ancestor segments of dot-paths (e.g. "Account", "Account.Owner")
+            // so all-null parent relationships never emit a bare parent column.
+            let parts: Vec<&str> = field.split('.').collect();
+            for depth in 1..parts.len() {
+                let prefix = parts[..depth].join(".");
+                self.object_prefixes_lower
+                    .insert(prefix.to_ascii_lowercase());
+            }
+            self.record_scalar(field);
+        }
+    }
+
+    fn record_object_prefix(&mut self, prefix: &str) {
+        self.object_prefixes_lower
+            .insert(prefix.to_ascii_lowercase());
+    }
+
+    fn record_scalar(&mut self, name: &str) -> String {
+        let lower = name.to_ascii_lowercase();
+        if let Some(existing) = self.canonical_by_lower.get(&lower) {
+            return existing.clone();
+        }
+        self.canonical_by_lower.insert(lower, name.to_string());
+        self.order.push(name.to_string());
+        name.to_string()
+    }
+
+    fn into_columns(self) -> Vec<String> {
+        self.order
+            .into_iter()
+            .filter(|col| {
+                !self
+                    .object_prefixes_lower
+                    .contains(&col.to_ascii_lowercase())
+            })
+            .collect()
+    }
+}
+
+pub fn flatten_records(
+    records: &[Value],
+    select_fields: &[String],
+) -> Result<FlattenedDataset, CoreError> {
+    let mut tracker = ColumnTracker::default();
+    tracker.seed_select_fields(select_fields);
+
     let mut rows = Vec::with_capacity(records.len());
-    let mut column_order: Vec<String> = Vec::new();
-    let mut seen_columns: HashSet<String> = HashSet::new();
-    let mut object_prefixes: HashSet<String> = HashSet::new();
 
     for record in records {
         let Some(map) = record.as_object() else {
@@ -183,40 +233,25 @@ pub fn flatten_records(records: &[Value]) -> Result<FlattenedTable, CoreError> {
             ));
         };
         let mut flat_row = HashMap::new();
-        flatten_object(
-            map,
-            "",
-            &mut flat_row,
-            &mut column_order,
-            &mut seen_columns,
-            &mut object_prefixes,
-        )?;
+        flatten_object(map, "", &mut flat_row, &mut tracker)?;
         rows.push(flat_row);
     }
 
-    // Remove bare parent relationship keys (e.g. "Account") when nested leaf columns
-    // (e.g. "Account.Name") were seen on other rows.
-    let columns: Vec<String> = column_order
-        .into_iter()
-        .filter(|col| !object_prefixes.contains(col))
-        .collect();
+    let prefixes_lower = tracker.object_prefixes_lower.clone();
+    let columns = tracker.into_columns();
 
     for row in &mut rows {
-        for prefix in &object_prefixes {
-            row.remove(prefix);
-        }
+        row.retain(|k, _| !prefixes_lower.contains(&k.to_ascii_lowercase()));
     }
 
-    Ok(FlattenedTable { columns, rows })
+    Ok(FlattenedDataset { columns, rows })
 }
 
 fn flatten_object(
     map: &serde_json::Map<String, Value>,
     prefix: &str,
     out: &mut HashMap<String, Value>,
-    column_order: &mut Vec<String>,
-    seen_columns: &mut HashSet<String>,
-    object_prefixes: &mut HashSet<String>,
+    tracker: &mut ColumnTracker,
 ) -> Result<(), CoreError> {
     for (key, value) in map {
         if key == "attributes" {
@@ -234,21 +269,17 @@ fn flatten_object(
                 if nested.get("records").is_some_and(Value::is_array) {
                     return Err(CoreError::ChildSubqueryNotSupported);
                 }
-                object_prefixes.insert(full_key.clone());
-                flatten_object(
-                    nested,
-                    &full_key,
-                    out,
-                    column_order,
-                    seen_columns,
-                    object_prefixes,
-                )?;
+                tracker.record_object_prefix(&full_key);
+                flatten_object(nested, &full_key, out, tracker)?;
             }
             scalar => {
-                if seen_columns.insert(full_key.clone()) {
-                    column_order.push(full_key.clone());
+                if !tracker
+                    .object_prefixes_lower
+                    .contains(&full_key.to_ascii_lowercase())
+                {
+                    let canonical = tracker.record_scalar(&full_key);
+                    out.insert(canonical, scalar.clone());
                 }
-                out.insert(full_key, scalar.clone());
             }
         }
     }
