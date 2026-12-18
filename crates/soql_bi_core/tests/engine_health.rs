@@ -7,8 +7,6 @@ fn in_memory_workbook_session_reports_embedded_duckdb_version() {
         .engine_health()
         .expect("health check should succeed");
 
-    assert!(health.ready);
-    assert_eq!(health.app_version, env!("CARGO_PKG_VERSION"));
     assert!(
         health.duckdb_version.starts_with('v'),
         "expected DuckDB version starting with 'v', got {:?}",

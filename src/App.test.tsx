@@ -16,9 +16,7 @@ describe("App shell", () => {
 
   it("displays the embedded DuckDB engine version returned over Tauri IPC", async () => {
     invokeMock.mockResolvedValueOnce({
-      appVersion: "0.1.0",
       duckdbVersion: "v1.2.1",
-      ready: true,
     });
 
     render(<App />);

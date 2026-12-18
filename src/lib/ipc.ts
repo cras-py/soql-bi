@@ -1,9 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export interface EngineHealth {
-  appVersion: string;
   duckdbVersion: string;
-  ready: boolean;
 }
 
 export async function getEngineHealth(): Promise<EngineHealth> {

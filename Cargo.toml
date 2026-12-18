@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/soql_bi_core", "src-tauri"]
+default-members = ["crates/soql_bi_core"]
 resolver = "2"
 
 [workspace.package]

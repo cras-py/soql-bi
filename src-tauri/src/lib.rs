@@ -16,7 +16,6 @@ fn get_engine_health(state: State<'_, AppState>) -> Result<EngineHealth, String>
     session.engine_health().map_err(|err| err.to_string())
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let session = WorkbookSession::open_in_memory()
         .expect("failed to initialize embedded DuckDB workbook session");

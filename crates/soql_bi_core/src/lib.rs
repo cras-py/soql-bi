@@ -11,9 +11,7 @@ pub enum CoreError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineHealth {
-    pub app_version: String,
     pub duckdb_version: String,
-    pub ready: bool,
 }
 
 pub struct WorkbookSession {
@@ -31,10 +29,6 @@ impl WorkbookSession {
             .conn
             .query_row("SELECT version()", [], |row| row.get(0))?;
 
-        Ok(EngineHealth {
-            app_version: env!("CARGO_PKG_VERSION").to_string(),
-            duckdb_version,
-            ready: true,
-        })
+        Ok(EngineHealth { duckdb_version })
     }
 }
