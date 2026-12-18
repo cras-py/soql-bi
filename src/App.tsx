@@ -1,26 +1,38 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { DataModelView } from "./components/DataModelView";
 import { DatasetPreviewTable } from "./components/DatasetPreviewTable";
 import { OrgConnectionsPanel } from "./components/OrgConnectionsPanel";
+import { QueriesSidebarSection } from "./components/QueriesSidebarSection";
 import { QueryPanel } from "./components/QueryPanel";
 import { OrgSchemaCache } from "./lib/orgSchemaCache";
 import { extractPrimarySObject } from "./lib/soqlCompletion";
 import {
   cancelQuery,
+  createQuery,
+  createRelationship,
   DEFAULT_MAX_ROWS,
+  deleteQuery,
+  deleteRelationship,
   discoverSfOrgs,
   executeQuery,
+  getDataModelSnapshot,
   getEngineHealth,
   importOrgConnection,
-  listDatasets,
   listOrgConnections,
   onQueryProgress,
   previewDataset,
+  refreshAllDatasets,
+  refreshDataset,
+  updateQuery,
+  updateRelationship,
+  type DataModelSnapshot,
   type DatasetPreview,
-  type DatasetSummary,
   type DiscoveredSfOrg,
   type EngineHealth,
   type OrgConnection,
+  type QueryDefinition,
   type QueryProgress,
+  type RelationshipInput,
 } from "./lib/ipc";
 
 type HealthState =
@@ -28,8 +40,18 @@ type HealthState =
   | { status: "ready"; health: EngineHealth }
   | { status: "error"; message: string };
 
+type WorkspaceTab = "queries" | "data-model";
+
 const PREVIEW_PAGE_SIZE = 100;
 const DEFAULT_SOQL = "SELECT Id, Name FROM Account LIMIT 50";
+
+const EMPTY_SNAPSHOT: DataModelSnapshot = {
+  queries: [],
+  datasets: [],
+  relationships: [],
+  warnings: [],
+  queryLimitWarning: null,
+};
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -41,7 +63,12 @@ function upsertById<T extends { id: string }>(list: T[], item: T): T[] {
     : [...list, item];
 }
 
+function makeRunId(): string {
+  return `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 export function App() {
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("queries");
   const [healthState, setHealthState] = useState<HealthState>({
     status: "loading",
   });
@@ -52,6 +79,8 @@ export function App() {
   const [discoveringOrgs, setDiscoveringOrgs] = useState(false);
   const [orgError, setOrgError] = useState<string | null>(null);
 
+  const [snapshot, setSnapshot] = useState<DataModelSnapshot>(EMPTY_SNAPSHOT);
+  const [selectedQueryId, setSelectedQueryId] = useState<string | null>(null);
   const [datasetName, setDatasetName] = useState("Accounts");
   const [soql, setSoql] = useState(DEFAULT_SOQL);
   const [maxRowsInput, setMaxRowsInput] = useState(String(DEFAULT_MAX_ROWS));
@@ -60,10 +89,6 @@ export function App() {
   const [queryError, setQueryError] = useState<string | null>(null);
   const activeRunIdRef = useRef<string | null>(null);
 
-  const [datasets, setDatasets] = useState<DatasetSummary[]>([]);
-  const [selectedDatasetId, setSelectedDatasetId] = useState<string | null>(
-    null,
-  );
   const [preview, setPreview] = useState<DatasetPreview | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
 
@@ -75,6 +100,12 @@ export function App() {
     () => schemaCacheRef.current!.providerFor(selectedOrgId),
     [selectedOrgId],
   );
+
+  const syncSnapshot = useCallback(async () => {
+    const next = await getDataModelSnapshot();
+    setSnapshot(next);
+    return next;
+  }, []);
 
   useEffect(() => {
     if (!schemaProvider) return;
@@ -122,9 +153,9 @@ export function App() {
       })
       .catch(() => {});
 
-    listDatasets()
-      .then((list) => {
-        if (active) setDatasets(list);
+    getDataModelSnapshot()
+      .then((next) => {
+        if (active) setSnapshot(next);
       })
       .catch(() => {});
 
@@ -143,6 +174,13 @@ export function App() {
       unlisten?.();
     };
   }, []);
+
+  const parseMaxRows = useCallback(() => {
+    const parsedCap = Number.parseInt(maxRowsInput, 10);
+    return Number.isFinite(parsedCap) && parsedCap > 0
+      ? parsedCap
+      : DEFAULT_MAX_ROWS;
+  }, [maxRowsInput]);
 
   const handleDiscoverOrgs = async () => {
     setDiscoveringOrgs(true);
@@ -175,16 +213,42 @@ export function App() {
     }
   };
 
+  const handleNewQuery = () => {
+    setSelectedQueryId(null);
+    setDatasetName(`Query ${snapshot.queries.length + 1}`);
+    setSoql(DEFAULT_SOQL);
+    setMaxRowsInput(String(DEFAULT_MAX_ROWS));
+    setPreview(null);
+    setQueryError(null);
+    setActiveTab("queries");
+  };
+
+  const handleSaveQuery = async () => {
+    if (!selectedOrgId || running) return;
+    setQueryError(null);
+    const input = {
+      orgConnectionId: selectedOrgId,
+      name: datasetName,
+      soql,
+      maxRows: parseMaxRows(),
+    };
+    try {
+      if (selectedQueryId) {
+        await updateQuery(selectedQueryId, input);
+      } else {
+        const res = await createQuery(input);
+        setSelectedQueryId(res.query.id);
+      }
+      await syncSnapshot();
+    } catch (err) {
+      setQueryError(errorMessage(err));
+    }
+  };
+
   const handleRunQuery = useCallback(async () => {
     if (!selectedOrgId || running || activeRunIdRef.current) return;
 
-    const parsedCap = Number.parseInt(maxRowsInput, 10);
-    const maxRows =
-      Number.isFinite(parsedCap) && parsedCap > 0
-        ? parsedCap
-        : DEFAULT_MAX_ROWS;
-
-    const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const runId = makeRunId();
     activeRunIdRef.current = runId;
     setRunning(true);
     setQueryError(null);
@@ -192,14 +256,15 @@ export function App() {
 
     try {
       const summary = await executeQuery(runId, {
+        queryId: selectedQueryId,
         orgConnectionId: selectedOrgId,
         datasetName,
         soql,
-        maxRows,
+        maxRows: parseMaxRows(),
       });
 
-      setDatasets((prev) => upsertById(prev, summary));
-      setSelectedDatasetId(summary.id);
+      setSelectedQueryId(summary.id);
+      await syncSnapshot();
       await loadPreview(summary.id, 0);
     } catch (err) {
       setQueryError(errorMessage(err));
@@ -207,18 +272,100 @@ export function App() {
       activeRunIdRef.current = null;
       setRunning(false);
     }
-  }, [selectedOrgId, running, maxRowsInput, datasetName, soql, loadPreview]);
+  }, [
+    selectedOrgId,
+    running,
+    selectedQueryId,
+    datasetName,
+    soql,
+    parseMaxRows,
+    syncSnapshot,
+    loadPreview,
+  ]);
+
+  const handleRefreshSingle = async (queryId: string) => {
+    if (running || activeRunIdRef.current) return;
+    const runId = makeRunId();
+    activeRunIdRef.current = runId;
+    setRunning(true);
+    setQueryError(null);
+    setProgress(null);
+
+    try {
+      const summary = await refreshDataset(runId, queryId);
+      await syncSnapshot();
+      if (selectedQueryId === queryId || preview?.dataset.id === queryId) {
+        await loadPreview(summary.id, 0);
+      }
+    } catch (err) {
+      setQueryError(errorMessage(err));
+    } finally {
+      activeRunIdRef.current = null;
+      setRunning(false);
+    }
+  };
+
+  const handleRefreshAll = async () => {
+    if (running || activeRunIdRef.current || snapshot.queries.length === 0) {
+      return;
+    }
+    const runId = makeRunId();
+    activeRunIdRef.current = runId;
+    setRunning(true);
+    setQueryError(null);
+    setProgress(null);
+
+    try {
+      const outcome = await refreshAllDatasets(runId);
+      await syncSnapshot();
+      if (outcome.failures.length > 0) {
+        setQueryError(
+          outcome.failures
+            .map((f) => `${f.datasetName}: ${f.error}`)
+            .join(" | "),
+        );
+      }
+      const activePreviewId = preview?.dataset.id ?? selectedQueryId;
+      if (
+        activePreviewId &&
+        outcome.refreshed.some((d) => d.id === activePreviewId)
+      ) {
+        await loadPreview(activePreviewId, 0);
+      }
+    } catch (err) {
+      setQueryError(errorMessage(err));
+    } finally {
+      activeRunIdRef.current = null;
+      setRunning(false);
+    }
+  };
+
+  const handleDeleteQuery = async (queryId: string) => {
+    setQueryError(null);
+    try {
+      await deleteQuery(queryId);
+      if (selectedQueryId === queryId) {
+        setSelectedQueryId(null);
+      }
+      if (preview?.dataset.id === queryId) {
+        setPreview(null);
+      }
+      await syncSnapshot();
+    } catch (err) {
+      setQueryError(errorMessage(err));
+    }
+  };
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "F5") {
+      if (event.key === "F5" && activeTab === "queries") {
         event.preventDefault();
         void handleRunQuery();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleRunQuery]);
+  }, [handleRunQuery, activeTab]);
 
   const handleCancelQuery = async () => {
     const runId = activeRunIdRef.current;
@@ -230,29 +377,88 @@ export function App() {
     }
   };
 
-  const handleSelectDataset = async (ds: DatasetSummary) => {
-    setSelectedDatasetId(ds.id);
-    setDatasetName(ds.name);
-    setSoql(ds.soql);
-    setMaxRowsInput(String(ds.maxRows));
-    setSelectedOrgId(ds.orgConnectionId);
+  const handleSelectQuery = async (query: QueryDefinition) => {
+    setSelectedQueryId(query.id);
+    setDatasetName(query.name);
+    setSoql(query.soql);
+    setMaxRowsInput(String(query.maxRows));
+    setSelectedOrgId(query.orgConnectionId);
     setQueryError(null);
-    await loadPreview(ds.id, 0);
+    setActiveTab("queries");
+
+    if (snapshot.datasets.some((d) => d.id === query.id)) {
+      await loadPreview(query.id, 0);
+    } else {
+      setPreview(null);
+    }
+  };
+
+  const handleCreateRelationship = async (input: RelationshipInput) => {
+    await createRelationship(input);
+    await syncSnapshot();
+  };
+
+  const handleUpdateRelationship = async (
+    relationshipId: string,
+    input: RelationshipInput,
+  ) => {
+    await updateRelationship(relationshipId, input);
+    await syncSnapshot();
+  };
+
+  const handleDeleteRelationship = async (relationshipId: string) => {
+    await deleteRelationship(relationshipId);
+    await syncSnapshot();
   };
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
-      <header className="flex shrink-0 items-center justify-between border-b border-slate-800 px-5 py-3">
-        <div className="flex items-center gap-3">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/20 font-semibold text-sky-400">
-            SB
+      <header className="flex shrink-0 items-center justify-between gap-4 border-b border-slate-800 px-5 py-3">
+        <div className="flex items-center gap-5">
+          <div className="flex items-center gap-3">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/20 font-semibold text-sky-400">
+              SB
+            </div>
+            <div>
+              <h1 className="text-sm font-semibold tracking-tight">soql-bi</h1>
+              <p className="text-xs text-slate-400">
+                Untitled Workbook · Local SOQL Data Model
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-sm font-semibold tracking-tight">soql-bi</h1>
-            <p className="text-xs text-slate-400">
-              Untitled Workbook · Local SOQL Data Model
-            </p>
-          </div>
+
+          <nav
+            aria-label="Workbook views"
+            className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900/70 p-1 text-xs"
+          >
+            <button
+              type="button"
+              onClick={() => setActiveTab("queries")}
+              className={`rounded-md px-3 py-1 font-medium transition ${
+                activeTab === "queries"
+                  ? "bg-sky-600 text-white"
+                  : "text-slate-300 hover:bg-slate-800"
+              }`}
+            >
+              Queries ({snapshot.queries.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("data-model")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
+                activeTab === "data-model"
+                  ? "bg-sky-600 text-white"
+                  : "text-slate-300 hover:bg-slate-800"
+              }`}
+            >
+              Data Model ({snapshot.relationships.length})
+              {snapshot.warnings.length > 0 && (
+                <span className="rounded-full bg-amber-400 px-1.5 text-[10px] font-bold text-slate-950">
+                  {snapshot.warnings.length}
+                </span>
+              )}
+            </button>
+          </nav>
         </div>
 
         <div className="text-xs">
@@ -291,82 +497,74 @@ export function App() {
             onImport={handleImportOrg}
           />
 
-          <section className="space-y-2 border-t border-slate-800 pt-4">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Datasets ({datasets.length})
-            </h2>
-            {datasets.length === 0 ? (
-              <p className="text-xs text-slate-500">
-                Run a SOQL Query to populate your first local Dataset.
-              </p>
-            ) : (
-              <ul className="space-y-1">
-                {datasets.map((ds) => {
-                  const active = ds.id === selectedDatasetId;
-                  return (
-                    <li key={ds.id}>
-                      <button
-                        type="button"
-                        onClick={() => handleSelectDataset(ds)}
-                        className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
-                          active
-                            ? "border-sky-500/60 bg-sky-500/10 text-slate-100"
-                            : "border-slate-800 bg-slate-900/50 text-slate-300 hover:border-slate-700"
-                        }`}
-                      >
-                        <span className="truncate font-medium">{ds.name}</span>
-                        <span className="ml-2 shrink-0 font-mono text-[11px] text-slate-400">
-                          {ds.rowCount.toLocaleString()}
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
+          <QueriesSidebarSection
+            queries={snapshot.queries}
+            datasets={snapshot.datasets}
+            selectedQueryId={selectedQueryId}
+            warnings={snapshot.warnings}
+            queryLimitWarning={snapshot.queryLimitWarning}
+            busy={running}
+            onNewQuery={handleNewQuery}
+            onSelectQuery={handleSelectQuery}
+            onRefreshQuery={handleRefreshSingle}
+            onRefreshAll={handleRefreshAll}
+            onDeleteQuery={handleDeleteQuery}
+          />
         </aside>
 
-        <main className="flex min-w-0 flex-1 flex-col gap-4 overflow-hidden p-5">
-          <QueryPanel
-            orgConnections={orgConnections}
-            selectedOrgId={selectedOrgId}
-            schemaProvider={schemaProvider}
-            datasetName={datasetName}
-            soql={soql}
-            maxRowsInput={maxRowsInput}
-            running={running}
-            progress={progress}
-            error={queryError}
-            onSelectOrg={setSelectedOrgId}
-            onChangeDatasetName={setDatasetName}
-            onChangeSoql={setSoql}
-            onChangeMaxRows={setMaxRowsInput}
-            onRun={handleRunQuery}
-            onCancel={handleCancelQuery}
+        {activeTab === "data-model" ? (
+          <DataModelView
+            datasets={snapshot.datasets}
+            relationships={snapshot.relationships}
+            warnings={snapshot.warnings}
+            onCreateRelationship={handleCreateRelationship}
+            onUpdateRelationship={handleUpdateRelationship}
+            onDeleteRelationship={handleDeleteRelationship}
           />
-
-          {preview ? (
-            <DatasetPreviewTable
-              preview={preview}
-              loading={loadingPreview}
-              onPageChange={(nextOffset) =>
-                loadPreview(preview.dataset.id, nextOffset)
-              }
+        ) : (
+          <main className="flex min-w-0 flex-1 flex-col gap-4 overflow-hidden p-5">
+            <QueryPanel
+              orgConnections={orgConnections}
+              selectedOrgId={selectedOrgId}
+              schemaProvider={schemaProvider}
+              activeQueryId={selectedQueryId}
+              datasetName={datasetName}
+              soql={soql}
+              maxRowsInput={maxRowsInput}
+              running={running}
+              progress={progress}
+              error={queryError}
+              onSelectOrg={setSelectedOrgId}
+              onChangeDatasetName={setDatasetName}
+              onChangeSoql={setSoql}
+              onChangeMaxRows={setMaxRowsInput}
+              onSaveQuery={handleSaveQuery}
+              onRun={handleRunQuery}
+              onCancel={handleCancelQuery}
             />
-          ) : (
-            <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-900/20 p-8 text-center">
-              <p className="text-sm font-medium text-slate-300">
-                No Dataset loaded yet
-              </p>
-              <p className="mt-1 max-w-md text-xs text-slate-500">
-                Import a local Salesforce CLI org on the left, enter a read-only
-                SOQL Query above, and click Run Query to materialize a typed
-                DuckDB Dataset.
-              </p>
-            </div>
-          )}
-        </main>
+
+            {preview ? (
+              <DatasetPreviewTable
+                preview={preview}
+                loading={loadingPreview}
+                onPageChange={(nextOffset) =>
+                  loadPreview(preview.dataset.id, nextOffset)
+                }
+              />
+            ) : (
+              <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-900/20 p-8 text-center">
+                <p className="text-sm font-medium text-slate-300">
+                  No Dataset loaded yet
+                </p>
+                <p className="mt-1 max-w-md text-xs text-slate-500">
+                  Import a local Salesforce CLI org on the left, enter a
+                  read-only SOQL Query above, and press F5 or click Run Query to
+                  materialize a typed DuckDB Dataset.
+                </p>
+              </div>
+            )}
+          </main>
+        )}
       </div>
     </div>
   );

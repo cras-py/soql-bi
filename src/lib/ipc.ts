@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export const DEFAULT_MAX_ROWS = 150_000;
+export const SOFT_QUERY_LIMIT = 20;
 
 export interface EngineHealth {
   duckdbVersion: string;
@@ -27,7 +28,28 @@ export interface OrgConnection {
   isSandbox: boolean;
 }
 
+export interface QueryDefinition {
+  id: string;
+  name: string;
+  orgConnectionId: string;
+  soql: string;
+  maxRows: number;
+}
+
+export interface SaveQueryInput {
+  orgConnectionId: string;
+  name: string;
+  soql: string;
+  maxRows: number | null;
+}
+
+export interface QuerySaveResult {
+  query: QueryDefinition;
+  warning: string | null;
+}
+
 export interface QueryRequest {
+  queryId?: string | null;
   orgConnectionId: string;
   datasetName: string;
   soql: string;
@@ -63,6 +85,56 @@ export interface DatasetPreview {
   offset: number;
   limit: number;
   rows: unknown[][];
+}
+
+export type FilterDirection = "single" | "bidirectional";
+
+export interface Relationship {
+  id: string;
+  fromDatasetId: string;
+  fromColumn: string;
+  toDatasetId: string;
+  toColumn: string;
+  filterDirection: FilterDirection;
+}
+
+export interface RelationshipInput {
+  fromDatasetId: string;
+  fromColumn: string;
+  toDatasetId: string;
+  toColumn: string;
+  filterDirection: FilterDirection;
+}
+
+export type BrokenReferenceKind = "relationship" | "visual";
+
+export interface SchemaDriftWarning {
+  targetKind: BrokenReferenceKind;
+  targetId: string;
+  datasetId: string;
+  datasetName: string;
+  missingColumn: string;
+  message: string;
+}
+
+export interface RefreshFailure {
+  queryId: string;
+  datasetName: string;
+  error: string;
+}
+
+export interface RefreshAllOutcome {
+  refreshed: DatasetSummary[];
+  failures: RefreshFailure[];
+  warnings: SchemaDriftWarning[];
+}
+
+export interface DataModelSnapshot {
+  queries: QueryDefinition[];
+  datasets: DatasetSummary[];
+  relationships: Relationship[];
+  warnings: SchemaDriftWarning[];
+  queryLimitWarning: string | null;
 }
 
 export interface SObjectSummary {
@@ -106,11 +178,49 @@ export async function listOrgConnections(): Promise<OrgConnection[]> {
   return invoke<OrgConnection[]>("list_org_connections");
 }
 
+export async function getDataModelSnapshot(): Promise<DataModelSnapshot> {
+  return invoke<DataModelSnapshot>("get_data_model_snapshot");
+}
+
+export async function createQuery(
+  input: SaveQueryInput,
+): Promise<QuerySaveResult> {
+  return invoke<QuerySaveResult>("create_query", { input });
+}
+
+export async function updateQuery(
+  queryId: string,
+  input: SaveQueryInput,
+): Promise<QueryDefinition> {
+  return invoke<QueryDefinition>("update_query", { queryId, input });
+}
+
+export async function deleteQuery(queryId: string): Promise<void> {
+  return invoke<void>("delete_query", { queryId });
+}
+
 export async function executeQuery(
   runId: string,
   request: QueryRequest,
 ): Promise<DatasetSummary> {
   return invoke<DatasetSummary>("execute_query", { runId, request });
+}
+
+export async function refreshDataset(
+  runId: string,
+  queryId: string,
+): Promise<DatasetSummary> {
+  return invoke<DatasetSummary>("refresh_dataset", { runId, queryId });
+}
+
+export async function refreshAllDatasets(
+  runId: string,
+  concurrency?: number,
+): Promise<RefreshAllOutcome> {
+  return invoke<RefreshAllOutcome>("refresh_all_datasets", {
+    runId,
+    concurrency: concurrency ?? null,
+  });
 }
 
 export async function cancelQuery(runId: string): Promise<boolean> {
@@ -131,6 +241,28 @@ export async function previewDataset(
     offset,
     limit,
   });
+}
+
+export async function createRelationship(
+  input: RelationshipInput,
+): Promise<Relationship> {
+  return invoke<Relationship>("create_relationship", { input });
+}
+
+export async function updateRelationship(
+  relationshipId: string,
+  input: RelationshipInput,
+): Promise<Relationship> {
+  return invoke<Relationship>("update_relationship", {
+    relationshipId,
+    input,
+  });
+}
+
+export async function deleteRelationship(
+  relationshipId: string,
+): Promise<void> {
+  return invoke<void>("delete_relationship", { relationshipId });
 }
 
 export async function listOrgSObjects(

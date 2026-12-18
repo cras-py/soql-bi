@@ -4,8 +4,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use soql_bi_core::{
     discover_sf_orgs as core_discover_sf_orgs, fetch_query_data, fetch_queryable_sobjects,
-    fetch_sobject_schema, DatasetPreview, DatasetSummary, DiscoveredSfOrg, EngineHealth,
-    OrgConnection, QueryRequest, SObjectSchema, SObjectSummary, SystemSfCliRunner, WorkbookSession,
+    fetch_refresh_batch, fetch_sobject_schema, DataModelSnapshot, DatasetPreview, DatasetSummary,
+    DiscoveredSfOrg, EngineHealth, OrgConnection, QueryDefinition, QueryRequest, QuerySaveResult,
+    RefreshAllOutcome, Relationship, RelationshipInput, SObjectSchema, SObjectSummary,
+    SaveQueryInput, SystemSfCliRunner, WorkbookSession, DEFAULT_REFRESH_CONCURRENCY,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -75,6 +77,42 @@ fn list_org_connections(state: State<'_, AppState>) -> Result<Vec<OrgConnection>
 }
 
 #[tauri::command]
+fn get_data_model_snapshot(state: State<'_, AppState>) -> Result<DataModelSnapshot, String> {
+    Ok(state.lock_session()?.data_model_snapshot())
+}
+
+#[tauri::command]
+fn create_query(
+    state: State<'_, AppState>,
+    input: SaveQueryInput,
+) -> Result<QuerySaveResult, String> {
+    state
+        .lock_session()?
+        .create_query(input)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn update_query(
+    state: State<'_, AppState>,
+    query_id: String,
+    input: SaveQueryInput,
+) -> Result<QueryDefinition, String> {
+    state
+        .lock_session()?
+        .update_query(&query_id, input)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn delete_query(state: State<'_, AppState>, query_id: String) -> Result<(), String> {
+    state
+        .lock_session()?
+        .delete_query(&query_id)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 async fn execute_query(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -117,6 +155,107 @@ async fn execute_query(
 }
 
 #[tauri::command]
+async fn refresh_dataset(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    run_id: String,
+    query_id: String,
+) -> Result<DatasetSummary, String> {
+    let (query, org) = {
+        let session = state.lock_session()?;
+        let query = session
+            .get_query(&query_id)
+            .map_err(|err| err.to_string())?;
+        let org = session
+            .get_org_connection(&query.org_connection_id)
+            .map_err(|err| err.to_string())?;
+        (query, org)
+    };
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    state
+        .lock_cancels()?
+        .insert(run_id.clone(), Arc::clone(&cancel));
+
+    let session = Arc::clone(&state.session);
+    let cancels = Arc::clone(&state.active_cancels);
+
+    let request = QueryRequest {
+        query_id: Some(query.id),
+        org_connection_id: query.org_connection_id,
+        dataset_name: query.name,
+        soql: query.soql,
+        max_rows: Some(query.max_rows),
+    };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = CancelGuard { cancels, run_id };
+        let fetched = fetch_query_data(&org, &SystemSfCliRunner, request, &cancel, |progress| {
+            let _ = app.emit("query-progress", &progress);
+        })
+        .map_err(|err| err.to_string())?;
+
+        if cancel.load(Ordering::SeqCst) {
+            return Err("query cancelled".to_string());
+        }
+
+        let mut guard = session
+            .lock()
+            .map_err(|_| "workbook session lock poisoned".to_string())?;
+        guard
+            .store_fetched_dataset(fetched)
+            .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("background refresh task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn refresh_all_datasets(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    run_id: String,
+    concurrency: Option<usize>,
+) -> Result<RefreshAllOutcome, String> {
+    let jobs = state
+        .lock_session()?
+        .build_refresh_jobs()
+        .map_err(|err| err.to_string())?;
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    state
+        .lock_cancels()?
+        .insert(run_id.clone(), Arc::clone(&cancel));
+
+    let session = Arc::clone(&state.session);
+    let cancels = Arc::clone(&state.active_cancels);
+    let max_concurrency = concurrency.unwrap_or(DEFAULT_REFRESH_CONCURRENCY);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = CancelGuard { cancels, run_id };
+        let batch = fetch_refresh_batch(
+            jobs,
+            &SystemSfCliRunner,
+            max_concurrency,
+            &cancel,
+            |progress| {
+                let _ = app.emit("query-progress", &progress);
+            },
+        )
+        .map_err(|err| err.to_string())?;
+
+        let mut guard = session
+            .lock()
+            .map_err(|_| "workbook session lock poisoned".to_string())?;
+        guard
+            .apply_refresh_batch(batch)
+            .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("background refresh-all task failed: {err}"))?
+}
+
+#[tauri::command]
 fn cancel_query(state: State<'_, AppState>, run_id: String) -> Result<bool, String> {
     if let Some(flag) = state.lock_cancels()?.get(&run_id) {
         flag.store(true, Ordering::SeqCst);
@@ -141,6 +280,37 @@ fn preview_dataset(
     state
         .lock_session()?
         .preview_dataset(&dataset_id, offset, limit)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn create_relationship(
+    state: State<'_, AppState>,
+    input: RelationshipInput,
+) -> Result<Relationship, String> {
+    state
+        .lock_session()?
+        .create_relationship(input)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn update_relationship(
+    state: State<'_, AppState>,
+    relationship_id: String,
+    input: RelationshipInput,
+) -> Result<Relationship, String> {
+    state
+        .lock_session()?
+        .update_relationship(&relationship_id, input)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn delete_relationship(state: State<'_, AppState>, relationship_id: String) -> Result<(), String> {
+    state
+        .lock_session()?
+        .delete_relationship(&relationship_id)
         .map_err(|err| err.to_string())
 }
 
@@ -227,10 +397,19 @@ pub fn run() {
             discover_sf_orgs,
             import_org_connection,
             list_org_connections,
+            get_data_model_snapshot,
+            create_query,
+            update_query,
+            delete_query,
             execute_query,
+            refresh_dataset,
+            refresh_all_datasets,
             cancel_query,
             list_datasets,
             preview_dataset,
+            create_relationship,
+            update_relationship,
+            delete_relationship,
             list_org_sobjects,
             describe_org_sobject
         ])

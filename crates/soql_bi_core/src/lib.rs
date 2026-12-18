@@ -1,16 +1,22 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use duckdb::Connection;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub mod data_model;
 pub mod duckdb_loader;
 pub mod salesforce;
 pub mod sf_cli;
 pub mod soql;
 
+pub use data_model::{
+    BrokenReferenceKind, DataModelSnapshot, FilterDirection, RefreshAllOutcome, RefreshFailure,
+    Relationship, RelationshipInput, SchemaDriftWarning, DEFAULT_REFRESH_CONCURRENCY,
+    SOFT_QUERY_LIMIT,
+};
 pub use sf_cli::{discover_sf_orgs, CliRunner, DiscoveredSfOrg, SystemSfCliRunner};
 
 pub const DEFAULT_MAX_ROWS: usize = 150_000;
@@ -45,8 +51,20 @@ pub enum CoreError {
     #[error("org connection not found: {0}")]
     OrgConnectionNotFound(String),
 
+    #[error("query not found: {0}")]
+    QueryNotFound(String),
+
     #[error("dataset not found: {0}")]
     DatasetNotFound(String),
+
+    #[error("relationship not found: {0}")]
+    RelationshipNotFound(String),
+
+    #[error("invalid relationship: {0}")]
+    InvalidRelationship(String),
+
+    #[error("{0}")]
+    RelationshipCycle(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,7 +87,35 @@ pub struct OrgConnection {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct QueryDefinition {
+    pub id: String,
+    pub name: String,
+    pub org_connection_id: String,
+    pub soql: String,
+    pub max_rows: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveQueryInput {
+    pub org_connection_id: String,
+    pub name: String,
+    pub soql: String,
+    pub max_rows: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuerySaveResult {
+    pub query: QueryDefinition,
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct QueryRequest {
+    #[serde(default)]
+    pub query_id: Option<String>,
     pub org_connection_id: String,
     pub dataset_name: String,
     pub soql: String,
@@ -142,12 +188,26 @@ pub struct SObjectSchema {
 
 /// Fetched and flattened SOQL payload ready to be materialized into DuckDB.
 pub struct FetchedQueryData {
+    pub query_id: Option<String>,
     pub org_connection_id: String,
     pub dataset_name: String,
     pub soql: String,
     pub max_rows: usize,
     pub dataset: soql::FlattenedDataset,
     pub describes: HashMap<String, salesforce::DescribeField>,
+}
+
+/// A single refresh job pairing a saved Query with its resolved OrgConnection.
+#[derive(Debug, Clone)]
+pub struct RefreshJob {
+    pub query: QueryDefinition,
+    pub org: OrgConnection,
+}
+
+/// Outcome of fetching a batch of Queries concurrently before DuckDB materialization.
+pub struct FetchedRefreshBatch {
+    pub fetched: Vec<FetchedQueryData>,
+    pub failures: Vec<RefreshFailure>,
 }
 
 #[derive(Debug, Clone)]
@@ -159,8 +219,11 @@ struct StoredDataset {
 pub struct WorkbookSession {
     conn: Connection,
     org_connections: HashMap<String, OrgConnection>,
+    queries: HashMap<String, QueryDefinition>,
+    query_order: Vec<String>,
     datasets: HashMap<String, StoredDataset>,
     dataset_order: Vec<String>,
+    relationships: Vec<Relationship>,
     sobjects_cache: HashMap<String, Vec<SObjectSummary>>,
     schema_cache: HashMap<(String, String), SObjectSchema>,
 }
@@ -171,8 +234,11 @@ impl WorkbookSession {
         Ok(Self {
             conn,
             org_connections: HashMap::new(),
+            queries: HashMap::new(),
+            query_order: Vec::new(),
             datasets: HashMap::new(),
             dataset_order: Vec::new(),
+            relationships: Vec::new(),
             sobjects_cache: HashMap::new(),
             schema_cache: HashMap::new(),
         })
@@ -235,6 +301,131 @@ impl WorkbookSession {
             .ok_or_else(|| CoreError::OrgConnectionNotFound(id.to_string()))
     }
 
+    // --- Query management ---
+
+    pub fn create_query(&mut self, input: SaveQueryInput) -> Result<QuerySaveResult, CoreError> {
+        let name = input.name.trim().to_string();
+        if name.is_empty() {
+            return Err(CoreError::InvalidSoql("Query name cannot be empty".into()));
+        }
+        if !self.org_connections.contains_key(&input.org_connection_id) {
+            return Err(CoreError::OrgConnectionNotFound(input.org_connection_id));
+        }
+        if self
+            .queries
+            .values()
+            .any(|q| q.name.eq_ignore_ascii_case(&name))
+        {
+            return Err(CoreError::InvalidSoql(format!(
+                "a Query named `{name}` already exists"
+            )));
+        }
+
+        let parsed = soql::parse_and_validate_soql(&input.soql)?;
+        let query = QueryDefinition {
+            id: uuid::Uuid::new_v4().to_string(),
+            name,
+            org_connection_id: input.org_connection_id,
+            soql: parsed.normalized,
+            max_rows: input.max_rows.unwrap_or(DEFAULT_MAX_ROWS),
+        };
+        self.query_order.push(query.id.clone());
+        self.queries.insert(query.id.clone(), query.clone());
+
+        let warning = data_model::query_limit_warning(self.queries.len());
+        Ok(QuerySaveResult { query, warning })
+    }
+
+    pub fn update_query(
+        &mut self,
+        query_id: &str,
+        input: SaveQueryInput,
+    ) -> Result<QueryDefinition, CoreError> {
+        if !self.queries.contains_key(query_id) {
+            return Err(CoreError::QueryNotFound(query_id.to_string()));
+        }
+        let name = input.name.trim().to_string();
+        if name.is_empty() {
+            return Err(CoreError::InvalidSoql("Query name cannot be empty".into()));
+        }
+        if !self.org_connections.contains_key(&input.org_connection_id) {
+            return Err(CoreError::OrgConnectionNotFound(input.org_connection_id));
+        }
+        if self
+            .queries
+            .values()
+            .any(|q| q.id != query_id && q.name.eq_ignore_ascii_case(&name))
+        {
+            return Err(CoreError::InvalidSoql(format!(
+                "a Query named `{name}` already exists"
+            )));
+        }
+
+        let parsed = soql::parse_and_validate_soql(&input.soql)?;
+        let max_rows = input.max_rows.unwrap_or(DEFAULT_MAX_ROWS);
+
+        let updated = QueryDefinition {
+            id: query_id.to_string(),
+            name: name.clone(),
+            org_connection_id: input.org_connection_id.clone(),
+            soql: parsed.normalized.clone(),
+            max_rows,
+        };
+        self.queries.insert(query_id.to_string(), updated.clone());
+
+        if let Some(ds) = self.datasets.get_mut(query_id) {
+            ds.summary.name = name;
+            ds.summary.org_connection_id = input.org_connection_id;
+            ds.summary.soql = parsed.normalized;
+            ds.summary.max_rows = max_rows;
+        }
+
+        Ok(updated)
+    }
+
+    pub fn delete_query(&mut self, query_id: &str) -> Result<(), CoreError> {
+        if self.queries.remove(query_id).is_none() {
+            return Err(CoreError::QueryNotFound(query_id.to_string()));
+        }
+        self.query_order.retain(|id| id != query_id);
+
+        if let Some(stored) = self.datasets.remove(query_id) {
+            self.dataset_order.retain(|id| id != query_id);
+            let drop_sql = format!(
+                "DROP TABLE IF EXISTS {}",
+                duckdb_loader::quote_ident(&stored.duckdb_table_name)
+            );
+            let _ = self.conn.execute(&drop_sql, []);
+        }
+
+        Ok(())
+    }
+
+    pub fn list_queries(&self) -> Vec<QueryDefinition> {
+        self.query_order
+            .iter()
+            .filter_map(|id| self.queries.get(id).cloned())
+            .collect()
+    }
+
+    pub fn get_query(&self, query_id: &str) -> Result<QueryDefinition, CoreError> {
+        self.queries
+            .get(query_id)
+            .cloned()
+            .ok_or_else(|| CoreError::QueryNotFound(query_id.to_string()))
+    }
+
+    pub fn build_refresh_jobs(&self) -> Result<Vec<RefreshJob>, CoreError> {
+        let mut jobs = Vec::with_capacity(self.query_order.len());
+        for query in self.list_queries() {
+            let org = self.get_org_connection(&query.org_connection_id)?;
+            jobs.push(RefreshJob { query, org });
+        }
+        Ok(jobs)
+    }
+
+    // --- Query execution & refresh ---
+
     pub fn execute_query<F>(
         &mut self,
         cli: &dyn CliRunner,
@@ -253,19 +444,102 @@ impl WorkbookSession {
         self.store_fetched_dataset(fetched)
     }
 
+    pub fn refresh_dataset<F>(
+        &mut self,
+        cli: &dyn CliRunner,
+        query_id: &str,
+        cancel: Arc<AtomicBool>,
+        on_progress: F,
+    ) -> Result<DatasetSummary, CoreError>
+    where
+        F: FnMut(QueryProgress),
+    {
+        let query = self.get_query(query_id)?;
+        self.execute_query(
+            cli,
+            QueryRequest {
+                query_id: Some(query.id),
+                org_connection_id: query.org_connection_id,
+                dataset_name: query.name,
+                soql: query.soql,
+                max_rows: Some(query.max_rows),
+            },
+            cancel,
+            on_progress,
+        )
+    }
+
+    pub fn refresh_all_datasets<F>(
+        &mut self,
+        cli: &dyn CliRunner,
+        concurrency: usize,
+        cancel: Arc<AtomicBool>,
+        on_progress: F,
+    ) -> Result<RefreshAllOutcome, CoreError>
+    where
+        F: Fn(QueryProgress) + Send + Sync,
+    {
+        let jobs = self.build_refresh_jobs()?;
+        let batch = fetch_refresh_batch(jobs, cli, concurrency, &cancel, on_progress)?;
+        self.apply_refresh_batch(batch)
+    }
+
+    pub fn apply_refresh_batch(
+        &mut self,
+        batch: FetchedRefreshBatch,
+    ) -> Result<RefreshAllOutcome, CoreError> {
+        let mut refreshed = Vec::with_capacity(batch.fetched.len());
+        let mut failures = batch.failures;
+
+        for fetched in batch.fetched {
+            let qid = fetched.query_id.clone().unwrap_or_default();
+            let dname = fetched.dataset_name.clone();
+            match self.store_fetched_dataset(fetched) {
+                Ok(summary) => refreshed.push(summary),
+                Err(err) => failures.push(RefreshFailure {
+                    query_id: qid,
+                    dataset_name: dname,
+                    error: err.to_string(),
+                }),
+            }
+        }
+
+        let warnings = self.schema_drift_warnings();
+        Ok(RefreshAllOutcome {
+            refreshed,
+            failures,
+            warnings,
+        })
+    }
+
     pub fn store_fetched_dataset(
         &mut self,
         fetched: FetchedQueryData,
     ) -> Result<DatasetSummary, CoreError> {
-        let existing_id = self
-            .datasets
-            .values()
-            .find(|d| d.summary.name.eq_ignore_ascii_case(&fetched.dataset_name))
-            .map(|d| d.summary.id.clone());
+        let existing_id = fetched
+            .query_id
+            .clone()
+            .filter(|id| self.queries.contains_key(id) || self.datasets.contains_key(id))
+            .or_else(|| {
+                self.queries
+                    .values()
+                    .find(|q| q.name.eq_ignore_ascii_case(&fetched.dataset_name))
+                    .map(|q| q.id.clone())
+            })
+            .or_else(|| {
+                self.datasets
+                    .values()
+                    .find(|d| d.summary.name.eq_ignore_ascii_case(&fetched.dataset_name))
+                    .map(|d| d.summary.id.clone())
+            });
 
         let (dataset_id, duckdb_table_name) = match existing_id {
             Some(id) => {
-                let tbl = self.datasets[&id].duckdb_table_name.clone();
+                let tbl = self
+                    .datasets
+                    .get(&id)
+                    .map(|d| d.duckdb_table_name.clone())
+                    .unwrap_or_else(|| format!("ds_{}", id.replace('-', "_")));
                 (id, tbl)
             }
             None => {
@@ -274,6 +548,19 @@ impl WorkbookSession {
                 (id, tbl)
             }
         };
+
+        // Keep QueryDefinition synchronized 1:1 with the Dataset.
+        let query_def = QueryDefinition {
+            id: dataset_id.clone(),
+            name: fetched.dataset_name.clone(),
+            org_connection_id: fetched.org_connection_id.clone(),
+            soql: fetched.soql.clone(),
+            max_rows: fetched.max_rows,
+        };
+        if !self.queries.contains_key(&dataset_id) {
+            self.query_order.push(dataset_id.clone());
+        }
+        self.queries.insert(dataset_id.clone(), query_def);
 
         let loaded = duckdb_loader::load_dataset_into_duckdb(
             &self.conn,
@@ -339,6 +626,97 @@ impl WorkbookSession {
             rows,
         })
     }
+
+    // --- Relationships & Data Model ---
+
+    fn dataset_summary_map(&self) -> HashMap<String, DatasetSummary> {
+        self.datasets
+            .iter()
+            .map(|(k, v)| (k.clone(), v.summary.clone()))
+            .collect()
+    }
+
+    pub fn create_relationship(
+        &mut self,
+        input: RelationshipInput,
+    ) -> Result<Relationship, CoreError> {
+        let ds_map = self.dataset_summary_map();
+        data_model::validate_relationship_input(&input, &ds_map, &self.relationships, None)?;
+
+        let rel = Relationship {
+            id: uuid::Uuid::new_v4().to_string(),
+            from_dataset_id: input.from_dataset_id,
+            from_column: input.from_column.trim().to_string(),
+            to_dataset_id: input.to_dataset_id,
+            to_column: input.to_column.trim().to_string(),
+            filter_direction: input.filter_direction,
+        };
+        self.relationships.push(rel.clone());
+        Ok(rel)
+    }
+
+    pub fn update_relationship(
+        &mut self,
+        relationship_id: &str,
+        input: RelationshipInput,
+    ) -> Result<Relationship, CoreError> {
+        let Some(pos) = self
+            .relationships
+            .iter()
+            .position(|r| r.id == relationship_id)
+        else {
+            return Err(CoreError::RelationshipNotFound(relationship_id.to_string()));
+        };
+
+        let ds_map = self.dataset_summary_map();
+        data_model::validate_relationship_input(
+            &input,
+            &ds_map,
+            &self.relationships,
+            Some(relationship_id),
+        )?;
+
+        let updated = Relationship {
+            id: relationship_id.to_string(),
+            from_dataset_id: input.from_dataset_id,
+            from_column: input.from_column.trim().to_string(),
+            to_dataset_id: input.to_dataset_id,
+            to_column: input.to_column.trim().to_string(),
+            filter_direction: input.filter_direction,
+        };
+        self.relationships[pos] = updated.clone();
+        Ok(updated)
+    }
+
+    pub fn delete_relationship(&mut self, relationship_id: &str) -> Result<(), CoreError> {
+        let before = self.relationships.len();
+        self.relationships.retain(|r| r.id != relationship_id);
+        if self.relationships.len() == before {
+            return Err(CoreError::RelationshipNotFound(relationship_id.to_string()));
+        }
+        Ok(())
+    }
+
+    pub fn list_relationships(&self) -> Vec<Relationship> {
+        self.relationships.clone()
+    }
+
+    pub fn schema_drift_warnings(&self) -> Vec<SchemaDriftWarning> {
+        let ds_map = self.dataset_summary_map();
+        data_model::compute_schema_drift_warnings(&self.relationships, &ds_map)
+    }
+
+    pub fn data_model_snapshot(&self) -> DataModelSnapshot {
+        DataModelSnapshot {
+            queries: self.list_queries(),
+            datasets: self.list_datasets(),
+            relationships: self.list_relationships(),
+            warnings: self.schema_drift_warnings(),
+            query_limit_warning: data_model::query_limit_warning(self.queries.len()),
+        }
+    }
+
+    // --- Org schema caching ---
 
     pub fn cached_sobjects(&self, org_connection_id: &str) -> Option<Vec<SObjectSummary>> {
         self.sobjects_cache.get(org_connection_id).cloned()
@@ -428,6 +806,93 @@ pub fn fetch_sobject_schema(
     client_for_org(org, cli)?.describe_sobject_schema(clean)
 }
 
+/// Fetches a batch of Queries concurrently using a bounded worker pool without holding a DuckDB lock.
+pub fn fetch_refresh_batch<F>(
+    jobs: Vec<RefreshJob>,
+    cli: &dyn CliRunner,
+    concurrency: usize,
+    cancel: &Arc<AtomicBool>,
+    on_progress: F,
+) -> Result<FetchedRefreshBatch, CoreError>
+where
+    F: Fn(QueryProgress) + Send + Sync,
+{
+    if jobs.is_empty() {
+        return Ok(FetchedRefreshBatch {
+            fetched: vec![],
+            failures: vec![],
+        });
+    }
+
+    let worker_count = concurrency.clamp(1, jobs.len());
+    let queue: Mutex<VecDeque<(usize, RefreshJob)>> =
+        Mutex::new(jobs.into_iter().enumerate().collect());
+    let results: Mutex<Vec<(usize, Result<FetchedQueryData, RefreshFailure>)>> =
+        Mutex::new(Vec::new());
+    let progress_ref = &on_progress;
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            let queue_ref = &queue;
+            let results_ref = &results;
+            scope.spawn(move || loop {
+                if cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                let next_job = {
+                    let mut guard = queue_ref.lock().expect("refresh queue poisoned");
+                    guard.pop_front()
+                };
+                let Some((idx, job)) = next_job else {
+                    break;
+                };
+
+                let qid = job.query.id.clone();
+                let dname = job.query.name.clone();
+                let req = QueryRequest {
+                    query_id: Some(job.query.id),
+                    org_connection_id: job.query.org_connection_id,
+                    dataset_name: job.query.name,
+                    soql: job.query.soql,
+                    max_rows: Some(job.query.max_rows),
+                };
+
+                let res =
+                    fetch_query_data(&job.org, cli, req, cancel, progress_ref).map_err(|err| {
+                        RefreshFailure {
+                            query_id: qid,
+                            dataset_name: dname,
+                            error: err.to_string(),
+                        }
+                    });
+
+                results_ref
+                    .lock()
+                    .expect("refresh results poisoned")
+                    .push((idx, res));
+            });
+        }
+    });
+
+    if cancel.load(Ordering::SeqCst) {
+        return Err(CoreError::Cancelled);
+    }
+
+    let mut ordered = results.into_inner().expect("refresh results poisoned");
+    ordered.sort_by_key(|(idx, _)| *idx);
+
+    let mut fetched = Vec::new();
+    let mut failures = Vec::new();
+    for (_, outcome) in ordered {
+        match outcome {
+            Ok(data) => fetched.push(data),
+            Err(fail) => failures.push(fail),
+        }
+    }
+
+    Ok(FetchedRefreshBatch { fetched, failures })
+}
+
 /// Executes the network portion of a SOQL Query (validation, `sf` CLI auth resolution,
 /// REST `/query` pagination, flattening, and SObject Describe) without holding a DuckDB lock.
 pub fn fetch_query_data<F>(
@@ -454,8 +919,7 @@ where
         return Err(CoreError::Cancelled);
     }
 
-    let auth = sf_cli::resolve_sf_auth(cli, &org.username, &org.instance_url, &org.api_version)?;
-    let client = salesforce::SalesforceClient::new(auth);
+    let client = client_for_org(org, cli)?;
 
     let records = client.execute_soql(
         &dataset_name,
@@ -474,6 +938,7 @@ where
     }
 
     Ok(FetchedQueryData {
+        query_id: request.query_id,
         org_connection_id: org.id.clone(),
         dataset_name,
         soql: parsed.normalized,

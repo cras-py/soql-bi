@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { App } from "./App";
+import type { DataModelSnapshot } from "./lib/ipc";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -17,11 +18,19 @@ const listenMock = vi.mocked(listen);
 
 type IpcHandler = (args?: Record<string, unknown>) => unknown | Promise<unknown>;
 
+const EMPTY_SNAPSHOT: DataModelSnapshot = {
+  queries: [],
+  datasets: [],
+  relationships: [],
+  warnings: [],
+  queryLimitWarning: null,
+};
+
 function mockIpc(overrides: Record<string, IpcHandler> = {}) {
   const defaults: Record<string, IpcHandler> = {
     get_engine_health: () => ({ duckdbVersion: "v1.2.1" }),
     list_org_connections: () => [],
-    list_datasets: () => [],
+    get_data_model_snapshot: () => EMPTY_SNAPSHOT,
     list_org_sobjects: () => [],
     describe_org_sobject: () => ({ name: "Account", fields: [] }),
   };
@@ -33,7 +42,7 @@ function mockIpc(overrides: Record<string, IpcHandler> = {}) {
   });
 }
 
-describe("App shell and SOQL query workflow", () => {
+describe("App shell, SOQL query workflow, and Data Model", () => {
   beforeEach(() => {
     invokeMock.mockReset();
     listenMock.mockReset();
@@ -87,9 +96,15 @@ describe("App shell and SOQL query workflow", () => {
           duckdbType: "DECIMAL(18,2)",
           salesforceType: "currency",
         },
-        { name: "Account.Name", duckdbType: "VARCHAR", salesforceType: "string" },
+        {
+          name: "Account.Name",
+          duckdbType: "VARCHAR",
+          salesforceType: "string",
+        },
       ],
     };
+
+    let currentSnapshot: DataModelSnapshot = EMPTY_SNAPSHOT;
 
     mockIpc({
       discover_sf_orgs: () => [discoveredOrg],
@@ -102,7 +117,25 @@ describe("App shell and SOQL query workflow", () => {
         apiVersion: discoveredOrg.apiVersion,
         isSandbox: false,
       }),
-      execute_query: () => datasetSummary,
+      get_data_model_snapshot: () => currentSnapshot,
+      execute_query: () => {
+        currentSnapshot = {
+          queries: [
+            {
+              id: "ds-1",
+              name: "Opportunities",
+              orgConnectionId: "conn-1",
+              soql: datasetSummary.soql,
+              maxRows: 50000,
+            },
+          ],
+          datasets: [datasetSummary],
+          relationships: [],
+          warnings: [],
+          queryLimitWarning: null,
+        };
+        return datasetSummary;
+      },
       preview_dataset: () => ({
         dataset: datasetSummary,
         offset: 0,
@@ -120,7 +153,9 @@ describe("App shell and SOQL query workflow", () => {
       await screen.findByRole("button", { name: /discover sf orgs/i }),
     );
 
-    const nameInput = await screen.findByLabelText(/connection name for my-dev/i);
+    const nameInput = await screen.findByLabelText(
+      /connection name for my-dev/i,
+    );
     fireEvent.change(nameInput, { target: { value: "Prod Sales" } });
     fireEvent.click(screen.getByRole("button", { name: /^import$/i }));
 
@@ -225,5 +260,138 @@ describe("App shell and SOQL query workflow", () => {
       "execute_query",
       expect.objectContaining({ runId: expect.any(String) }),
     );
+  });
+
+  it("shows soft query limit warning, supports Refresh All, and manages Relationships + schema drift in the Data Model view", async () => {
+    let snapshot: DataModelSnapshot = {
+      queries: [
+        {
+          id: "ds-acc",
+          name: "Accounts",
+          orgConnectionId: "conn-1",
+          soql: "SELECT Id, Name FROM Account",
+          maxRows: 150000,
+        },
+        {
+          id: "ds-opp",
+          name: "Opportunities",
+          orgConnectionId: "conn-1",
+          soql: "SELECT Id, AccountId, Amount FROM Opportunity",
+          maxRows: 150000,
+        },
+      ],
+      datasets: [
+        {
+          id: "ds-acc",
+          name: "Accounts",
+          orgConnectionId: "conn-1",
+          soql: "SELECT Id, Name FROM Account",
+          maxRows: 150000,
+          rowCount: 10,
+          columns: [
+            { name: "Id", duckdbType: "VARCHAR", salesforceType: "id" },
+            { name: "Name", duckdbType: "VARCHAR", salesforceType: "string" },
+          ],
+        },
+        {
+          id: "ds-opp",
+          name: "Opportunities",
+          orgConnectionId: "conn-1",
+          soql: "SELECT Id, AccountId, Amount FROM Opportunity",
+          maxRows: 150000,
+          rowCount: 25,
+          columns: [
+            { name: "Id", duckdbType: "VARCHAR", salesforceType: "id" },
+            {
+              name: "AccountId",
+              duckdbType: "VARCHAR",
+              salesforceType: "reference",
+            },
+          ],
+        },
+      ],
+      relationships: [],
+      warnings: [
+        {
+          targetKind: "relationship",
+          targetId: "rel-old",
+          datasetId: "ds-opp",
+          datasetName: "Opportunities",
+          missingColumn: "LegacyAccount__c",
+          message:
+            "Column `LegacyAccount__c` is missing on Dataset `Opportunities` after refresh",
+        },
+      ],
+      queryLimitWarning:
+        "This Workbook has 21 Queries (recommended soft limit is 20).",
+    };
+
+    mockIpc({
+      list_org_connections: () => [
+        {
+          id: "conn-1",
+          name: "my-dev",
+          orgId: "00D1",
+          instanceUrl: "https://acme.my.salesforce.com",
+          username: "analyst@example.com",
+          apiVersion: "68.0",
+          isSandbox: false,
+        },
+      ],
+      get_data_model_snapshot: () => snapshot,
+      refresh_all_datasets: () => ({
+        refreshed: snapshot.datasets,
+        failures: [],
+        warnings: snapshot.warnings,
+      }),
+      create_relationship: (args) => {
+        const input = args?.input as {
+          fromDatasetId: string;
+          fromColumn: string;
+          toDatasetId: string;
+          toColumn: string;
+          filterDirection: "single" | "bidirectional";
+        };
+        const created = { id: "rel-1", ...input };
+        snapshot = {
+          ...snapshot,
+          relationships: [...snapshot.relationships, created],
+        };
+        return created;
+      },
+    });
+
+    render(<App />);
+
+    // Soft 20-query warning banner is visible in sidebar
+    expect(
+      await screen.findByText(/recommended soft limit is 20/i),
+    ).toBeInTheDocument();
+
+    // Trigger Refresh All
+    fireEvent.click(screen.getByRole("button", { name: /refresh all/i }));
+    expect(invokeMock).toHaveBeenCalledWith(
+      "refresh_all_datasets",
+      expect.objectContaining({ runId: expect.any(String) }),
+    );
+
+    // Switch to Data Model tab
+    fireEvent.click(screen.getByRole("button", { name: /data model/i }));
+    expect(
+      await screen.findByText(/schema drift detected/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/LegacyAccount__c.*missing on Dataset `Opportunities`/i),
+    ).toBeInTheDocument();
+
+    // Add a Relationship (Accounts.Id -> Opportunities.AccountId)
+    fireEvent.change(screen.getByLabelText(/^to column$/i), {
+      target: { value: "AccountId" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /add relationship/i }));
+
+    expect(await screen.findByText("Accounts.Id")).toBeInTheDocument();
+    expect(screen.getByText("Opportunities.AccountId")).toBeInTheDocument();
+    expect(screen.getByText("1 → many")).toBeInTheDocument();
   });
 });

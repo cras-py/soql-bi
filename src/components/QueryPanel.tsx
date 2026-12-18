@@ -6,6 +6,7 @@ interface QueryPanelProps {
   orgConnections: OrgConnection[];
   selectedOrgId: string;
   schemaProvider: SoqlSchemaProvider | null;
+  activeQueryId: string | null;
   datasetName: string;
   soql: string;
   maxRowsInput: string;
@@ -16,6 +17,7 @@ interface QueryPanelProps {
   onChangeDatasetName: (name: string) => void;
   onChangeSoql: (soql: string) => void;
   onChangeMaxRows: (val: string) => void;
+  onSaveQuery: () => void;
   onRun: () => void;
   onCancel: () => void;
 }
@@ -24,6 +26,7 @@ export function QueryPanel({
   orgConnections,
   selectedOrgId,
   schemaProvider,
+  activeQueryId,
   datasetName,
   soql,
   maxRowsInput,
@@ -34,6 +37,7 @@ export function QueryPanel({
   onChangeDatasetName,
   onChangeSoql,
   onChangeMaxRows,
+  onSaveQuery,
   onRun,
   onCancel,
 }: QueryPanelProps) {
@@ -105,6 +109,14 @@ export function QueryPanel({
         </label>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onSaveQuery}
+            disabled={!selectedOrgId || running}
+            className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {activeQueryId ? "Save Changes" : "Save Query"}
+          </button>
           <button
             type="button"
             title="Run Query (F5)"

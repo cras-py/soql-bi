@@ -340,6 +340,7 @@ fn executes_paginated_query_flattens_parent_lookups_types_from_describe_and_prev
         .execute_query(
             &cli,
             QueryRequest {
+                query_id: None,
                 org_connection_id,
                 dataset_name: "Open Opportunities".to_string(),
                 soql: soql.to_string(),
@@ -469,6 +470,7 @@ fn infers_types_for_aggregates_and_preserves_dot_columns_when_all_parents_are_nu
         .execute_query(
             &cli,
             QueryRequest {
+                query_id: None,
                 org_connection_id: org_connection_id.clone(),
                 dataset_name: "Pipeline Summary".to_string(),
                 soql: agg_soql.to_string(),
@@ -500,6 +502,7 @@ fn infers_types_for_aggregates_and_preserves_dot_columns_when_all_parents_are_nu
         .execute_query(
             &cli,
             QueryRequest {
+                query_id: None,
                 org_connection_id,
                 dataset_name: "Null Parents".to_string(),
                 soql: all_null_parent_soql.to_string(),
@@ -555,6 +558,7 @@ fn rejects_child_subqueries_and_non_select_statements_but_allows_where_semi_join
         .execute_query(
             &cli,
             QueryRequest {
+                query_id: None,
                 org_connection_id: org_connection_id.clone(),
                 dataset_name: "Bad".to_string(),
                 soql: "SELECT Id, (SELECT Id FROM Contacts) FROM Account".to_string(),
@@ -570,6 +574,7 @@ fn rejects_child_subqueries_and_non_select_statements_but_allows_where_semi_join
         .execute_query(
             &cli,
             QueryRequest {
+                query_id: None,
                 org_connection_id: org_connection_id.clone(),
                 dataset_name: "WriteAttempt".to_string(),
                 soql: "DELETE FROM Account".to_string(),
@@ -585,6 +590,7 @@ fn rejects_child_subqueries_and_non_select_statements_but_allows_where_semi_join
         .execute_query(
             &cli,
             QueryRequest {
+                query_id: None,
                 org_connection_id,
                 dataset_name: "Accounts With Contacts".to_string(),
                 soql: soql_semi.to_string(),
@@ -667,6 +673,7 @@ fn enforces_row_cap_and_mid_flight_cancellation_including_single_page() {
         .execute_query(
             &cli,
             QueryRequest {
+                query_id: None,
                 org_connection_id: org_connection_id.clone(),
                 dataset_name: "Capped".to_string(),
                 soql: multi_soql.to_string(),
@@ -688,6 +695,7 @@ fn enforces_row_cap_and_mid_flight_cancellation_including_single_page() {
         .execute_query(
             &cli,
             QueryRequest {
+                query_id: None,
                 org_connection_id: org_connection_id.clone(),
                 dataset_name: "Cancelled".to_string(),
                 soql: multi_soql.to_string(),
@@ -714,6 +722,7 @@ fn enforces_row_cap_and_mid_flight_cancellation_including_single_page() {
         .execute_query(
             &cli,
             QueryRequest {
+                query_id: None,
                 org_connection_id,
                 dataset_name: "CancelledSingle".to_string(),
                 soql: single_soql.to_string(),
