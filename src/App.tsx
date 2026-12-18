@@ -414,7 +414,7 @@ export function App() {
 
   const handleSaveWorkbook = useCallback(
     async (forceSaveAs = false) => {
-      if (workbookBusy) return;
+      if (workbookBusy || running) return;
       setWorkbookError(null);
       setWorkbookNotice(null);
       setWorkbookBusy(true);
@@ -437,11 +437,11 @@ export function App() {
         setWorkbookBusy(false);
       }
     },
-    [workbookBusy, workbookStatus],
+    [workbookBusy, running, workbookStatus],
   );
 
   const handleOpenWorkbook = useCallback(async () => {
-    if (workbookBusy) return;
+    if (workbookBusy || running) return;
     setWorkbookError(null);
     setWorkbookNotice(null);
     setWorkbookBusy(true);
@@ -478,6 +478,10 @@ export function App() {
         if (nextSnapshot.datasets.some((d) => d.id === first.id)) {
           await loadPreview(first.id, 0);
         }
+      } else {
+        setDatasetName("Accounts");
+        setSoql(DEFAULT_SOQL);
+        setMaxRowsInput(String(DEFAULT_MAX_ROWS));
       }
 
       if (result.unauthenticatedOrgCount > 0) {
@@ -494,7 +498,7 @@ export function App() {
     } finally {
       setWorkbookBusy(false);
     }
-  }, [workbookBusy, loadPreview]);
+  }, [workbookBusy, running, loadPreview]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -503,12 +507,14 @@ export function App() {
         void handleRunQuery();
       } else if (
         (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
         event.key.toLowerCase() === "s"
       ) {
         event.preventDefault();
         void handleSaveWorkbook(event.shiftKey);
       } else if (
         (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
         event.key.toLowerCase() === "o"
       ) {
         event.preventDefault();
@@ -648,7 +654,7 @@ export function App() {
 
           <div
             role="group"
-            aria-label="Workbook file actions"
+            aria-label="Workbook actions"
             className="flex items-center gap-1.5 text-xs"
           >
             <button

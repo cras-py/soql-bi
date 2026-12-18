@@ -28,7 +28,9 @@ export function OrgConnectionsPanel({
   const [remappingConnId, setRemappingConnId] = useState<string | null>(null);
 
   const remappingConn =
-    orgConnections.find((c) => c.id === remappingConnId) ?? null;
+    orgConnections.find(
+      (c) => c.id === remappingConnId && c.authStatus === "unauthenticated",
+    ) ?? null;
 
   const startRemap = (connId: string) => {
     setRemappingConnId(connId);
@@ -114,7 +116,7 @@ export function OrgConnectionsPanel({
                 {isUnauthenticated && (
                   <div className="flex items-center justify-between gap-2 border-t border-amber-500/20 px-3 py-1.5 text-[10px]">
                     <span className="text-amber-200/80">
-                      Offline cache · remap to refresh
+                      Cached Datasets · remap to refresh
                     </span>
                     <button
                       type="button"
@@ -137,8 +139,19 @@ export function OrgConnectionsPanel({
 
       {remappingConn && (
         <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-[11px] text-amber-200">
-          Select a local Salesforce CLI org below to remap{" "}
-          <span className="font-semibold">{remappingConn.name}</span>.
+          <div className="flex items-center justify-between gap-2">
+            <span>
+              Select a connected local sf CLI org below to remap{" "}
+              <span className="font-semibold">{remappingConn.name}</span>.
+            </span>
+            <button
+              type="button"
+              onClick={() => setRemappingConnId(null)}
+              className="shrink-0 rounded px-1.5 py-0.5 text-[10px] text-amber-100 hover:bg-amber-500/20"
+            >
+              Cancel
+            </button>
+          </div>
           {discoveredOrgs.length === 0 && !discovering && (
             <p className="mt-1 text-[10px] text-amber-200/80">
               No local sf CLI orgs found yet. Authenticate with{" "}
@@ -200,13 +213,21 @@ export function OrgConnectionsPanel({
                   {remappingConn ? (
                     <button
                       type="button"
+                      disabled={!isConnected}
+                      title={
+                        isConnected
+                          ? `Remap ${remappingConn.name} to ${org.username}`
+                          : "Authenticate this org with `sf org login web` first"
+                      }
                       onClick={() => {
                         onRemap(remappingConn.id, org);
                         setRemappingConnId(null);
                       }}
-                      className="w-full rounded border border-amber-400/60 bg-amber-500/20 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-500/30"
+                      className="w-full rounded border border-amber-400/60 bg-amber-500/20 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-500/30 disabled:cursor-not-allowed disabled:opacity-40"
                     >
-                      Use for {remappingConn.name}
+                      {isConnected
+                        ? `Use for ${remappingConn.name}`
+                        : "Reconnect in sf CLI first"}
                     </button>
                   ) : (
                     <div className="flex items-center gap-1.5">

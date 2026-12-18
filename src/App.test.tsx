@@ -583,6 +583,14 @@ describe("App shell, SOQL query workflow, and Data Model", () => {
         ];
         return orgConns[0];
       },
+      refresh_dataset: () => {
+        if (orgConns[0].authStatus === "unauthenticated") {
+          throw new Error(
+            "Org Connection `Prod Org` (00D2) is not authenticated on this machine; remap it to a local sf CLI org before refreshing",
+          );
+        }
+        return cachedDataset;
+      },
     });
 
     render(<App />);
@@ -599,6 +607,12 @@ describe("App shell, SOQL query workflow, and Data Model", () => {
     ).toBeInTheDocument();
     expect(await screen.findByText("Offline Cached Deal")).toBeInTheDocument();
     expect(screen.getByText("Unauthenticated")).toBeInTheDocument();
+
+    // Clicking Refresh on an unauthenticated Org Connection prompts to remap
+    fireEvent.click(screen.getByLabelText("Refresh Opportunities"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /not authenticated on this machine.*remap/i,
+    );
 
     // Remap unauthenticated Org Connection to local sf CLI org
     fireEvent.click(screen.getByRole("button", { name: "Remap…" }));

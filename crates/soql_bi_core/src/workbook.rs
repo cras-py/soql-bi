@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -170,7 +170,7 @@ fn validate_archive_parquet_path(rel_path: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
-pub fn save_workbook_to_path(
+pub(crate) fn save_workbook_to_path(
     session: &WorkbookSession,
     target_path: &Path,
 ) -> Result<WorkbookFileStatus, CoreError> {
@@ -187,10 +187,10 @@ pub fn save_workbook_to_path(
 
     let work_dir = TempWorkDir::new("soql-bi-save")?;
 
-    // Export loaded Datasets to Parquet files inside the temp dir.
     let mut dataset_manifests: Vec<SavedDatasetManifest> =
         Vec::with_capacity(session.datasets.len());
     let mut exported_files: Vec<(String, PathBuf)> = Vec::new();
+    let mut used_stems: HashSet<String> = HashSet::new();
 
     // Preserve Query and Dataset ordering deterministically in the saved manifest.
     let ordered_datasets: Vec<&StoredDataset> = session
@@ -208,7 +208,15 @@ pub fn save_workbook_to_path(
             continue;
         }
 
-        let file_name = format!("{}.parquet", sanitize_parquet_stem(&stored.summary.id));
+        let base_stem = sanitize_parquet_stem(&stored.summary.id);
+        let mut stem = base_stem.clone();
+        let mut suffix = 2usize;
+        while !used_stems.insert(stem.clone()) {
+            stem = format!("{base_stem}_{suffix}");
+            suffix += 1;
+        }
+
+        let file_name = format!("{stem}.parquet");
         let archive_rel_path = format!("data/{file_name}");
         let temp_parquet = work_dir.path().join(&file_name);
 
@@ -247,11 +255,11 @@ pub fn save_workbook_to_path(
     let manifest_json = serde_json::to_vec_pretty(&manifest)
         .map_err(|err| CoreError::WorkbookIo(format!("serialize workbook.json: {err}")))?;
 
-    // Write ZIP to a temp sibling file first, then atomically replace target_path.
+    // Write ZIP to a temp sibling path first, then atomically replace target_path.
     let tmp_zip_path = target_path.with_extension(format!("soqlbi.tmp-{}", uuid::Uuid::new_v4()));
     let write_result = (|| -> Result<(), CoreError> {
         let file = File::create(&tmp_zip_path)
-            .map_err(|err| CoreError::WorkbookIo(format!("create archive file: {err}")))?;
+            .map_err(|err| CoreError::WorkbookIo(format!("create archive: {err}")))?;
         let mut zip = ZipWriter::new(file);
 
         let json_opts =
@@ -288,30 +296,19 @@ pub fn save_workbook_to_path(
         return Err(err);
     }
 
-    // Replace existing target cleanly across platforms (Windows requires removing existing destination before rename).
+    // Atomically move the finished archive into place without deleting an existing target first.
     if let Err(rename_err) = fs::rename(&tmp_zip_path, target_path) {
-        if target_path.exists() {
-            let _ = fs::remove_file(target_path);
-            fs::rename(&tmp_zip_path, target_path).map_err(|err| {
-                let _ = fs::remove_file(&tmp_zip_path);
-                CoreError::WorkbookIo(format!(
-                    "replace workbook {}: {err} (initial: {rename_err})",
-                    target_path.display()
-                ))
-            })?;
-        } else {
-            let _ = fs::remove_file(&tmp_zip_path);
-            return Err(CoreError::WorkbookIo(format!(
-                "move workbook into {}: {rename_err}",
-                target_path.display()
-            )));
-        }
+        let _ = fs::remove_file(&tmp_zip_path);
+        return Err(CoreError::WorkbookIo(format!(
+            "save workbook to {}: {rename_err}",
+            target_path.display()
+        )));
     }
 
     Ok(WorkbookFileStatus::from_path(Some(target_path)))
 }
 
-pub fn open_workbook_from_path(
+pub(crate) fn open_workbook_from_path(
     path: &Path,
     cli: &dyn CliRunner,
 ) -> Result<(WorkbookSession, WorkbookOpenResult), CoreError> {
@@ -342,41 +339,45 @@ pub fn open_workbook_from_path(
     let work_dir = TempWorkDir::new("soql-bi-open")?;
     let mut session = WorkbookSession::open_in_memory()?;
 
-    // Hydrate Parquet Datasets into DuckDB.
     for ds_manifest in manifest.datasets {
         let table_name = format!("ds_{}", ds_manifest.summary.id.replace('-', "_"));
-        if let Some(rel_path) = ds_manifest.parquet_path {
-            validate_archive_parquet_path(&rel_path)?;
-            if !ds_manifest.summary.columns.is_empty() {
-                let mut entry = archive.by_name(&rel_path).map_err(|_| {
-                    CoreError::InvalidWorkbook(format!(
-                        "Dataset `{}` references missing Parquet entry `{rel_path}`",
-                        ds_manifest.summary.name
-                    ))
-                })?;
-                let temp_parquet = work_dir.path().join(format!(
-                    "{}.parquet",
-                    sanitize_parquet_stem(&ds_manifest.summary.id)
-                ));
-                let mut out_file = File::create(&temp_parquet)
-                    .map_err(|err| CoreError::WorkbookIo(format!("extract {rel_path}: {err}")))?;
-                std::io::copy(&mut entry, &mut out_file)
-                    .map_err(|err| CoreError::WorkbookIo(format!("copy {rel_path}: {err}")))?;
-                drop(out_file);
+        let should_register = match ds_manifest.parquet_path {
+            Some(rel_path) => {
+                validate_archive_parquet_path(&rel_path)?;
+                if !ds_manifest.summary.columns.is_empty() {
+                    let mut entry = archive.by_name(&rel_path).map_err(|_| {
+                        CoreError::InvalidWorkbook(format!(
+                            "Dataset `{}` references missing Parquet entry `{rel_path}`",
+                            ds_manifest.summary.name
+                        ))
+                    })?;
+                    let temp_parquet = work_dir.path().join(format!(
+                        "{}.parquet",
+                        sanitize_parquet_stem(&ds_manifest.summary.id)
+                    ));
+                    let mut out_file = File::create(&temp_parquet).map_err(|err| {
+                        CoreError::WorkbookIo(format!("extract {rel_path}: {err}"))
+                    })?;
+                    std::io::copy(&mut entry, &mut out_file)
+                        .map_err(|err| CoreError::WorkbookIo(format!("copy {rel_path}: {err}")))?;
+                    drop(out_file);
 
-                hydrate_parquet_table(&session.conn, &table_name, &temp_parquet)?;
+                    hydrate_parquet_table(&session.conn, &table_name, &temp_parquet)?;
+                }
+                true
             }
-            if !session.datasets.contains_key(&ds_manifest.summary.id) {
-                session.dataset_order.push(ds_manifest.summary.id.clone());
+            None => {
+                if !ds_manifest.summary.columns.is_empty() && ds_manifest.summary.row_count > 0 {
+                    return Err(CoreError::InvalidWorkbook(format!(
+                        "Dataset `{}` declares {} rows but has no Parquet entry",
+                        ds_manifest.summary.name, ds_manifest.summary.row_count
+                    )));
+                }
+                ds_manifest.summary.columns.is_empty()
             }
-            session.datasets.insert(
-                ds_manifest.summary.id.clone(),
-                StoredDataset {
-                    summary: ds_manifest.summary,
-                    duckdb_table_name: table_name,
-                },
-            );
-        } else if ds_manifest.summary.columns.is_empty() {
+        };
+
+        if should_register {
             if !session.datasets.contains_key(&ds_manifest.summary.id) {
                 session.dataset_order.push(ds_manifest.summary.id.clone());
             }
@@ -390,13 +391,12 @@ pub fn open_workbook_from_path(
         }
     }
 
-    // Match Org Connections by Salesforce `orgId` against locally available `sf` CLI orgs.
+    // Match Org Connections by Salesforce `orgId` against locally connected `sf` CLI orgs.
     // Failure to run `sf` CLI offline must never prevent opening a Workbook.
     let local_orgs: Vec<DiscoveredSfOrg> = discover_sf_orgs(cli).unwrap_or_default();
-    let (org_connections, matched_org_count, unauthenticated_org_count) =
-        match_org_connections(manifest.org_connections, &local_orgs);
+    let match_outcome = match_org_connections(manifest.org_connections, &local_orgs);
 
-    for conn in org_connections {
+    for conn in match_outcome.connections {
         session.org_connections.insert(conn.id.clone(), conn);
     }
     for query in manifest.queries {
@@ -411,8 +411,8 @@ pub fn open_workbook_from_path(
 
     let result = WorkbookOpenResult {
         status: WorkbookFileStatus::from_path(Some(path)),
-        matched_org_count,
-        unauthenticated_org_count,
+        matched_org_count: match_outcome.matched_count,
+        unauthenticated_org_count: match_outcome.unauthenticated_count,
     };
     Ok((session, result))
 }
@@ -431,18 +431,33 @@ fn hydrate_parquet_table(
     .map_err(CoreError::Engine)
 }
 
+struct OrgMatchOutcome {
+    connections: Vec<OrgConnection>,
+    matched_count: usize,
+    unauthenticated_count: usize,
+}
+
+fn is_local_org_connected(org: &DiscoveredSfOrg) -> bool {
+    org.connected_status
+        .as_deref()
+        .map(|s| s.eq_ignore_ascii_case("connected"))
+        .unwrap_or(true)
+}
+
 fn match_org_connections(
     saved: Vec<SavedOrgConnection>,
     local_orgs: &[DiscoveredSfOrg],
-) -> (Vec<OrgConnection>, usize, usize) {
+) -> OrgMatchOutcome {
     let mut by_org_id: HashMap<&str, Vec<&DiscoveredSfOrg>> = HashMap::new();
     for org in local_orgs {
-        by_org_id.entry(org.org_id.as_str()).or_default().push(org);
+        if is_local_org_connected(org) {
+            by_org_id.entry(org.org_id.as_str()).or_default().push(org);
+        }
     }
 
-    let mut matched = 0usize;
-    let mut unauthenticated = 0usize;
-    let mut resolved = Vec::with_capacity(saved.len());
+    let mut matched_count = 0usize;
+    let mut unauthenticated_count = 0usize;
+    let mut connections = Vec::with_capacity(saved.len());
 
     for conn in saved {
         if let Some(candidates) = by_org_id.get(conn.org_id.as_str()) {
@@ -451,8 +466,8 @@ fn match_org_connections(
                 .copied()
                 .find(|c| c.username.eq_ignore_ascii_case(&conn.username))
                 .unwrap_or(candidates[0]);
-            matched += 1;
-            resolved.push(OrgConnection {
+            matched_count += 1;
+            connections.push(OrgConnection {
                 id: conn.id,
                 name: conn.name,
                 org_id: best.org_id.clone(),
@@ -463,8 +478,8 @@ fn match_org_connections(
                 auth_status: OrgAuthStatus::Authenticated,
             });
         } else {
-            unauthenticated += 1;
-            resolved.push(OrgConnection {
+            unauthenticated_count += 1;
+            connections.push(OrgConnection {
                 id: conn.id,
                 name: conn.name,
                 org_id: conn.org_id,
@@ -477,5 +492,9 @@ fn match_org_connections(
         }
     }
 
-    (resolved, matched, unauthenticated)
+    OrgMatchOutcome {
+        connections,
+        matched_count,
+        unauthenticated_count,
+    }
 }

@@ -345,6 +345,12 @@ fn saves_and_reopens_soqlbi_archive_without_secrets_and_supports_offline_explora
         )
         .unwrap();
 
+    // Save without path on an unsaved Workbook fails cleanly with NoWorkbookPath
+    assert!(matches!(
+        session.save_workbook(None),
+        Err(CoreError::NoWorkbookPath)
+    ));
+
     // Save Workbook to .soqlbi archive
     let archive_path = temp_file("pipeline.soqlbi");
     let saved_status = session
@@ -396,20 +402,56 @@ fn saves_and_reopens_soqlbi_archive_without_secrets_and_supports_offline_explora
         }
     }
 
-    // Reopen into a fresh DuckDB session on a machine where ONLY Dev Org (00D1) is authenticated
+    // Reopen into a fresh DuckDB session on a colleague's machine where:
+    // - Dev Org (00D1) is authenticated under a DIFFERENT username (`colleague@example.com`), AND
+    // - Prod Org (00D2) exists in `sf org list` ONLY as disconnected (`RefreshTokenAuthError`) -> must stay Unauthenticated!
+    let colleague_dev_org = DiscoveredSfOrg {
+        alias: Some("colleague-dev".to_string()),
+        username: "colleague@example.com".to_string(),
+        org_id: "00D1".to_string(),
+        instance_url: server.base_url.clone(),
+        api_version: "64.0".to_string(),
+        is_sandbox: true,
+        connected_status: Some("Connected".to_string()),
+    };
+    let expired_prod_org = DiscoveredSfOrg {
+        connected_status: Some("RefreshTokenAuthError".to_string()),
+        ..prod_org.clone()
+    };
     let partial_cli = MockCli {
         instance_url: server.base_url.clone(),
-        local_orgs: vec![dev_org],
+        local_orgs: vec![colleague_dev_org, expired_prod_org],
     };
     let (mut reopened, open_result) =
         WorkbookSession::open_workbook(&archive_path, &partial_cli).expect("reopen workbook");
     assert_eq!(open_result.matched_org_count, 1);
     assert_eq!(open_result.unauthenticated_org_count, 1);
 
+    // Exact round-trip equality of Queries, Datasets, Relationships, Reports, Pages, and Visuals
+    assert_eq!(reopened.list_queries(), session.list_queries());
+    assert_eq!(reopened.list_datasets(), session.list_datasets());
+    assert_eq!(reopened.list_relationships(), session.list_relationships());
+    assert_eq!(reopened.list_reports(), session.list_reports());
+
     let reopened_dev = reopened.get_org_connection(&dev_conn.id).unwrap();
     let reopened_prod = reopened.get_org_connection(&prod_conn.id).unwrap();
     assert_eq!(reopened_dev.auth_status, OrgAuthStatus::Authenticated);
+    assert_eq!(reopened_dev.username, "colleague@example.com");
     assert_eq!(reopened_prod.auth_status, OrgAuthStatus::Unauthenticated);
+
+    // Also verify opening succeeds offline when `sf` CLI is unavailable (returns Err)
+    struct OfflineCli;
+    impl CliRunner for OfflineCli {
+        fn run_sf(&self, _args: &[&str]) -> Result<String, CoreError> {
+            Err(CoreError::SfCli("sf binary not installed".into()))
+        }
+    }
+    let (offline_session, offline_open) =
+        WorkbookSession::open_workbook(&archive_path, &OfflineCli)
+            .expect("must open cleanly even without sf CLI");
+    assert_eq!(offline_open.matched_org_count, 0);
+    assert_eq!(offline_open.unauthenticated_org_count, 2);
+    assert_eq!(offline_session.list_reports(), session.list_reports());
 
     // Offline exploration works on unauthenticated Prod Org's cached Dataset AND cross-Dataset Report!
     let preview = reopened

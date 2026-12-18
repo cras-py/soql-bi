@@ -104,7 +104,7 @@ pub enum CoreError {
     #[error("Org Connection `{org_name}` ({org_id}) is not authenticated on this machine; remap it to a local sf CLI org before refreshing")]
     OrgConnectionUnauthenticated { org_name: String, org_id: String },
 
-    #[error("workbook file error: {0}")]
+    #[error("Workbook I/O error: {0}")]
     WorkbookIo(String),
 
     #[error("invalid .soqlbi workbook: {0}")]
@@ -392,6 +392,14 @@ impl WorkbookSession {
         org_connection_id: &str,
         org: DiscoveredSfOrg,
     ) -> Result<OrgConnection, CoreError> {
+        if let Some(status) = org.connected_status.as_deref() {
+            if !status.eq_ignore_ascii_case("connected") {
+                return Err(CoreError::SfCli(format!(
+                    "local org `{}` is not connected ({status}); authenticate it with `sf org login web` first",
+                    org.username
+                )));
+            }
+        }
         let existing = self
             .org_connections
             .get_mut(org_connection_id)

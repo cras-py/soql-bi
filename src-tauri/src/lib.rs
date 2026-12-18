@@ -496,13 +496,15 @@ async fn pick_save_workbook_path(
                 let mut path = fp
                     .into_path()
                     .map_err(|err| format!("invalid save path: {err}"))?;
-                if path
+                let has_soqlbi_ext = path
                     .extension()
                     .and_then(|e| e.to_str())
-                    .map(|e| !e.eq_ignore_ascii_case("soqlbi"))
-                    .unwrap_or(true)
-                {
-                    path.set_extension("soqlbi");
+                    .map(|e| e.eq_ignore_ascii_case("soqlbi"))
+                    .unwrap_or(false);
+                if !has_soqlbi_ext {
+                    let mut os = path.into_os_string();
+                    os.push(".soqlbi");
+                    path = PathBuf::from(os);
                 }
                 Ok(Some(path.to_string_lossy().into_owned()))
             }
@@ -559,6 +561,12 @@ async fn open_workbook(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<WorkbookOpenResult, String> {
+    // Cancel any in-flight queries so old Workbook results cannot merge into the newly opened session.
+    if let Ok(cancels) = state.active_cancels.lock() {
+        for flag in cancels.values() {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
     let session = Arc::clone(&state.session);
     tauri::async_runtime::spawn_blocking(move || {
         let target = PathBuf::from(path);
