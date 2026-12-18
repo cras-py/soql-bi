@@ -8,6 +8,7 @@ use thiserror::Error;
 
 pub mod data_model;
 pub mod duckdb_loader;
+pub mod join_planner;
 pub mod reporting;
 pub mod salesforce;
 pub mod sf_cli;
@@ -19,8 +20,8 @@ pub use data_model::{
     MAX_REFRESH_CONCURRENCY, SOFT_QUERY_LIMIT,
 };
 pub use reporting::{
-    Aggregation, GridLayout, Page, Report, SortDirection, Visual, VisualConfig, VisualData,
-    VisualInput,
+    Aggregation, FieldRef, GridLayout, Page, Report, SortDirection, Visual, VisualConfig,
+    VisualData, VisualInput, VisualTableColumn,
 };
 pub use sf_cli::{discover_sf_orgs, CliRunner, DiscoveredSfOrg, SystemSfCliRunner};
 
@@ -858,35 +859,21 @@ impl WorkbookSession {
             ));
         }
 
-        let ds_id = input.config.dataset_id();
-        let dataset_summary = self
-            .datasets
-            .get(ds_id)
-            .map(|stored| stored.summary.clone())
-            .ok_or_else(|| CoreError::DatasetNotFound(ds_id.to_string()))?;
-
         let layout = input.layout.normalized();
+        let page = self.find_page_mut(report_id, page_id)?;
 
         if let Some(existing_id) = input.id {
-            let page = self.find_page_mut(report_id, page_id)?;
             let slot = page
                 .visuals
                 .iter_mut()
                 .find(|v| v.id == existing_id)
                 .ok_or_else(|| CoreError::VisualNotFound(existing_id.clone()))?;
-            // Validate config whenever the data binding or aggregation changed;
-            // allow layout/title updates on a schema-drifted Visual.
-            if slot.config != input.config {
-                reporting::validate_visual_config(&input.config, &dataset_summary)?;
-            }
             slot.title = title;
             slot.layout = layout;
             slot.config = input.config;
             return Ok(slot.clone());
         }
 
-        reporting::validate_visual_config(&input.config, &dataset_summary)?;
-        let page = self.find_page_mut(report_id, page_id)?;
         let visual = Visual {
             id: uuid::Uuid::new_v4().to_string(),
             title,
@@ -949,17 +936,25 @@ impl WorkbookSession {
             .find(|v| v.id == visual_id)
             .ok_or_else(|| CoreError::VisualNotFound(visual_id.to_string()))?;
 
-        let ds_id = visual.config.dataset_id();
-        let stored = self
+        let dataset_refs: HashMap<String, join_planner::DatasetTableRef<'_>> = self
             .datasets
-            .get(ds_id)
-            .ok_or_else(|| CoreError::DatasetNotFound(ds_id.to_string()))?;
+            .iter()
+            .map(|(id, stored)| {
+                (
+                    id.clone(),
+                    join_planner::DatasetTableRef {
+                        summary: &stored.summary,
+                        duckdb_table_name: &stored.duckdb_table_name,
+                    },
+                )
+            })
+            .collect();
 
         reporting::execute_visual_query(
             &self.conn,
             visual,
-            &stored.summary,
-            &stored.duckdb_table_name,
+            &dataset_refs,
+            &self.relationships,
             offset,
         )
     }

@@ -3,6 +3,7 @@ import { BarChartVisual } from "./BarChartVisual";
 import { TableVisual } from "./TableVisual";
 import {
   queryVisual,
+  type FieldRef,
   type GridLayout,
   type Visual,
   type VisualData,
@@ -14,11 +15,12 @@ interface VisualCardProps {
   visual: Visual;
   index: number;
   totalCount: number;
+  selected: boolean;
   dataVersion: number;
+  onSelect: (visualId: string) => void;
   onMove: (fromIndex: number, toIndex: number) => void;
   onResize: (visual: Visual, nextLayout: GridLayout) => void;
-  onSortTable: (visual: Visual, columnName: string) => void;
-  onEdit: (visual: Visual) => void;
+  onSortTable: (visual: Visual, field: FieldRef) => void;
   onDelete: (visualId: string) => void;
 }
 
@@ -43,11 +45,12 @@ export function VisualCard({
   visual,
   index,
   totalCount,
+  selected,
   dataVersion,
+  onSelect,
   onMove,
   onResize,
   onSortTable,
-  onEdit,
   onDelete,
 }: VisualCardProps) {
   const configKey = JSON.stringify(visual.config);
@@ -90,23 +93,34 @@ export function VisualCard({
   const spanClass = COL_SPAN_CLASS[visual.layout.colSpan] ?? COL_SPAN_CLASS[6];
   const rowSpanClass = visual.layout.rowSpan >= 2 ? "row-span-2" : "row-span-1";
 
-  const cycleWidth = () => {
+  const cycleWidth = (e: React.MouseEvent) => {
+    e.stopPropagation();
     const idx = WIDTH_CYCLE.indexOf(visual.layout.colSpan);
     const nextSpan = WIDTH_CYCLE[(idx + 1) % WIDTH_CYCLE.length];
     onResize(visual, { ...visual.layout, colSpan: nextSpan });
   };
 
-  const toggleHeight = () => {
+  const toggleHeight = (e: React.MouseEvent) => {
+    e.stopPropagation();
     const nextRows = visual.layout.rowSpan >= 2 ? 1 : 2;
     onResize(visual, { ...visual.layout, rowSpan: nextRows });
   };
 
   return (
     <article
-      className={`${spanClass} ${rowSpanClass} flex h-full flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60`}
+      onClick={() => onSelect(visual.id)}
+      data-selected={selected ? "true" : "false"}
+      className={`${spanClass} ${rowSpanClass} flex h-full cursor-pointer flex-col overflow-hidden rounded-xl border bg-slate-900/60 transition ${
+        selected
+          ? "border-sky-500 ring-1 ring-sky-500/40"
+          : "border-slate-800 hover:border-slate-700"
+      }`}
     >
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 px-3.5 py-2">
-        <div className="min-w-0">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-400">
+            {visual.config.kind === "barChart" ? "Bar" : "Table"}
+          </span>
           <h4 className="truncate text-xs font-semibold text-slate-100">
             {visual.title}
           </h4>
@@ -118,7 +132,10 @@ export function VisualCard({
             title="Move left"
             aria-label={`Move ${visual.title} left`}
             disabled={index === 0}
-            onClick={() => onMove(index, index - 1)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onMove(index, index - 1);
+            }}
             className="rounded px-1.5 py-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-30"
           >
             ←
@@ -128,7 +145,10 @@ export function VisualCard({
             title="Move right"
             aria-label={`Move ${visual.title} right`}
             disabled={index === totalCount - 1}
-            onClick={() => onMove(index, index + 1)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onMove(index, index + 1);
+            }}
             className="rounded px-1.5 py-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-30"
           >
             →
@@ -153,16 +173,12 @@ export function VisualCard({
           </button>
           <button
             type="button"
-            onClick={() => onEdit(visual)}
-            className="rounded border border-slate-700 px-2 py-0.5 text-slate-300 hover:bg-slate-800"
-          >
-            Edit
-          </button>
-          <button
-            type="button"
             title={`Remove ${visual.title}`}
             aria-label={`Remove ${visual.title}`}
-            onClick={() => onDelete(visual.id)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onDelete(visual.id);
+            }}
             className="rounded px-1.5 py-0.5 text-slate-400 hover:bg-slate-800 hover:text-rose-300"
           >
             ×
@@ -183,6 +199,13 @@ export function VisualCard({
           <div className="flex flex-1 items-center justify-center text-xs text-slate-400">
             Querying DuckDB…
           </div>
+        ) : data?.kind === "incomplete" ? (
+          <div className="m-3 flex flex-1 flex-col items-center justify-center rounded-lg border border-dashed border-slate-700 bg-slate-950/40 p-5 text-center text-xs text-slate-400">
+            <p className="font-medium text-slate-300">Configure this Visual</p>
+            <p className="mt-1 max-w-xs text-[11px] text-slate-400">
+              {data.message}
+            </p>
+          </div>
         ) : data?.kind === "table" && visual.config.kind === "table" ? (
           <TableVisual
             columns={data.columns}
@@ -193,7 +216,7 @@ export function VisualCard({
             sortBy={visual.config.sortBy}
             sortDirection={visual.config.sortDirection}
             loading={loading}
-            onSortChange={(col) => onSortTable(visual, col)}
+            onSortChange={(field) => onSortTable(visual, field)}
             onPageChange={(nextOffset) =>
               setOffsetState({ scope: queryScopeKey, offset: nextOffset })
             }

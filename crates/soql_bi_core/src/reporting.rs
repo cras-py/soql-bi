@@ -1,14 +1,36 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use duckdb::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::duckdb_loader::{quote_ident, select_expr_for_column, value_ref_to_json, DuckDbType};
+use crate::data_model::Relationship;
+use crate::duckdb_loader::{value_ref_to_json, DuckDbType};
+use crate::join_planner::{build_join_plan, resolve_dataset_column, DatasetTableRef};
 use crate::{BrokenReferenceKind, CoreError, DatasetColumn, DatasetSummary, SchemaDriftWarning};
 
 pub const DEFAULT_TABLE_PAGE_SIZE: usize = 50;
 pub const DEFAULT_BAR_CHART_LIMIT: usize = 25;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldRef {
+    pub dataset_id: String,
+    pub column: String,
+}
+
+impl FieldRef {
+    pub fn new(dataset_id: impl Into<String>, column: impl Into<String>) -> Self {
+        Self {
+            dataset_id: dataset_id.into(),
+            column: column.into(),
+        }
+    }
+
+    pub fn matches(&self, other: &Self) -> bool {
+        self.dataset_id == other.dataset_id && self.column.eq_ignore_ascii_case(&other.column)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,10 +104,10 @@ impl GridLayout {
 pub enum VisualConfig {
     #[serde(rename_all = "camelCase")]
     Table {
-        dataset_id: String,
-        columns: Vec<String>,
         #[serde(default)]
-        sort_by: Option<String>,
+        columns: Vec<FieldRef>,
+        #[serde(default)]
+        sort_by: Option<FieldRef>,
         #[serde(default)]
         sort_direction: SortDirection,
         #[serde(default = "default_table_page_size")]
@@ -93,9 +115,10 @@ pub enum VisualConfig {
     },
     #[serde(rename_all = "camelCase")]
     BarChart {
-        dataset_id: String,
-        dimension: String,
-        measure_column: String,
+        #[serde(default)]
+        dimension: Option<FieldRef>,
+        #[serde(default)]
+        value_field: Option<FieldRef>,
         #[serde(default)]
         aggregation: Aggregation,
         #[serde(default)]
@@ -114,43 +137,41 @@ fn default_bar_chart_limit() -> usize {
 }
 
 impl VisualConfig {
-    pub fn dataset_id(&self) -> &str {
-        match self {
-            Self::Table { dataset_id, .. } | Self::BarChart { dataset_id, .. } => dataset_id,
+    pub fn referenced_fields(&self) -> Vec<&FieldRef> {
+        let mut refs: Vec<&FieldRef> = Vec::new();
+        fn push_unique<'a>(refs: &mut Vec<&'a FieldRef>, field: &'a FieldRef) {
+            if !field.dataset_id.trim().is_empty()
+                && !field.column.trim().is_empty()
+                && !refs.iter().any(|existing| existing.matches(field))
+            {
+                refs.push(field);
+            }
         }
-    }
-
-    pub fn referenced_columns(&self) -> Vec<&str> {
         match self {
             Self::Table {
                 columns, sort_by, ..
             } => {
-                let mut refs: Vec<&str> = Vec::with_capacity(columns.len() + 1);
-                for col in columns {
-                    if !refs.iter().any(|c| c.eq_ignore_ascii_case(col)) {
-                        refs.push(col.as_str());
-                    }
+                for field in columns {
+                    push_unique(&mut refs, field);
                 }
-                if let Some(sort_col) = sort_by.as_deref().map(str::trim).filter(|s| !s.is_empty())
-                {
-                    if !refs.iter().any(|c| c.eq_ignore_ascii_case(sort_col)) {
-                        refs.push(sort_col);
-                    }
+                if let Some(sort_field) = sort_by {
+                    push_unique(&mut refs, sort_field);
                 }
-                refs
             }
             Self::BarChart {
                 dimension,
-                measure_column,
+                value_field,
                 ..
             } => {
-                let mut refs = vec![dimension.as_str()];
-                if !measure_column.eq_ignore_ascii_case(dimension) {
-                    refs.push(measure_column.as_str());
+                if let Some(dim) = dimension {
+                    push_unique(&mut refs, dim);
                 }
-                refs
+                if let Some(val) = value_field {
+                    push_unique(&mut refs, val);
+                }
             }
         }
+        refs
     }
 }
 
@@ -190,12 +211,25 @@ pub struct Report {
     pub pages: Vec<Page>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualTableColumn {
+    pub dataset_id: String,
+    pub dataset_name: String,
+    pub column: String,
+    pub label: String,
+    pub duckdb_type: String,
+    pub salesforce_type: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum VisualData {
     #[serde(rename_all = "camelCase")]
+    Incomplete { message: String },
+    #[serde(rename_all = "camelCase")]
     Table {
-        columns: Vec<DatasetColumn>,
+        columns: Vec<VisualTableColumn>,
         rows: Vec<Vec<Value>>,
         total_rows: usize,
         offset: usize,
@@ -210,84 +244,35 @@ pub enum VisualData {
     },
 }
 
-pub fn validate_visual_config(
-    config: &VisualConfig,
-    dataset: &DatasetSummary,
-) -> Result<(), CoreError> {
-    match config {
-        VisualConfig::Table {
-            columns, sort_by, ..
-        } => {
-            for col in columns {
-                resolve_dataset_column(dataset, col)?;
-            }
-            if let Some(sort_col) = sort_by.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                resolve_dataset_column(dataset, sort_col)?;
-            }
-            Ok(())
-        }
-        VisualConfig::BarChart {
-            dimension,
-            measure_column,
-            aggregation,
-            ..
-        } => {
-            resolve_dataset_column(dataset, dimension)?;
-            let measure_col = resolve_dataset_column(dataset, measure_column)?;
-            validate_bar_chart_aggregation(measure_col, *aggregation)?;
-            Ok(())
-        }
-    }
-}
-
-struct DatasetTarget<'a> {
-    summary: &'a DatasetSummary,
-    duckdb_table_name: &'a str,
-}
-
 pub fn execute_visual_query(
     conn: &Connection,
     visual: &Visual,
-    dataset: &DatasetSummary,
-    duckdb_table_name: &str,
+    datasets: &HashMap<String, DatasetTableRef<'_>>,
+    relationships: &[Relationship],
     offset: usize,
 ) -> Result<VisualData, CoreError> {
-    let target = DatasetTarget {
-        summary: dataset,
-        duckdb_table_name,
-    };
     match &visual.config {
-        VisualConfig::Table { .. } => execute_table_visual(conn, &target, &visual.config, offset),
-        VisualConfig::BarChart { .. } => execute_bar_chart_visual(conn, &target, &visual.config),
+        VisualConfig::Table { .. } => {
+            execute_table_visual(conn, datasets, relationships, &visual.config, offset)
+        }
+        VisualConfig::BarChart { .. } => {
+            execute_bar_chart_visual(conn, datasets, relationships, &visual.config)
+        }
     }
 }
 
-fn resolve_dataset_column<'a>(
-    dataset: &'a DatasetSummary,
-    col_name: &str,
-) -> Result<&'a DatasetColumn, CoreError> {
-    dataset
-        .columns
-        .iter()
-        .find(|c| c.name.eq_ignore_ascii_case(col_name))
-        .ok_or_else(|| CoreError::VisualColumnMissing {
-            dataset_name: dataset.name.clone(),
-            column: col_name.to_string(),
-        })
-}
-
 fn validate_bar_chart_aggregation(
-    measure_col: &DatasetColumn,
+    value_col: &DatasetColumn,
     aggregation: Aggregation,
 ) -> Result<(), CoreError> {
     if aggregation != Aggregation::Count
-        && !DuckDbType::from_sql(&measure_col.duckdb_type).is_numeric()
+        && !DuckDbType::from_sql(&value_col.duckdb_type).is_numeric()
     {
         return Err(CoreError::InvalidVisual(format!(
             "{} requires a numeric column, but `{}` has type {}",
             aggregation.sql_fn(),
-            measure_col.name,
-            measure_col.duckdb_type
+            value_col.name,
+            value_col.duckdb_type
         )));
     }
     Ok(())
@@ -295,63 +280,105 @@ fn validate_bar_chart_aggregation(
 
 fn execute_table_visual(
     conn: &Connection,
-    target: &DatasetTarget<'_>,
+    datasets: &HashMap<String, DatasetTableRef<'_>>,
+    relationships: &[Relationship],
     config: &VisualConfig,
     offset: usize,
 ) -> Result<VisualData, CoreError> {
     let VisualConfig::Table {
-        columns: requested_columns,
+        columns,
         sort_by,
         sort_direction,
         page_size,
-        ..
     } = config
     else {
         unreachable!("execute_table_visual requires VisualConfig::Table");
     };
 
-    let limit = (*page_size).clamp(1, 500);
-    let selected_cols: Vec<DatasetColumn> = if requested_columns.is_empty() {
-        target.summary.columns.clone()
-    } else {
-        requested_columns
-            .iter()
-            .map(|name| resolve_dataset_column(target.summary, name).cloned())
-            .collect::<Result<Vec<_>, _>>()?
-    };
-
-    let order_clause = match sort_by.as_deref() {
-        Some(col_name) if !col_name.trim().is_empty() => {
-            let resolved = resolve_dataset_column(target.summary, col_name)?;
-            format!(
-                " ORDER BY {} {} NULLS LAST",
-                quote_ident(&resolved.name),
-                sort_direction.sql_keyword()
-            )
-        }
-        _ => String::new(),
-    };
-
-    if selected_cols.is_empty() {
-        return Ok(VisualData::Table {
-            columns: vec![],
-            rows: vec![],
-            total_rows: 0,
-            offset,
-            limit,
+    if columns.is_empty() {
+        return Ok(VisualData::Incomplete {
+            message: "Select one or more fields from the Data pane on the right to populate this Table Visual.".into(),
         });
     }
 
-    let quoted_table = quote_ident(target.duckdb_table_name);
+    let limit = (*page_size).clamp(1, 500);
+    let active_sort = sort_by
+        .as_ref()
+        .filter(|f| !f.dataset_id.trim().is_empty() && !f.column.trim().is_empty());
+
+    let mut required_datasets: Vec<&str> = Vec::new();
+    for field in columns {
+        required_datasets.push(field.dataset_id.as_str());
+    }
+    if let Some(sort_field) = active_sort {
+        required_datasets.push(sort_field.dataset_id.as_str());
+    }
+
+    // Resolve all referenced columns before joining so schema drift produces clear errors.
+    let mut resolved_cols: Vec<(&FieldRef, &DatasetSummary, &DatasetColumn)> =
+        Vec::with_capacity(columns.len());
+    let mut distinct_datasets: HashSet<&str> = HashSet::new();
+    for field in columns {
+        let entry = datasets
+            .get(&field.dataset_id)
+            .ok_or_else(|| CoreError::DatasetNotFound(field.dataset_id.clone()))?;
+        let col = resolve_dataset_column(entry.summary, &field.column)?;
+        distinct_datasets.insert(entry.summary.id.as_str());
+        resolved_cols.push((field, entry.summary, col));
+    }
+
+    let resolved_sort = match active_sort {
+        Some(sort_field) => {
+            let entry = datasets
+                .get(&sort_field.dataset_id)
+                .ok_or_else(|| CoreError::DatasetNotFound(sort_field.dataset_id.clone()))?;
+            let col = resolve_dataset_column(entry.summary, &sort_field.column)?;
+            Some((sort_field.dataset_id.as_str(), col))
+        }
+        None => None,
+    };
+
+    let plan = build_join_plan(datasets, relationships, &required_datasets, None)?;
+    let from_sql = plan.from_and_joins_sql();
+
     let total_rows_i64: i64 =
-        conn.query_row(&format!("SELECT COUNT(*) FROM {quoted_table}"), [], |row| {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {from_sql}"), [], |row| {
             row.get(0)
         })?;
     let total_rows = usize::try_from(total_rows_i64).unwrap_or(0);
 
-    let select_exprs: Vec<String> = selected_cols.iter().map(select_expr_for_column).collect();
+    let multi_dataset = distinct_datasets.len() > 1;
+    let mut select_exprs = Vec::with_capacity(resolved_cols.len());
+    let mut output_columns = Vec::with_capacity(resolved_cols.len());
+
+    for (field, ds, col) in &resolved_cols {
+        select_exprs.push(plan.select_expr(&field.dataset_id, col)?);
+        let label = if multi_dataset {
+            format!("{}.{}", ds.name, col.name)
+        } else {
+            col.name.clone()
+        };
+        output_columns.push(VisualTableColumn {
+            dataset_id: ds.id.clone(),
+            dataset_name: ds.name.clone(),
+            column: col.name.clone(),
+            label,
+            duckdb_type: col.duckdb_type.clone(),
+            salesforce_type: col.salesforce_type.clone(),
+        });
+    }
+
+    let order_clause = match resolved_sort {
+        Some((sort_ds_id, sort_col)) => format!(
+            " ORDER BY {} {} NULLS LAST",
+            plan.qualified_column(sort_ds_id, &sort_col.name)?,
+            sort_direction.sql_keyword()
+        ),
+        None => String::new(),
+    };
+
     let sql = format!(
-        "SELECT {} FROM {quoted_table}{order_clause} LIMIT {limit} OFFSET {offset}",
+        "SELECT {} FROM {from_sql}{order_clause} LIMIT {limit} OFFSET {offset}",
         select_exprs.join(", ")
     );
 
@@ -359,15 +386,15 @@ fn execute_table_visual(
     let mut cursor = stmt.query([])?;
     let mut rows = Vec::new();
     while let Some(row) = cursor.next()? {
-        let mut cells = Vec::with_capacity(selected_cols.len());
-        for idx in 0..selected_cols.len() {
+        let mut cells = Vec::with_capacity(output_columns.len());
+        for idx in 0..output_columns.len() {
             cells.push(value_ref_to_json(row.get_ref(idx)?));
         }
         rows.push(cells);
     }
 
     Ok(VisualData::Table {
-        columns: selected_cols,
+        columns: output_columns,
         rows,
         total_rows,
         offset,
@@ -377,35 +404,55 @@ fn execute_table_visual(
 
 fn execute_bar_chart_visual(
     conn: &Connection,
-    target: &DatasetTarget<'_>,
+    datasets: &HashMap<String, DatasetTableRef<'_>>,
+    relationships: &[Relationship],
     config: &VisualConfig,
 ) -> Result<VisualData, CoreError> {
     let VisualConfig::BarChart {
         dimension,
-        measure_column,
+        value_field,
         aggregation,
         sort_direction,
         limit,
-        ..
     } = config
     else {
         unreachable!("execute_bar_chart_visual requires VisualConfig::BarChart");
     };
 
+    let (Some(dim_ref), Some(val_ref)) = (dimension.as_ref(), value_field.as_ref()) else {
+        return Ok(VisualData::Incomplete {
+            message: "Bind both an X-Axis (Dimension) and a Y-Axis (Value) field from the Data pane on the right.".into(),
+        });
+    };
+
     let limit = (*limit).clamp(1, 200);
-    let dim_col = resolve_dataset_column(target.summary, dimension)?;
-    let measure_col = resolve_dataset_column(target.summary, measure_column)?;
-    validate_bar_chart_aggregation(measure_col, *aggregation)?;
+    let dim_entry = datasets
+        .get(&dim_ref.dataset_id)
+        .ok_or_else(|| CoreError::DatasetNotFound(dim_ref.dataset_id.clone()))?;
+    let val_entry = datasets
+        .get(&val_ref.dataset_id)
+        .ok_or_else(|| CoreError::DatasetNotFound(val_ref.dataset_id.clone()))?;
 
-    let quoted_table = quote_ident(target.duckdb_table_name);
-    let dim_ident = quote_ident(&dim_col.name);
-    let measure_ident = quote_ident(&measure_col.name);
+    let dim_col = resolve_dataset_column(dim_entry.summary, &dim_ref.column)?;
+    let val_col = resolve_dataset_column(val_entry.summary, &val_ref.column)?;
+    validate_bar_chart_aggregation(val_col, *aggregation)?;
 
-    let agg_expr = format!("CAST({}({measure_ident}) AS DOUBLE)", aggregation.sql_fn());
+    // The grain Dataset is the value_field's Dataset so aggregating never double-counts.
+    let plan = build_join_plan(
+        datasets,
+        relationships,
+        &[val_ref.dataset_id.as_str(), dim_ref.dataset_id.as_str()],
+        Some(val_ref.dataset_id.as_str()),
+    )?;
+
+    let from_sql = plan.from_and_joins_sql();
+    let dim_expr = plan.qualified_column(&dim_ref.dataset_id, &dim_col.name)?;
+    let val_expr = plan.qualified_column(&val_ref.dataset_id, &val_col.name)?;
+    let agg_expr = format!("CAST({}({val_expr}) AS DOUBLE)", aggregation.sql_fn());
 
     let sql = format!(
-        "SELECT COALESCE(CAST({dim_ident} AS VARCHAR), '(Blank)') AS category, {agg_expr} AS aggregated_value \
-         FROM {quoted_table} \
+        "SELECT COALESCE(CAST({dim_expr} AS VARCHAR), '(Blank)') AS category, {agg_expr} AS aggregated_value \
+         FROM {from_sql} \
          GROUP BY 1 \
          ORDER BY 2 {} NULLS LAST, 1 ASC \
          LIMIT {limit}",
@@ -424,9 +471,26 @@ fn execute_bar_chart_visual(
         values.push(val);
     }
 
+    let cross_dataset = dim_ref.dataset_id != val_ref.dataset_id;
+    let dimension_label = if cross_dataset {
+        format!("{}.{}", dim_entry.summary.name, dim_col.name)
+    } else {
+        dim_col.name.clone()
+    };
+    let value_label = if cross_dataset {
+        format!(
+            "{}({}.{})",
+            aggregation.sql_fn(),
+            val_entry.summary.name,
+            val_col.name
+        )
+    } else {
+        format!("{}({})", aggregation.sql_fn(), val_col.name)
+    };
+
     Ok(VisualData::BarChart {
-        dimension_label: dim_col.name.clone(),
-        value_label: format!("{}({})", aggregation.sql_fn(), measure_col.name),
+        dimension_label,
+        value_label,
         categories,
         values,
     })
@@ -441,37 +505,39 @@ pub fn compute_visual_schema_drift_warnings(
     for report in reports {
         for page in &report.pages {
             for visual in &page.visuals {
-                let ds_id = visual.config.dataset_id();
-                match datasets.get(ds_id) {
-                    None => {
-                        warnings.push(SchemaDriftWarning {
-                            target_kind: BrokenReferenceKind::Visual,
-                            target_id: visual.id.clone(),
-                            dataset_id: ds_id.to_string(),
-                            dataset_name: ds_id.to_string(),
-                            missing_column: String::new(),
-                            message: format!(
-                                "Visual `{}` references missing Dataset `{ds_id}`",
-                                visual.title
-                            ),
-                        });
-                    }
-                    Some(ds) => {
-                        for col_name in visual.config.referenced_columns() {
+                let mut warned_missing_datasets: HashSet<&str> = HashSet::new();
+                for field in visual.config.referenced_fields() {
+                    match datasets.get(&field.dataset_id) {
+                        None => {
+                            if warned_missing_datasets.insert(field.dataset_id.as_str()) {
+                                warnings.push(SchemaDriftWarning {
+                                    target_kind: BrokenReferenceKind::Visual,
+                                    target_id: visual.id.clone(),
+                                    dataset_id: field.dataset_id.clone(),
+                                    dataset_name: field.dataset_id.clone(),
+                                    missing_column: String::new(),
+                                    message: format!(
+                                        "Visual `{}` references missing Dataset `{}`",
+                                        visual.title, field.dataset_id
+                                    ),
+                                });
+                            }
+                        }
+                        Some(ds) => {
                             let exists = ds
                                 .columns
                                 .iter()
-                                .any(|c| c.name.eq_ignore_ascii_case(col_name));
+                                .any(|c| c.name.eq_ignore_ascii_case(&field.column));
                             if !exists {
                                 warnings.push(SchemaDriftWarning {
                                     target_kind: BrokenReferenceKind::Visual,
                                     target_id: visual.id.clone(),
                                     dataset_id: ds.id.clone(),
                                     dataset_name: ds.name.clone(),
-                                    missing_column: col_name.to_string(),
+                                    missing_column: field.column.clone(),
                                     message: format!(
-                                        "Column `{col_name}` used by Visual `{}` is missing on Dataset `{}` after refresh",
-                                        visual.title, ds.name
+                                        "Column `{}` used by Visual `{}` is missing on Dataset `{}` after refresh",
+                                        field.column, visual.title, ds.name
                                     ),
                                 });
                             }

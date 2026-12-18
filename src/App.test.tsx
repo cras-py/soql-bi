@@ -444,9 +444,8 @@ describe("App shell, SOQL query workflow, and Data Model", () => {
                   layout: { colSpan: 6, rowSpan: 1 },
                   config: {
                     kind: "barChart",
-                    datasetId: "ds-opp",
-                    dimension: "StageName",
-                    measureColumn: "Amount",
+                    dimension: { datasetId: "ds-opp", column: "StageName" },
+                    valueField: { datasetId: "ds-opp", column: "Amount" },
                     aggregation: "sum",
                     sortDirection: "desc",
                     limit: 25,

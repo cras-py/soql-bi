@@ -408,6 +408,7 @@ export function App() {
   const handleCreateRelationship = async (input: RelationshipInput) => {
     await createRelationship(input);
     await syncSnapshot();
+    setDataVersion((v) => v + 1);
   };
 
   const handleUpdateRelationship = async (
@@ -416,11 +417,13 @@ export function App() {
   ) => {
     await updateRelationship(relationshipId, input);
     await syncSnapshot();
+    setDataVersion((v) => v + 1);
   };
 
   const handleDeleteRelationship = async (relationshipId: string) => {
     await deleteRelationship(relationshipId);
     await syncSnapshot();
+    setDataVersion((v) => v + 1);
   };
 
   const handleCreateReport = async (name: string) => {
@@ -452,9 +455,10 @@ export function App() {
     pageId: string,
     visual: VisualInput,
   ) => {
-    await saveVisual(reportId, pageId, visual);
+    const saved = await saveVisual(reportId, pageId, visual);
     await syncReports();
     await syncSnapshot();
+    return saved;
   };
 
   const handleDeleteVisual = async (

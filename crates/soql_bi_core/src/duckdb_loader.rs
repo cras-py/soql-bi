@@ -162,7 +162,14 @@ pub fn load_dataset_into_duckdb(
 }
 
 pub fn select_expr_for_column(col: &DatasetColumn) -> String {
-    let ident = quote_ident(&col.name);
+    select_expr_for_qualified_column(None, col)
+}
+
+pub fn select_expr_for_qualified_column(alias: Option<&str>, col: &DatasetColumn) -> String {
+    let ident = match alias {
+        Some(a) => format!("{a}.{}", quote_ident(&col.name)),
+        None => quote_ident(&col.name),
+    };
     if DuckDbType::from_sql(&col.duckdb_type).preview_as_varchar() {
         format!("CAST({ident} AS VARCHAR)")
     } else {

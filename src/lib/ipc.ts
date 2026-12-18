@@ -155,6 +155,11 @@ export interface SObjectSchema {
   fields: SObjectFieldSummary[];
 }
 
+export interface FieldRef {
+  datasetId: string;
+  column: string;
+}
+
 export type Aggregation = "sum" | "count" | "avg" | "min" | "max";
 export type SortDirection = "asc" | "desc";
 
@@ -166,17 +171,15 @@ export interface GridLayout {
 export type VisualConfig =
   | {
       kind: "table";
-      datasetId: string;
-      columns: string[];
-      sortBy: string | null;
+      columns: FieldRef[];
+      sortBy: FieldRef | null;
       sortDirection: SortDirection;
       pageSize: number;
     }
   | {
       kind: "barChart";
-      datasetId: string;
-      dimension: string;
-      measureColumn: string;
+      dimension: FieldRef | null;
+      valueField: FieldRef | null;
       aggregation: Aggregation;
       sortDirection: SortDirection;
       limit: number;
@@ -208,10 +211,23 @@ export interface Report {
   pages: Page[];
 }
 
+export interface VisualTableColumn {
+  datasetId: string;
+  datasetName: string;
+  column: string;
+  label: string;
+  duckdbType: string;
+  salesforceType: string | null;
+}
+
 export type VisualData =
   | {
+      kind: "incomplete";
+      message: string;
+    }
+  | {
       kind: "table";
-      columns: DatasetColumn[];
+      columns: VisualTableColumn[];
       rows: unknown[][];
       totalRows: number;
       offset: number;

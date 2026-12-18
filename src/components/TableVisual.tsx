@@ -4,18 +4,22 @@ import {
   tableFeatures,
   useTable,
 } from "@tanstack/react-table";
-import type { DatasetColumn, SortDirection } from "../lib/ipc";
+import type {
+  FieldRef,
+  SortDirection,
+  VisualTableColumn,
+} from "../lib/ipc";
 
 interface TableVisualProps {
-  columns: DatasetColumn[];
+  columns: VisualTableColumn[];
   rows: unknown[][];
   totalRows: number;
   offset: number;
   limit: number;
-  sortBy: string | null;
+  sortBy: FieldRef | null;
   sortDirection: SortDirection;
   loading: boolean;
-  onSortChange: (columnName: string) => void;
+  onSortChange: (field: FieldRef) => void;
   onPageChange: (nextOffset: number) => void;
 }
 
@@ -38,18 +42,25 @@ export function TableVisual({
     () =>
       columns.map((col, idx) =>
         columnHelper.accessor((row) => row[idx], {
-          id: `${idx}-${col.name}`,
+          id: `${idx}-${col.datasetId}-${col.column}`,
           header: () => {
             const isSorted =
               sortBy !== null &&
-              sortBy.toLowerCase() === col.name.toLowerCase();
+              sortBy.datasetId === col.datasetId &&
+              sortBy.column.toLowerCase() === col.column.toLowerCase();
             return (
               <button
                 type="button"
-                onClick={() => onSortChange(col.name)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSortChange({
+                    datasetId: col.datasetId,
+                    column: col.column,
+                  });
+                }}
                 className="inline-flex items-center gap-1 font-medium text-slate-200 hover:text-sky-300"
               >
-                <span>{col.name}</span>
+                <span>{col.label}</span>
                 {isSorted && (
                   <span className="text-[10px] text-sky-400">
                     {sortDirection === "asc" ? "▲" : "▼"}

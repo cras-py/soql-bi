@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { ReportView } from "./ReportView";
-import type { DatasetSummary, Report } from "../lib/ipc";
+import type { DatasetSummary, Report, Visual } from "../lib/ipc";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -12,18 +12,30 @@ const invokeMock = vi.mocked(invoke);
 
 const SAMPLE_DATASETS: DatasetSummary[] = [
   {
-    id: "ds-opp",
-    name: "Opportunities",
+    id: "ds-acc",
+    name: "Accounts",
     orgConnectionId: "conn-1",
-    soql: "SELECT Id, Name, StageName, Amount FROM Opportunity",
+    soql: "SELECT Id, Name FROM Account",
+    maxRows: 150000,
+    rowCount: 2,
+    columns: [
+      { name: "Id", duckdbType: "VARCHAR", salesforceType: "id" },
+      { name: "Name", duckdbType: "VARCHAR", salesforceType: "string" },
+    ],
+  },
+  {
+    id: "ds-lines",
+    name: "Opp Lines",
+    orgConnectionId: "conn-1",
+    soql: "SELECT Id, OpportunityId, New_ARR__c FROM OpportunityLineItem",
     maxRows: 150000,
     rowCount: 3,
     columns: [
-      { name: "Name", duckdbType: "VARCHAR", salesforceType: "string" },
-      { name: "StageName", duckdbType: "VARCHAR", salesforceType: "picklist" },
+      { name: "Id", duckdbType: "VARCHAR", salesforceType: "id" },
+      { name: "OpportunityId", duckdbType: "VARCHAR", salesforceType: "reference" },
       {
-        name: "Amount",
-        duckdbType: "DECIMAL(18,2)",
+        name: "New_ARR__c",
+        duckdbType: "DECIMAL(16,2)",
         salesforceType: "currency",
       },
     ],
@@ -33,7 +45,7 @@ const SAMPLE_DATASETS: DatasetSummary[] = [
 const SAMPLE_REPORTS: Report[] = [
   {
     id: "rep-1",
-    name: "Pipeline Review",
+    name: "ARR Overview",
     pages: [
       {
         id: "page-1",
@@ -41,26 +53,27 @@ const SAMPLE_REPORTS: Report[] = [
         visuals: [
           {
             id: "vis-table",
-            title: "Top Deals",
+            title: "Line Breakdown",
             layout: { colSpan: 6, rowSpan: 1 },
             config: {
               kind: "table",
-              datasetId: "ds-opp",
-              columns: ["Name", "Amount"],
-              sortBy: "Amount",
+              columns: [
+                { datasetId: "ds-acc", column: "Name" },
+                { datasetId: "ds-lines", column: "New_ARR__c" },
+              ],
+              sortBy: { datasetId: "ds-lines", column: "New_ARR__c" },
               sortDirection: "desc",
               pageSize: 50,
             },
           },
           {
             id: "vis-bar",
-            title: "Revenue by Stage",
+            title: "New ARR by Account",
             layout: { colSpan: 6, rowSpan: 1 },
             config: {
               kind: "barChart",
-              datasetId: "ds-opp",
-              dimension: "StageName",
-              measureColumn: "Amount",
+              dimension: { datasetId: "ds-acc", column: "Name" },
+              valueField: { datasetId: "ds-lines", column: "New_ARR__c" },
               aggregation: "sum",
               sortDirection: "desc",
               limit: 25,
@@ -72,12 +85,12 @@ const SAMPLE_REPORTS: Report[] = [
   },
 ];
 
-describe("ReportView snap-to-grid Page and Visuals", () => {
+describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
   beforeEach(() => {
     invokeMock.mockReset();
   });
 
-  it("renders Table and Bar Chart Visuals, re-queries on Dataset refresh, and handles schema-drift errors non-destructively", async () => {
+  it("renders cross-Dataset Table and Bar Chart Visuals, paginates/sorts, re-queries on refresh, and handles schema-drift alerts", async () => {
     let queryCount = 0;
     let barDrifted = false;
     const tableOffsets: number[] = [];
@@ -91,20 +104,30 @@ describe("ReportView snap-to-grid Page and Visuals", () => {
         return {
           kind: "table",
           columns: [
-            { name: "Name", duckdbType: "VARCHAR", salesforceType: "string" },
             {
-              name: "Amount",
-              duckdbType: "DECIMAL(18,2)",
+              datasetId: "ds-acc",
+              datasetName: "Accounts",
+              column: "Name",
+              label: "Accounts.Name",
+              duckdbType: "VARCHAR",
+              salesforceType: "string",
+            },
+            {
+              datasetId: "ds-lines",
+              datasetName: "Opp Lines",
+              column: "New_ARR__c",
+              label: "Opp Lines.New_ARR__c",
+              duckdbType: "DECIMAL(16,2)",
               salesforceType: "currency",
             },
           ],
           rows:
             offset === 0
               ? [
-                  ["Enterprise Deal", "25000.00"],
-                  ["Expansion", "12000.00"],
+                  ["Acme Corp", "3500.00"],
+                  ["Globex", "750.00"],
                 ]
-              : [["Starter Deal", "4000.00"]],
+              : [["Initech", "250.00"]],
           totalRows: 75,
           offset,
           limit: 50,
@@ -112,19 +135,26 @@ describe("ReportView snap-to-grid Page and Visuals", () => {
       }
       if (barDrifted) {
         throw new Error(
-          "column `Amount` is missing from Dataset `Opportunities` (schema drift)",
+          "column `New_ARR__c` is missing from Dataset `Opp Lines` (schema drift)",
         );
       }
       return {
         kind: "barChart",
-        dimensionLabel: "StageName",
-        valueLabel: "SUM(Amount)",
-        categories: ["Closed Won", "Prospecting"],
-        values: [25000, 12000],
+        dimensionLabel: "Accounts.Name",
+        valueLabel: "SUM(Opp Lines.New_ARR__c)",
+        categories: ["Acme Corp", "Globex"],
+        values: [3500, 750],
       };
     });
 
-    const onSaveVisual = vi.fn().mockResolvedValue(undefined);
+    const onSaveVisual = vi.fn().mockImplementation(
+      async (_r, _p, input): Promise<Visual> => ({
+        id: input.id ?? "vis-created",
+        title: input.title,
+        layout: input.layout,
+        config: input.config,
+      }),
+    );
     const onReorder = vi.fn().mockResolvedValue(undefined);
     const noop = vi.fn().mockResolvedValue(undefined);
 
@@ -143,20 +173,23 @@ describe("ReportView snap-to-grid Page and Visuals", () => {
       />,
     );
 
-    expect(await screen.findByText("Enterprise Deal")).toBeInTheDocument();
-    expect(screen.getByText("25000.00")).toBeInTheDocument();
-    expect(screen.getByText("SUM(Amount) by StageName")).toBeInTheDocument();
-    // Apache ECharts SVG renderer mounted inside the bar chart container
+    expect(await screen.findByText("Acme Corp")).toBeInTheDocument();
+    expect(screen.getByText("3500.00")).toBeInTheDocument();
+    expect(
+      screen.getByText("SUM(Opp Lines.New_ARR__c) by Accounts.Name"),
+    ).toBeInTheDocument();
     expect(container.querySelector("svg")).not.toBeNull();
     expect(queryCount).toBe(2);
 
     // Table pagination Next queries DuckDB with offset = 50
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    expect(await screen.findByText("Starter Deal")).toBeInTheDocument();
+    expect(await screen.findByText("Initech")).toBeInTheDocument();
     expect(tableOffsets).toEqual([0, 50]);
 
-    // Clicking a Table column header triggers sort save
-    fireEvent.click(screen.getByRole("button", { name: /Amount/i }));
+    // Clicking a cross-Dataset Table column header triggers sort save with FieldRef
+    fireEvent.click(
+      screen.getByRole("button", { name: /^Opp Lines\.New_ARR__c/i }),
+    );
     expect(onSaveVisual).toHaveBeenCalledWith(
       "rep-1",
       "page-1",
@@ -164,14 +197,14 @@ describe("ReportView snap-to-grid Page and Visuals", () => {
         id: "vis-table",
         config: expect.objectContaining({
           kind: "table",
-          sortBy: "Amount",
+          sortBy: { datasetId: "ds-lines", column: "New_ARR__c" },
           sortDirection: "asc",
         }),
       }),
     );
 
-    // Resize width cycles 6/12 -> 8/12 and height toggles 1× -> 2×
-    fireEvent.click(screen.getByLabelText("Resize Top Deals width"));
+    // Resize width & height + reorder
+    fireEvent.click(screen.getByLabelText("Resize Line Breakdown width"));
     expect(onSaveVisual).toHaveBeenCalledWith(
       "rep-1",
       "page-1",
@@ -180,7 +213,7 @@ describe("ReportView snap-to-grid Page and Visuals", () => {
         layout: { colSpan: 8, rowSpan: 1 },
       }),
     );
-    fireEvent.click(screen.getByLabelText("Resize Top Deals height"));
+    fireEvent.click(screen.getByLabelText("Resize Line Breakdown height"));
     expect(onSaveVisual).toHaveBeenCalledWith(
       "rep-1",
       "page-1",
@@ -189,15 +222,13 @@ describe("ReportView snap-to-grid Page and Visuals", () => {
         layout: { colSpan: 6, rowSpan: 2 },
       }),
     );
-
-    // Move first visual right reorders visuals
-    fireEvent.click(screen.getByLabelText("Move Top Deals right"));
+    fireEvent.click(screen.getByLabelText("Move Line Breakdown right"));
     expect(onReorder).toHaveBeenCalledWith("rep-1", "page-1", [
       "vis-bar",
       "vis-table",
     ]);
 
-    // Dataset refresh increments dataVersion -> resets pagination offset to 0, re-queries visuals, and shows non-crashing schema-drift alert
+    // Dataset refresh increments dataVersion -> resets offset to 0, re-queries, shows schema-drift alert
     barDrifted = true;
     rerender(
       <ReportView
@@ -216,56 +247,44 @@ describe("ReportView snap-to-grid Page and Visuals", () => {
 
     await waitFor(() => expect(tableOffsets).toEqual([0, 50, 0]));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      /column `Amount` is missing/i,
+      /column `New_ARR__c` is missing/i,
     );
-    // Sibling Table Visual remains intact at page 1
-    expect(screen.getByText("Enterprise Deal")).toBeInTheDocument();
+    expect(screen.getByText("Acme Corp")).toBeInTheDocument();
   });
 
-  it("resets VisualConfigForm state when switching modes or editing another Visual, and lets users repair schema-drifted Visuals", async () => {
+  it("binds cross-Dataset fields live from the Data pane, switches Visual types preserving fields, and removes drifted chips", async () => {
     invokeMock.mockResolvedValue({
-      kind: "table",
-      columns: [],
-      rows: [],
-      totalRows: 0,
-      offset: 0,
-      limit: 50,
+      kind: "incomplete",
+      message: "Bind fields to render.",
     });
 
-    const onSaveVisual = vi.fn().mockResolvedValue(undefined);
+    const onSaveVisual = vi.fn().mockImplementation(
+      async (_r, _p, input): Promise<Visual> => ({
+        id: input.id ?? "vis-created",
+        title: input.title,
+        layout: input.layout,
+        config: input.config,
+      }),
+    );
     const noop = vi.fn().mockResolvedValue(undefined);
 
-    const driftedReports: Report[] = [
+    const reportsWithDraftBar: Report[] = [
       {
         id: "rep-1",
-        name: "Pipeline Review",
+        name: "ARR Overview",
         pages: [
           {
             id: "page-1",
             name: "Page 1",
             visuals: [
               {
-                id: "vis-drifted-table",
-                title: "Drifted Table",
-                layout: { colSpan: 6, rowSpan: 1 },
-                config: {
-                  kind: "table",
-                  datasetId: "ds-opp",
-                  columns: ["Name", "RemovedCol__c"],
-                  sortBy: "RemovedCol__c",
-                  sortDirection: "desc",
-                  pageSize: 50,
-                },
-              },
-              {
                 id: "vis-bar",
-                title: "Revenue by Stage",
+                title: "New ARR by Account",
                 layout: { colSpan: 6, rowSpan: 1 },
                 config: {
                   kind: "barChart",
-                  datasetId: "ds-opp",
-                  dimension: "StageName",
-                  measureColumn: "Amount",
+                  dimension: { datasetId: "ds-acc", column: "RemovedField__c" },
+                  valueField: { datasetId: "ds-lines", column: "New_ARR__c" },
                   aggregation: "sum",
                   sortDirection: "desc",
                   limit: 25,
@@ -279,7 +298,7 @@ describe("ReportView snap-to-grid Page and Visuals", () => {
 
     render(
       <ReportView
-        reports={driftedReports}
+        reports={reportsWithDraftBar}
         datasets={SAMPLE_DATASETS}
         dataVersion={0}
         onCreateReport={vi.fn()}
@@ -292,53 +311,80 @@ describe("ReportView snap-to-grid Page and Visuals", () => {
       />,
     );
 
-    // Switching from + Bar Chart Visual to + Table Visual resets the form type
-    fireEvent.click(screen.getByRole("button", { name: "+ Bar Chart Visual" }));
-    expect(screen.getByLabelText("Visual Type")).toHaveValue("barChart");
-    fireEvent.click(screen.getByRole("button", { name: "+ Table Visual" }));
-    expect(screen.getByLabelText("Visual Type")).toHaveValue("table");
-
-    // Clicking Edit on Visual 1 then Edit on Visual 2 resets form state to Visual 2
-    const editButtons = screen.getAllByRole("button", { name: "Edit" });
-    fireEvent.click(editButtons[0]);
-    expect(screen.getByLabelText("Visual Title")).toHaveValue("Drifted Table");
-    fireEvent.click(editButtons[1]);
-    expect(screen.getByLabelText("Visual Title")).toHaveValue(
-      "Revenue by Stage",
-    );
-
-    // Rejects SUM on a non-numeric VARCHAR column inside the form
-    fireEvent.change(screen.getByLabelText("Measure Field"), {
-      target: { value: "Name" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Save Visual" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      /SUM requires a numeric column/i,
-    );
-    expect(onSaveVisual).not.toHaveBeenCalled();
-
-    // Repair drifted Table Visual: uncheck missing column + clear missing Sort By -> saves cleanly
-    fireEvent.click(editButtons[0]);
-    expect(screen.getAllByText("RemovedCol__c (missing)")).toHaveLength(2);
-    fireEvent.click(screen.getByLabelText(/RemovedCol__c \(missing\)/i));
-    fireEvent.change(screen.getByLabelText("Sort By"), {
-      target: { value: "" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Save Visual" }));
-
-    await waitFor(() =>
-      expect(onSaveVisual).toHaveBeenCalledWith(
-        "rep-1",
-        "page-1",
-        expect.objectContaining({
-          id: "vis-drifted-table",
-          config: expect.objectContaining({
-            kind: "table",
-            columns: ["Name"],
-            sortBy: null,
-          }),
+    // Selected visual shows missing-field indicator in X-Axis well and lets user clear it
+    expect(screen.getByText("(missing)")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Clear Accounts.RemovedField__c"));
+    expect(onSaveVisual).toHaveBeenCalledWith(
+      "rep-1",
+      "page-1",
+      expect.objectContaining({
+        id: "vis-bar",
+        config: expect.objectContaining({
+          kind: "barChart",
+          dimension: null,
         }),
-      ),
+      }),
+    );
+
+    // Click X on Accounts.Name and Y on Opp Lines.New_ARR__c directly in Data pane
+    fireEvent.click(screen.getByLabelText("Set Accounts.Name as X-Axis"));
+    expect(onSaveVisual).toHaveBeenCalledWith(
+      "rep-1",
+      "page-1",
+      expect.objectContaining({
+        id: "vis-bar",
+        config: expect.objectContaining({
+          kind: "barChart",
+          dimension: { datasetId: "ds-acc", column: "Name" },
+        }),
+      }),
+    );
+
+    fireEvent.click(
+      screen.getByLabelText("Set Opp Lines.New_ARR__c as Y-Axis"),
+    );
+    expect(onSaveVisual).toHaveBeenCalledWith(
+      "rep-1",
+      "page-1",
+      expect.objectContaining({
+        id: "vis-bar",
+        config: expect.objectContaining({
+          kind: "barChart",
+          valueField: { datasetId: "ds-lines", column: "New_ARR__c" },
+          aggregation: "sum",
+        }),
+      }),
+    );
+
+    // Switch aggregation pill to AVG
+    fireEvent.click(screen.getByRole("button", { name: "AVG" }));
+    expect(onSaveVisual).toHaveBeenCalledWith(
+      "rep-1",
+      "page-1",
+      expect.objectContaining({
+        id: "vis-bar",
+        config: expect.objectContaining({
+          kind: "barChart",
+          aggregation: "avg",
+        }),
+      }),
+    );
+
+    // Switching Visual type in Visualizations gallery from Bar Chart -> Table preserves bound FieldRefs
+    fireEvent.click(screen.getByRole("button", { name: /^Table$/i }));
+    expect(onSaveVisual).toHaveBeenCalledWith(
+      "rep-1",
+      "page-1",
+      expect.objectContaining({
+        id: "vis-bar",
+        config: expect.objectContaining({
+          kind: "table",
+          columns: [
+            { datasetId: "ds-acc", column: "RemovedField__c" },
+            { datasetId: "ds-lines", column: "New_ARR__c" },
+          ],
+        }),
+      }),
     );
   });
 
@@ -350,6 +396,7 @@ describe("ReportView snap-to-grid Page and Visuals", () => {
     };
     const onCreateReport = vi.fn().mockResolvedValue(createdReport);
     const onCreatePage = vi.fn().mockResolvedValue("p-2");
+    const onSaveVisual = vi.fn();
     const noop = vi.fn().mockResolvedValue(undefined);
 
     const { rerender } = render(
@@ -361,7 +408,7 @@ describe("ReportView snap-to-grid Page and Visuals", () => {
         onDeleteReport={noop}
         onCreatePage={onCreatePage}
         onDeletePage={noop}
-        onSaveVisual={noop}
+        onSaveVisual={onSaveVisual}
         onDeleteVisual={noop}
         onReorderVisuals={noop}
       />,
@@ -384,7 +431,7 @@ describe("ReportView snap-to-grid Page and Visuals", () => {
         onDeleteReport={noop}
         onCreatePage={onCreatePage}
         onDeletePage={noop}
-        onSaveVisual={noop}
+        onSaveVisual={onSaveVisual}
         onDeleteVisual={noop}
         onReorderVisuals={noop}
       />,
