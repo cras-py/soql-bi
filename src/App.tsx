@@ -175,8 +175,8 @@ export function App() {
     }
   };
 
-  const handleRunQuery = async () => {
-    if (!selectedOrgId || running) return;
+  const handleRunQuery = useCallback(async () => {
+    if (!selectedOrgId || running || activeRunIdRef.current) return;
 
     const parsedCap = Number.parseInt(maxRowsInput, 10);
     const maxRows =
@@ -207,7 +207,18 @@ export function App() {
       activeRunIdRef.current = null;
       setRunning(false);
     }
-  };
+  }, [selectedOrgId, running, maxRowsInput, datasetName, soql, loadPreview]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "F5") {
+        event.preventDefault();
+        void handleRunQuery();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [handleRunQuery]);
 
   const handleCancelQuery = async () => {
     const runId = activeRunIdRef.current;

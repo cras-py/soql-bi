@@ -1,5 +1,12 @@
 import { useEffect, useRef } from "react";
-import { autocompletion } from "@codemirror/autocomplete";
+import {
+  acceptCompletion,
+  autocompletion,
+  closeCompletion,
+  completionKeymap,
+  completionStatus,
+} from "@codemirror/autocomplete";
+import { insertNewlineAndIndent } from "@codemirror/commands";
 import { basicSetup } from "codemirror";
 import { sql } from "@codemirror/lang-sql";
 import { oneDark } from "@codemirror/theme-one-dark";
@@ -17,6 +24,11 @@ interface SoqlEditorProps {
   onRunShortcut?: () => void;
   schemaProvider?: SoqlSchemaProvider | null;
 }
+
+const SOQL_COMPLETION_KEYMAP = [
+  ...completionKeymap.filter((binding) => binding.key !== "Enter"),
+  { key: "Tab", run: acceptCompletion },
+];
 
 export function SoqlEditor({
   value,
@@ -38,8 +50,27 @@ export function SoqlEditor({
     const parent = containerRef.current;
     if (!parent) return;
 
-    const runKeymap = Prec.highest(
+    const editorKeymap = Prec.highest(
       keymap.of([
+        ...SOQL_COMPLETION_KEYMAP,
+        {
+          key: "Enter",
+          run: (view) => {
+            if (completionStatus(view.state) !== null) {
+              closeCompletion(view);
+              return insertNewlineAndIndent(view);
+            }
+            return false;
+          },
+        },
+        {
+          key: "F5",
+          preventDefault: true,
+          run: () => {
+            onRunRef.current?.();
+            return true;
+          },
+        },
         {
           key: "Mod-Enter",
           run: () => {
@@ -57,12 +88,14 @@ export function SoqlEditor({
     const state = EditorState.create({
       doc: value,
       extensions: [
-        runKeymap,
+        editorKeymap,
         basicSetup,
         sql({ dialect: SOQL_DIALECT }),
         autocompletion({
+          defaultKeymap: false,
           override: [soqlCompletion],
           activateOnTyping: true,
+          interactionDelay: 0,
         }),
         oneDark,
         EditorView.updateListener.of((update) => {

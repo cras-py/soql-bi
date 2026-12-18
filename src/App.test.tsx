@@ -182,4 +182,48 @@ describe("App shell and SOQL query workflow", () => {
       expect.objectContaining({ runId: expect.any(String) }),
     );
   });
+
+  it("executes the active query when F5 is pressed", async () => {
+    const datasetSummary = {
+      id: "ds-f5",
+      name: "Accounts",
+      orgConnectionId: "conn-1",
+      soql: "SELECT Id, Name FROM Account LIMIT 50",
+      maxRows: 150000,
+      rowCount: 1,
+      columns: [{ name: "Id", duckdbType: "VARCHAR", salesforceType: "id" }],
+    };
+
+    mockIpc({
+      list_org_connections: () => [
+        {
+          id: "conn-1",
+          name: "my-dev",
+          orgId: "00D1",
+          instanceUrl: "https://acme.my.salesforce.com",
+          username: "analyst@example.com",
+          apiVersion: "68.0",
+          isSandbox: false,
+        },
+      ],
+      execute_query: () => datasetSummary,
+      preview_dataset: () => ({
+        dataset: datasetSummary,
+        offset: 0,
+        limit: 100,
+        rows: [["001F5"]],
+      }),
+    });
+
+    render(<App />);
+    await screen.findByText("my-dev");
+
+    fireEvent.keyDown(window, { key: "F5" });
+
+    expect(await screen.findByText("001F5")).toBeInTheDocument();
+    expect(invokeMock).toHaveBeenCalledWith(
+      "execute_query",
+      expect.objectContaining({ runId: expect.any(String) }),
+    );
+  });
 });

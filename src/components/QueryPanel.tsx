@@ -107,11 +107,12 @@ export function QueryPanel({
         <div className="flex items-center gap-2">
           <button
             type="button"
+            title="Run Query (F5)"
             onClick={onRun}
             disabled={!selectedOrgId || running}
             className="rounded-md bg-emerald-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-40"
           >
-            {running ? "Running…" : "Run Query"}
+            {running ? "Running…" : "Run Query (F5)"}
           </button>
           {running && (
             <button
@@ -144,7 +145,7 @@ export function QueryPanel({
               : "Authenticating with Salesforce CLI and running query…"}
           </span>
           <span className="font-mono text-[11px] text-sky-300">
-            Cmd/Ctrl+Enter
+            F5 · Tab to accept
           </span>
         </div>
       )}
