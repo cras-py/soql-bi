@@ -1,0 +1,13 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+target/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+
+# Local workbooks & scratch files
+*.soqlbi
+.scratch/

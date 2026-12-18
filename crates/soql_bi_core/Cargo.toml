@@ -1,0 +1,10 @@
+[package]
+name = "soql_bi_core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+duckdb = { version = "1.20001", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
