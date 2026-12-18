@@ -112,18 +112,13 @@ fn delete_query(state: State<'_, AppState>, query_id: String) -> Result<(), Stri
         .map_err(|err| err.to_string())
 }
 
-#[tauri::command]
-async fn execute_query(
+async fn run_cancellable_query_fetch(
     app: AppHandle,
-    state: State<'_, AppState>,
+    state: &State<'_, AppState>,
     run_id: String,
+    org: OrgConnection,
     request: QueryRequest,
 ) -> Result<DatasetSummary, String> {
-    let org = state
-        .lock_session()?
-        .get_org_connection(&request.org_connection_id)
-        .map_err(|err| err.to_string())?;
-
     let cancel = Arc::new(AtomicBool::new(false));
     state
         .lock_cancels()?
@@ -155,6 +150,20 @@ async fn execute_query(
 }
 
 #[tauri::command]
+async fn execute_query(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    run_id: String,
+    request: QueryRequest,
+) -> Result<DatasetSummary, String> {
+    let org = state
+        .lock_session()?
+        .get_org_connection(&request.org_connection_id)
+        .map_err(|err| err.to_string())?;
+    run_cancellable_query_fetch(app, &state, run_id, org, request).await
+}
+
+#[tauri::command]
 async fn refresh_dataset(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -171,43 +180,7 @@ async fn refresh_dataset(
             .map_err(|err| err.to_string())?;
         (query, org)
     };
-
-    let cancel = Arc::new(AtomicBool::new(false));
-    state
-        .lock_cancels()?
-        .insert(run_id.clone(), Arc::clone(&cancel));
-
-    let session = Arc::clone(&state.session);
-    let cancels = Arc::clone(&state.active_cancels);
-
-    let request = QueryRequest {
-        query_id: Some(query.id),
-        org_connection_id: query.org_connection_id,
-        dataset_name: query.name,
-        soql: query.soql,
-        max_rows: Some(query.max_rows),
-    };
-
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = CancelGuard { cancels, run_id };
-        let fetched = fetch_query_data(&org, &SystemSfCliRunner, request, &cancel, |progress| {
-            let _ = app.emit("query-progress", &progress);
-        })
-        .map_err(|err| err.to_string())?;
-
-        if cancel.load(Ordering::SeqCst) {
-            return Err("query cancelled".to_string());
-        }
-
-        let mut guard = session
-            .lock()
-            .map_err(|_| "workbook session lock poisoned".to_string())?;
-        guard
-            .store_fetched_dataset(fetched)
-            .map_err(|err| err.to_string())
-    })
-    .await
-    .map_err(|err| format!("background refresh task failed: {err}"))?
+    run_cancellable_query_fetch(app, &state, run_id, org, query.into()).await
 }
 
 #[tauri::command]
@@ -215,7 +188,6 @@ async fn refresh_all_datasets(
     app: AppHandle,
     state: State<'_, AppState>,
     run_id: String,
-    concurrency: Option<usize>,
 ) -> Result<RefreshAllOutcome, String> {
     let jobs = state
         .lock_session()?
@@ -229,14 +201,13 @@ async fn refresh_all_datasets(
 
     let session = Arc::clone(&state.session);
     let cancels = Arc::clone(&state.active_cancels);
-    let max_concurrency = concurrency.unwrap_or(DEFAULT_REFRESH_CONCURRENCY);
 
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = CancelGuard { cancels, run_id };
         let batch = fetch_refresh_batch(
             jobs,
             &SystemSfCliRunner,
-            max_concurrency,
+            DEFAULT_REFRESH_CONCURRENCY,
             &cancel,
             |progress| {
                 let _ = app.emit("query-progress", &progress);

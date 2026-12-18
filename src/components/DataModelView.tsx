@@ -22,6 +22,16 @@ interface DataModelViewProps {
 const SELECT_CLASS =
   "w-full appearance-none rounded-md border border-slate-700 bg-slate-950 py-1.5 pl-2.5 pr-7 text-xs text-slate-100 focus:border-sky-500 focus:outline-none";
 
+function defaultFormFor(datasets: DatasetSummary[]): RelationshipInput {
+  return {
+    fromDatasetId: datasets[0]?.id ?? "",
+    fromColumn: datasets[0]?.columns[0]?.name ?? "",
+    toDatasetId: datasets[1]?.id ?? "",
+    toColumn: datasets[1]?.columns[0]?.name ?? "",
+    filterDirection: "single",
+  };
+}
+
 export function DataModelView({
   datasets,
   relationships,
@@ -31,79 +41,105 @@ export function DataModelView({
   onDeleteRelationship,
 }: DataModelViewProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [fromDatasetId, setFromDatasetId] = useState<string>("");
-  const [fromColumn, setFromColumn] = useState<string>("");
-  const [toDatasetId, setToDatasetId] = useState<string>("");
-  const [toColumn, setToColumn] = useState<string>("");
-  const [filterDirection, setFilterDirection] =
-    useState<FilterDirection>("single");
+  const [form, setForm] = useState<RelationshipInput>(() =>
+    defaultFormFor(datasets),
+  );
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const datasetById = new Map(datasets.map((d) => [d.id, d]));
 
+  // Keep non-editing form selections synchronized when Datasets are added, refreshed, or deleted.
   useEffect(() => {
-    if (datasets.length >= 2 && !fromDatasetId && !toDatasetId) {
-      setFromDatasetId(datasets[0].id);
-      setFromColumn(datasets[0].columns[0]?.name ?? "");
-      setToDatasetId(datasets[1].id);
-      setToColumn(datasets[1].columns[0]?.name ?? "");
-    }
-  }, [datasets, fromDatasetId, toDatasetId]);
+    if (editingId) return;
+    if (datasets.length < 2) return;
+    setForm((prev) => {
+      const fromDs = datasetById.get(prev.fromDatasetId) ?? datasets[0];
+      const toDs = datasetById.get(prev.toDatasetId) ?? datasets[1];
+      const fromColValid = fromDs.columns.some(
+        (c) => c.name.toLowerCase() === prev.fromColumn.toLowerCase(),
+      );
+      const toColValid = toDs.columns.some(
+        (c) => c.name.toLowerCase() === prev.toColumn.toLowerCase(),
+      );
+      const nextFromCol = fromColValid
+        ? prev.fromColumn
+        : (fromDs.columns[0]?.name ?? "");
+      const nextToCol = toColValid
+        ? prev.toColumn
+        : (toDs.columns[0]?.name ?? "");
 
-  const fromDataset = datasetById.get(fromDatasetId);
-  const toDataset = datasetById.get(toDatasetId);
+      if (
+        prev.fromDatasetId === fromDs.id &&
+        prev.toDatasetId === toDs.id &&
+        prev.fromColumn === nextFromCol &&
+        prev.toColumn === nextToCol
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        fromDatasetId: fromDs.id,
+        fromColumn: nextFromCol,
+        toDatasetId: toDs.id,
+        toColumn: nextToCol,
+      };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [datasets, editingId]);
 
-  const handleFromDatasetChange = (id: string) => {
-    setFromDatasetId(id);
+  const fromDataset = datasetById.get(form.fromDatasetId);
+  const toDataset = datasetById.get(form.toDatasetId);
+
+  const updateEndpointDataset = (side: "from" | "to", id: string) => {
     const ds = datasetById.get(id);
-    setFromColumn(ds?.columns[0]?.name ?? "");
-  };
-
-  const handleToDatasetChange = (id: string) => {
-    setToDatasetId(id);
-    const ds = datasetById.get(id);
-    setToColumn(ds?.columns[0]?.name ?? "");
+    const firstCol = ds?.columns[0]?.name ?? "";
+    setForm((prev) =>
+      side === "from"
+        ? { ...prev, fromDatasetId: id, fromColumn: firstCol }
+        : { ...prev, toDatasetId: id, toColumn: firstCol },
+    );
   };
 
   const resetForm = () => {
     setEditingId(null);
-    setFilterDirection("single");
+    setForm(defaultFormFor(datasets));
     setFormError(null);
-    if (datasets.length >= 2) {
-      setFromDatasetId(datasets[0].id);
-      setFromColumn(datasets[0].columns[0]?.name ?? "");
-      setToDatasetId(datasets[1].id);
-      setToColumn(datasets[1].columns[0]?.name ?? "");
-    }
   };
 
   const handleStartEdit = (rel: Relationship) => {
     setEditingId(rel.id);
-    setFromDatasetId(rel.fromDatasetId);
-    setFromColumn(rel.fromColumn);
-    setToDatasetId(rel.toDatasetId);
-    setToColumn(rel.toColumn);
-    setFilterDirection(rel.filterDirection);
+    setForm({
+      fromDatasetId: rel.fromDatasetId,
+      fromColumn: rel.fromColumn,
+      toDatasetId: rel.toDatasetId,
+      toColumn: rel.toColumn,
+      filterDirection: rel.filterDirection,
+    });
     setFormError(null);
+  };
+
+  const handleDelete = async (relId: string) => {
+    setFormError(null);
+    try {
+      await onDeleteRelationship(relId);
+      if (editingId === relId) {
+        resetForm();
+      }
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
     setSubmitting(true);
-    const input: RelationshipInput = {
-      fromDatasetId,
-      fromColumn,
-      toDatasetId,
-      toColumn,
-      filterDirection,
-    };
     try {
       if (editingId) {
-        await onUpdateRelationship(editingId, input);
+        await onUpdateRelationship(editingId, form);
       } else {
-        await onCreateRelationship(input);
+        await onCreateRelationship(form);
       }
       resetForm();
     } catch (err) {
@@ -114,15 +150,17 @@ export function DataModelView({
   };
 
   const warningsByRelId = new Map<string, SchemaDriftWarning[]>();
-  const brokenColsByDataset = new Map<string, Set<string>>();
+  // Map datasetId -> Map<lowercaseCol, originalCaseCol> so original casing is preserved in UI.
+  const brokenColsByDataset = new Map<string, Map<string, string>>();
   for (const w of warnings) {
     if (w.targetKind === "relationship") {
       const list = warningsByRelId.get(w.targetId) ?? [];
       list.push(w);
       warningsByRelId.set(w.targetId, list);
     }
-    const cols = brokenColsByDataset.get(w.datasetId) ?? new Set<string>();
-    cols.add(w.missingColumn.toLowerCase());
+    const cols =
+      brokenColsByDataset.get(w.datasetId) ?? new Map<string, string>();
+    cols.set(w.missingColumn.toLowerCase(), w.missingColumn);
     brokenColsByDataset.set(w.datasetId, cols);
   }
 
@@ -137,6 +175,20 @@ export function DataModelView({
     toSet.add(rel.toColumn.toLowerCase());
     linkedColsByDataset.set(rel.toDatasetId, toSet);
   }
+
+  const columnOptionsFor = (
+    ds: DatasetSummary | undefined,
+    selectedCol: string,
+  ) => {
+    const cols = ds?.columns ?? [];
+    const hasSelected =
+      selectedCol === "" ||
+      cols.some((c) => c.name.toLowerCase() === selectedCol.toLowerCase());
+    return { cols, missingSelected: hasSelected ? null : selectedCol };
+  };
+
+  const fromColOpts = columnOptionsFor(fromDataset, form.fromColumn);
+  const toColOpts = columnOptionsFor(toDataset, form.toColumn);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-5">
@@ -212,8 +264,10 @@ export function DataModelView({
                 <span className="text-slate-400">From Dataset (1)</span>
                 <select
                   aria-label="From Dataset"
-                  value={fromDatasetId}
-                  onChange={(e) => handleFromDatasetChange(e.target.value)}
+                  value={form.fromDatasetId}
+                  onChange={(e) =>
+                    updateEndpointDataset("from", e.target.value)
+                  }
                   className={SELECT_CLASS}
                 >
                   {datasets.map((ds) => (
@@ -232,11 +286,21 @@ export function DataModelView({
                 <span className="text-slate-400">From Column</span>
                 <select
                   aria-label="From Column"
-                  value={fromColumn}
-                  onChange={(e) => setFromColumn(e.target.value)}
+                  value={form.fromColumn}
+                  onChange={(e) =>
+                    setForm((prev) => ({ ...prev, fromColumn: e.target.value }))
+                  }
                   className={SELECT_CLASS}
                 >
-                  {(fromDataset?.columns ?? []).map((col) => (
+                  {fromColOpts.missingSelected && (
+                    <option
+                      value={fromColOpts.missingSelected}
+                      className="bg-slate-950 text-amber-300"
+                    >
+                      ⚠ {fromColOpts.missingSelected} (missing)
+                    </option>
+                  )}
+                  {fromColOpts.cols.map((col) => (
                     <option
                       key={col.name}
                       value={col.name}
@@ -252,8 +316,8 @@ export function DataModelView({
                 <span className="text-slate-400">To Dataset (many)</span>
                 <select
                   aria-label="To Dataset"
-                  value={toDatasetId}
-                  onChange={(e) => handleToDatasetChange(e.target.value)}
+                  value={form.toDatasetId}
+                  onChange={(e) => updateEndpointDataset("to", e.target.value)}
                   className={SELECT_CLASS}
                 >
                   {datasets.map((ds) => (
@@ -272,11 +336,21 @@ export function DataModelView({
                 <span className="text-slate-400">To Column</span>
                 <select
                   aria-label="To Column"
-                  value={toColumn}
-                  onChange={(e) => setToColumn(e.target.value)}
+                  value={form.toColumn}
+                  onChange={(e) =>
+                    setForm((prev) => ({ ...prev, toColumn: e.target.value }))
+                  }
                   className={SELECT_CLASS}
                 >
-                  {(toDataset?.columns ?? []).map((col) => (
+                  {toColOpts.missingSelected && (
+                    <option
+                      value={toColOpts.missingSelected}
+                      className="bg-slate-950 text-amber-300"
+                    >
+                      ⚠ {toColOpts.missingSelected} (missing)
+                    </option>
+                  )}
+                  {toColOpts.cols.map((col) => (
                     <option
                       key={col.name}
                       value={col.name}
@@ -292,9 +366,12 @@ export function DataModelView({
                 <span className="text-slate-400">Filter Direction</span>
                 <select
                   aria-label="Filter Direction"
-                  value={filterDirection}
+                  value={form.filterDirection}
                   onChange={(e) =>
-                    setFilterDirection(e.target.value as FilterDirection)
+                    setForm((prev) => ({
+                      ...prev,
+                      filterDirection: e.target.value as FilterDirection,
+                    }))
                   }
                   className={SELECT_CLASS}
                 >
@@ -326,7 +403,7 @@ export function DataModelView({
             <div className="flex justify-end">
               <button
                 type="submit"
-                disabled={submitting || !fromColumn || !toColumn}
+                disabled={submitting || !form.fromColumn || !form.toColumn}
                 className="rounded-md bg-sky-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
               >
                 {editingId ? "Update Relationship" : "Add Relationship"}
@@ -393,7 +470,7 @@ export function DataModelView({
                       </button>
                       <button
                         type="button"
-                        onClick={() => onDeleteRelationship(rel.id)}
+                        onClick={() => void handleDelete(rel.id)}
                         className="rounded border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] text-rose-200 hover:bg-rose-500/20"
                       >
                         Delete
@@ -428,7 +505,8 @@ export function DataModelView({
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
             {datasets.map((ds) => {
               const linkedCols = linkedColsByDataset.get(ds.id) ?? new Set();
-              const brokenCols = brokenColsByDataset.get(ds.id) ?? new Set();
+              const brokenCols =
+                brokenColsByDataset.get(ds.id) ?? new Map<string, string>();
 
               return (
                 <div
@@ -467,7 +545,7 @@ export function DataModelView({
                         </li>
                       );
                     })}
-                    {[...brokenCols].map((missing) => (
+                    {[...brokenCols.values()].map((missing) => (
                       <li
                         key={`missing-${missing}`}
                         className="flex items-center justify-between bg-amber-500/10 px-3.5 py-1.5 text-amber-200"

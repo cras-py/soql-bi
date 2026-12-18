@@ -15,7 +15,7 @@ pub mod soql;
 pub use data_model::{
     BrokenReferenceKind, DataModelSnapshot, FilterDirection, RefreshAllOutcome, RefreshFailure,
     Relationship, RelationshipInput, SchemaDriftWarning, DEFAULT_REFRESH_CONCURRENCY,
-    SOFT_QUERY_LIMIT,
+    MAX_REFRESH_CONCURRENCY, SOFT_QUERY_LIMIT,
 };
 pub use sf_cli::{discover_sf_orgs, CliRunner, DiscoveredSfOrg, SystemSfCliRunner};
 
@@ -120,6 +120,18 @@ pub struct QueryRequest {
     pub dataset_name: String,
     pub soql: String,
     pub max_rows: Option<usize>,
+}
+
+impl From<QueryDefinition> for QueryRequest {
+    fn from(query: QueryDefinition) -> Self {
+        Self {
+            query_id: Some(query.id),
+            org_connection_id: query.org_connection_id,
+            dataset_name: query.name,
+            soql: query.soql,
+            max_rows: Some(query.max_rows),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -303,18 +315,24 @@ impl WorkbookSession {
 
     // --- Query management ---
 
-    pub fn create_query(&mut self, input: SaveQueryInput) -> Result<QuerySaveResult, CoreError> {
+    fn validate_query_input(
+        &self,
+        input: &SaveQueryInput,
+        editing_id: Option<&str>,
+    ) -> Result<(String, String, usize), CoreError> {
         let name = input.name.trim().to_string();
         if name.is_empty() {
             return Err(CoreError::InvalidSoql("Query name cannot be empty".into()));
         }
         if !self.org_connections.contains_key(&input.org_connection_id) {
-            return Err(CoreError::OrgConnectionNotFound(input.org_connection_id));
+            return Err(CoreError::OrgConnectionNotFound(
+                input.org_connection_id.clone(),
+            ));
         }
         if self
             .queries
             .values()
-            .any(|q| q.name.eq_ignore_ascii_case(&name))
+            .any(|q| Some(q.id.as_str()) != editing_id && q.name.eq_ignore_ascii_case(&name))
         {
             return Err(CoreError::InvalidSoql(format!(
                 "a Query named `{name}` already exists"
@@ -322,12 +340,21 @@ impl WorkbookSession {
         }
 
         let parsed = soql::parse_and_validate_soql(&input.soql)?;
+        Ok((
+            name,
+            parsed.normalized,
+            input.max_rows.unwrap_or(DEFAULT_MAX_ROWS),
+        ))
+    }
+
+    pub fn create_query(&mut self, input: SaveQueryInput) -> Result<QuerySaveResult, CoreError> {
+        let (name, soql, max_rows) = self.validate_query_input(&input, None)?;
         let query = QueryDefinition {
             id: uuid::Uuid::new_v4().to_string(),
             name,
             org_connection_id: input.org_connection_id,
-            soql: parsed.normalized,
-            max_rows: input.max_rows.unwrap_or(DEFAULT_MAX_ROWS),
+            soql,
+            max_rows,
         };
         self.query_order.push(query.id.clone());
         self.queries.insert(query.id.clone(), query.clone());
@@ -344,31 +371,13 @@ impl WorkbookSession {
         if !self.queries.contains_key(query_id) {
             return Err(CoreError::QueryNotFound(query_id.to_string()));
         }
-        let name = input.name.trim().to_string();
-        if name.is_empty() {
-            return Err(CoreError::InvalidSoql("Query name cannot be empty".into()));
-        }
-        if !self.org_connections.contains_key(&input.org_connection_id) {
-            return Err(CoreError::OrgConnectionNotFound(input.org_connection_id));
-        }
-        if self
-            .queries
-            .values()
-            .any(|q| q.id != query_id && q.name.eq_ignore_ascii_case(&name))
-        {
-            return Err(CoreError::InvalidSoql(format!(
-                "a Query named `{name}` already exists"
-            )));
-        }
-
-        let parsed = soql::parse_and_validate_soql(&input.soql)?;
-        let max_rows = input.max_rows.unwrap_or(DEFAULT_MAX_ROWS);
+        let (name, soql, max_rows) = self.validate_query_input(&input, Some(query_id))?;
 
         let updated = QueryDefinition {
             id: query_id.to_string(),
             name: name.clone(),
             org_connection_id: input.org_connection_id.clone(),
-            soql: parsed.normalized.clone(),
+            soql: soql.clone(),
             max_rows,
         };
         self.queries.insert(query_id.to_string(), updated.clone());
@@ -376,7 +385,7 @@ impl WorkbookSession {
         if let Some(ds) = self.datasets.get_mut(query_id) {
             ds.summary.name = name;
             ds.summary.org_connection_id = input.org_connection_id;
-            ds.summary.soql = parsed.normalized;
+            ds.summary.soql = soql;
             ds.summary.max_rows = max_rows;
         }
 
@@ -455,18 +464,7 @@ impl WorkbookSession {
         F: FnMut(QueryProgress),
     {
         let query = self.get_query(query_id)?;
-        self.execute_query(
-            cli,
-            QueryRequest {
-                query_id: Some(query.id),
-                org_connection_id: query.org_connection_id,
-                dataset_name: query.name,
-                soql: query.soql,
-                max_rows: Some(query.max_rows),
-            },
-            cancel,
-            on_progress,
-        )
+        self.execute_query(cli, query.into(), cancel, on_progress)
     }
 
     pub fn refresh_all_datasets<F>(
@@ -516,6 +514,20 @@ impl WorkbookSession {
         &mut self,
         fetched: FetchedQueryData,
     ) -> Result<DatasetSummary, CoreError> {
+        // Prevent renaming an existing Query via Run Query to collide with another Query's name.
+        if let Some(ref qid) = fetched.query_id {
+            if self
+                .queries
+                .values()
+                .any(|q| &q.id != qid && q.name.eq_ignore_ascii_case(&fetched.dataset_name))
+            {
+                return Err(CoreError::InvalidSoql(format!(
+                    "a Query named `{}` already exists",
+                    fetched.dataset_name
+                )));
+            }
+        }
+
         let existing_id = fetched
             .query_id
             .clone()
@@ -824,7 +836,9 @@ where
         });
     }
 
-    let worker_count = concurrency.clamp(1, jobs.len());
+    let worker_count = concurrency
+        .clamp(1, MAX_REFRESH_CONCURRENCY)
+        .min(jobs.len());
     let queue: Mutex<VecDeque<(usize, RefreshJob)>> =
         Mutex::new(jobs.into_iter().enumerate().collect());
     let results: Mutex<Vec<(usize, Result<FetchedQueryData, RefreshFailure>)>> =
@@ -849,13 +863,7 @@ where
 
                 let qid = job.query.id.clone();
                 let dname = job.query.name.clone();
-                let req = QueryRequest {
-                    query_id: Some(job.query.id),
-                    org_connection_id: job.query.org_connection_id,
-                    dataset_name: job.query.name,
-                    soql: job.query.soql,
-                    max_rows: Some(job.query.max_rows),
-                };
+                let req: QueryRequest = job.query.into();
 
                 let res =
                     fetch_query_data(&job.org, cli, req, cancel, progress_ref).map_err(|err| {

@@ -6,6 +6,7 @@ use crate::{CoreError, DatasetSummary, QueryDefinition};
 
 pub const SOFT_QUERY_LIMIT: usize = 20;
 pub const DEFAULT_REFRESH_CONCURRENCY: usize = 4;
+pub const MAX_REFRESH_CONCURRENCY: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,6 +82,11 @@ pub struct DataModelSnapshot {
     pub query_limit_warning: Option<String>,
 }
 
+struct PropagationStep<'a> {
+    target_dataset_id: &'a str,
+    relationship_id: &'a str,
+}
+
 pub fn query_limit_warning(query_count: usize) -> Option<String> {
     if query_count > SOFT_QUERY_LIMIT {
         Some(format!(
@@ -111,36 +117,8 @@ pub fn validate_relationship_input(
         ));
     }
 
-    let from_ds = datasets
-        .get(&input.from_dataset_id)
-        .ok_or_else(|| CoreError::DatasetNotFound(input.from_dataset_id.clone()))?;
-    let to_ds = datasets
-        .get(&input.to_dataset_id)
-        .ok_or_else(|| CoreError::DatasetNotFound(input.to_dataset_id.clone()))?;
-
-    if !from_ds.columns.is_empty()
-        && !from_ds
-            .columns
-            .iter()
-            .any(|c| c.name.eq_ignore_ascii_case(from_col))
-    {
-        return Err(CoreError::InvalidRelationship(format!(
-            "column `{from_col}` does not exist on Dataset `{}`",
-            from_ds.name
-        )));
-    }
-
-    if !to_ds.columns.is_empty()
-        && !to_ds
-            .columns
-            .iter()
-            .any(|c| c.name.eq_ignore_ascii_case(to_col))
-    {
-        return Err(CoreError::InvalidRelationship(format!(
-            "column `{to_col}` does not exist on Dataset `{}`",
-            to_ds.name
-        )));
-    }
+    validate_dataset_column(&input.from_dataset_id, from_col, datasets)?;
+    validate_dataset_column(&input.to_dataset_id, to_col, datasets)?;
 
     let duplicate = existing_relationships.iter().any(|rel| {
         Some(rel.id.as_str()) != editing_id
@@ -155,13 +133,16 @@ pub fn validate_relationship_input(
         ));
     }
 
+    let candidate_id = editing_id
+        .map(str::to_string)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let mut candidate = existing_relationships
         .iter()
         .filter(|rel| Some(rel.id.as_str()) != editing_id)
         .cloned()
         .collect::<Vec<_>>();
     candidate.push(Relationship {
-        id: editing_id.unwrap_or("__candidate__").to_string(),
+        id: candidate_id,
         from_dataset_id: input.from_dataset_id.clone(),
         from_column: from_col.to_string(),
         to_dataset_id: input.to_dataset_id.clone(),
@@ -169,17 +150,40 @@ pub fn validate_relationship_input(
         filter_direction: input.filter_direction,
     });
 
-    validate_acyclic_filter_graph(&candidate, datasets)
+    validate_unambiguous_filter_graph(&candidate, datasets)
 }
 
-/// Validates that filter propagation along active Relationships contains no directed cycle
-/// of distinct Relationships (a single Bidirectional Relationship `A <-> B` is valid because
-/// filter propagation never immediately bounces back across the same Relationship edge).
-pub fn validate_acyclic_filter_graph(
+fn validate_dataset_column(
+    dataset_id: &str,
+    column_name: &str,
+    datasets: &HashMap<String, DatasetSummary>,
+) -> Result<(), CoreError> {
+    let ds = datasets
+        .get(dataset_id)
+        .ok_or_else(|| CoreError::DatasetNotFound(dataset_id.to_string()))?;
+    if !ds.columns.is_empty()
+        && !ds
+            .columns
+            .iter()
+            .any(|c| c.name.eq_ignore_ascii_case(column_name))
+    {
+        return Err(CoreError::InvalidRelationship(format!(
+            "column `{column_name}` does not exist on Dataset `{}`",
+            ds.name
+        )));
+    }
+    Ok(())
+}
+
+/// Validates that filter propagation across active Relationships is both acyclic and
+/// unambiguous: from any Dataset, at most one active filter path may reach any other Dataset
+/// (a single Bidirectional Relationship `A <-> B` is valid because propagation never bounces
+/// immediately back across the same Relationship).
+pub fn validate_unambiguous_filter_graph(
     relationships: &[Relationship],
     datasets: &HashMap<String, DatasetSummary>,
 ) -> Result<(), CoreError> {
-    let mut adj: HashMap<&str, Vec<(&str, &str)>> = HashMap::new();
+    let mut adj: HashMap<&str, Vec<PropagationStep<'_>>> = HashMap::new();
     let mut nodes: HashSet<&str> = HashSet::new();
 
     for rel in relationships {
@@ -187,64 +191,114 @@ pub fn validate_acyclic_filter_graph(
         nodes.insert(&rel.to_dataset_id);
         adj.entry(&rel.from_dataset_id)
             .or_default()
-            .push((&rel.to_dataset_id, &rel.id));
+            .push(PropagationStep {
+                target_dataset_id: &rel.to_dataset_id,
+                relationship_id: &rel.id,
+            });
         if rel.filter_direction == FilterDirection::Bidirectional {
             adj.entry(&rel.to_dataset_id)
                 .or_default()
-                .push((&rel.from_dataset_id, &rel.id));
+                .push(PropagationStep {
+                    target_dataset_id: &rel.from_dataset_id,
+                    relationship_id: &rel.id,
+                });
         }
     }
 
-    for start in &nodes {
-        let mut path_nodes: HashSet<&str> = HashSet::new();
-        let mut path_order: Vec<&str> = Vec::new();
-        path_nodes.insert(start);
-        path_order.push(start);
+    let dataset_name = |id: &str| {
+        datasets
+            .get(id)
+            .map(|d| d.name.clone())
+            .unwrap_or_else(|| id.to_string())
+    };
 
-        if let Some(cycle) = dfs_cycle(start, None, &adj, &mut path_nodes, &mut path_order) {
-            let names: Vec<String> = cycle
-                .into_iter()
-                .map(|id| {
-                    datasets
-                        .get(id)
-                        .map(|d| d.name.clone())
-                        .unwrap_or_else(|| id.to_string())
-                })
-                .collect();
-            return Err(CoreError::RelationshipCycle(format!(
-                "Relationship creates an ambiguous filter cycle: {}",
-                names.join(" → ")
-            )));
+    for &start in &nodes {
+        let mut reachable: HashSet<&str> = HashSet::new();
+        reachable.insert(start);
+        let mut path_nodes: HashSet<&str> = HashSet::new();
+        path_nodes.insert(start);
+        let mut path_order: Vec<&str> = vec![start];
+
+        if let Some(conflict) = dfs_filter_conflict(
+            start,
+            None,
+            &adj,
+            &mut reachable,
+            &mut path_nodes,
+            &mut path_order,
+        ) {
+            let names: Vec<String> = conflict.path.into_iter().map(dataset_name).collect();
+            let message = if conflict.is_cycle {
+                format!(
+                    "Relationship creates an ambiguous filter cycle: {}",
+                    names.join(" → ")
+                )
+            } else {
+                format!(
+                    "Relationship creates an ambiguous multi-path filter propagation to {}: {}",
+                    dataset_name(conflict.target),
+                    names.join(" → ")
+                )
+            };
+            return Err(CoreError::RelationshipCycle(message));
         }
     }
 
     Ok(())
 }
 
-fn dfs_cycle<'a>(
+struct FilterConflict<'a> {
+    is_cycle: bool,
+    target: &'a str,
+    path: Vec<&'a str>,
+}
+
+fn dfs_filter_conflict<'a>(
     current: &'a str,
     last_rel_id: Option<&'a str>,
-    adj: &HashMap<&'a str, Vec<(&'a str, &'a str)>>,
+    adj: &HashMap<&'a str, Vec<PropagationStep<'a>>>,
+    reachable: &mut HashSet<&'a str>,
     path_nodes: &mut HashSet<&'a str>,
     path_order: &mut Vec<&'a str>,
-) -> Option<Vec<&'a str>> {
+) -> Option<FilterConflict<'a>> {
     let neighbors = adj.get(current)?;
 
-    for &(next, rel_id) in neighbors {
-        // Never traverse immediately back across the same bidirectional Relationship edge.
-        if last_rel_id == Some(rel_id) {
+    for step in neighbors {
+        // Never traverse immediately back across the same bidirectional Relationship.
+        if last_rel_id == Some(step.relationship_id) {
             continue;
         }
+        let next = step.target_dataset_id;
         if path_nodes.contains(next) {
             let start_idx = path_order.iter().position(|&n| n == next).unwrap_or(0);
             let mut cycle = path_order[start_idx..].to_vec();
             cycle.push(next);
-            return Some(cycle);
+            return Some(FilterConflict {
+                is_cycle: true,
+                target: next,
+                path: cycle,
+            });
+        }
+        if !reachable.insert(next) {
+            let mut path = path_order.clone();
+            path.push(next);
+            return Some(FilterConflict {
+                is_cycle: false,
+                target: next,
+                path,
+            });
         }
         path_nodes.insert(next);
         path_order.push(next);
-        if let Some(cycle) = dfs_cycle(next, Some(rel_id), adj, path_nodes, path_order) {
-            return Some(cycle);
+        if let Some(conflict) = dfs_filter_conflict(
+            next,
+            Some(step.relationship_id),
+            adj,
+            reachable,
+            path_nodes,
+            path_order,
+        ) {
+            return Some(conflict);
         }
         path_order.pop();
         path_nodes.remove(next);

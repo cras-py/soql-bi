@@ -2,7 +2,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export const DEFAULT_MAX_ROWS = 150_000;
-export const SOFT_QUERY_LIMIT = 20;
 
 export interface EngineHealth {
   duckdbVersion: string;
@@ -215,12 +214,8 @@ export async function refreshDataset(
 
 export async function refreshAllDatasets(
   runId: string,
-  concurrency?: number,
 ): Promise<RefreshAllOutcome> {
-  return invoke<RefreshAllOutcome>("refresh_all_datasets", {
-    runId,
-    concurrency: concurrency ?? null,
-  });
+  return invoke<RefreshAllOutcome>("refresh_all_datasets", { runId });
 }
 
 export async function cancelQuery(runId: string): Promise<boolean> {

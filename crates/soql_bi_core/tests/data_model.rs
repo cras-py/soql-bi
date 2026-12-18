@@ -508,7 +508,8 @@ fn validates_relationships_and_rejects_bidirectional_filter_cycles() {
         .expect_err("triangle with bidirectional legs must be rejected as cycle");
     assert!(matches!(cycle_err, CoreError::RelationshipCycle(_)));
 
-    // Downgrading both Account relationships to Single allows Opportunity -> Case (acyclic DAG)
+    // Downgrading both Account relationships to Single still rejects Opportunity -> Case
+    // because Account -> Case AND Account -> Opportunity -> Case creates an ambiguous multi-path filter!
     session
         .update_relationship(
             &r1.id,
@@ -534,7 +535,7 @@ fn validates_relationships_and_rejects_bidirectional_filter_cycles() {
         )
         .expect("downgrade r2 to Single");
 
-    let r3 = session
+    let diamond_err = session
         .create_relationship(RelationshipInput {
             from_dataset_id: opp.id.clone(),
             from_column: "Id".to_string(),
@@ -542,39 +543,22 @@ fn validates_relationships_and_rejects_bidirectional_filter_cycles() {
             to_column: "OpportunityId__c".to_string(),
             filter_direction: FilterDirection::Single,
         })
-        .expect("single-direction DAG is acyclic");
+        .expect_err("ambiguous diamond filter paths must be rejected");
+    assert!(matches!(diamond_err, CoreError::RelationshipCycle(_)));
 
-    // Opting r1 back into Bidirectional while r2 + r3 exist creates cycle: Opp -> Case? Wait:
-    // Account -> Case (r2), Opp -> Case (r3), Account <-> Opp (r1):
-    // Wait: Case has NO outgoing edges, so Opp -> Account -> Case has no return to Opp.
-    // Opting r3 into Bidirectional creates Case -> Opp -> Account -> Case!
-    let bidir_cycle_err = session
-        .update_relationship(
-            &r3.id,
-            RelationshipInput {
-                from_dataset_id: opp.id.clone(),
-                from_column: "Id".to_string(),
-                to_dataset_id: case_q.id.clone(),
-                to_column: "OpportunityId__c".to_string(),
-                filter_direction: FilterDirection::Bidirectional,
-            },
-        )
-        .and_then(|_| {
-            session.update_relationship(
-                &r1.id,
-                RelationshipInput {
-                    from_dataset_id: acc.id.clone(),
-                    from_column: "Id".to_string(),
-                    to_dataset_id: opp.id.clone(),
-                    to_column: "AccountId".to_string(),
-                    filter_direction: FilterDirection::Bidirectional,
-                },
-            )
+    // Removing Account -> Case leaves a clean chain Account -> Opportunity -> Case
+    session.delete_relationship(&r2.id).expect("delete r2");
+    let r3 = session
+        .create_relationship(RelationshipInput {
+            from_dataset_id: opp.id.clone(),
+            from_column: "Id".to_string(),
+            to_dataset_id: case_q.id.clone(),
+            to_column: "OpportunityId__c".to_string(),
+            filter_direction: FilterDirection::Bidirectional,
         })
-        .expect_err("enabling bidirectional on triangle must fail cycle check");
-    assert!(matches!(bidir_cycle_err, CoreError::RelationshipCycle(_)));
+        .expect("unambiguous chain with bidirectional link is valid");
 
-    // Delete r3 works cleanly
-    session.delete_relationship(&r3.id).expect("delete r3");
     assert_eq!(session.list_relationships().len(), 2);
+    session.delete_relationship(&r3.id).expect("delete r3");
+    assert_eq!(session.list_relationships().len(), 1);
 }

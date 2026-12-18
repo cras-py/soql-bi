@@ -40,7 +40,7 @@ type HealthState =
   | { status: "ready"; health: EngineHealth }
   | { status: "error"; message: string };
 
-type WorkspaceTab = "queries" | "data-model";
+type WorkbookView = "queries" | "data-model";
 
 const PREVIEW_PAGE_SIZE = 100;
 const DEFAULT_SOQL = "SELECT Id, Name FROM Account LIMIT 50";
@@ -68,7 +68,7 @@ function makeRunId(): string {
 }
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>("queries");
+  const [activeView, setActiveView] = useState<WorkbookView>("queries");
   const [healthState, setHealthState] = useState<HealthState>({
     status: "loading",
   });
@@ -220,7 +220,7 @@ export function App() {
     setMaxRowsInput(String(DEFAULT_MAX_ROWS));
     setPreview(null);
     setQueryError(null);
-    setActiveTab("queries");
+    setActiveView("queries");
   };
 
   const handleSaveQuery = async () => {
@@ -245,16 +245,29 @@ export function App() {
     }
   };
 
+  const runTrackedOperation = useCallback(
+    async (task: (runId: string) => Promise<void>) => {
+      if (running || activeRunIdRef.current) return;
+      const runId = makeRunId();
+      activeRunIdRef.current = runId;
+      setRunning(true);
+      setQueryError(null);
+      setProgress(null);
+      try {
+        await task(runId);
+      } catch (err) {
+        setQueryError(errorMessage(err));
+      } finally {
+        activeRunIdRef.current = null;
+        setRunning(false);
+      }
+    },
+    [running],
+  );
+
   const handleRunQuery = useCallback(async () => {
-    if (!selectedOrgId || running || activeRunIdRef.current) return;
-
-    const runId = makeRunId();
-    activeRunIdRef.current = runId;
-    setRunning(true);
-    setQueryError(null);
-    setProgress(null);
-
-    try {
+    if (!selectedOrgId) return;
+    await runTrackedOperation(async (runId) => {
       const summary = await executeQuery(runId, {
         queryId: selectedQueryId,
         orgConnectionId: selectedOrgId,
@@ -262,19 +275,13 @@ export function App() {
         soql,
         maxRows: parseMaxRows(),
       });
-
       setSelectedQueryId(summary.id);
       await syncSnapshot();
       await loadPreview(summary.id, 0);
-    } catch (err) {
-      setQueryError(errorMessage(err));
-    } finally {
-      activeRunIdRef.current = null;
-      setRunning(false);
-    }
+    });
   }, [
     selectedOrgId,
-    running,
+    runTrackedOperation,
     selectedQueryId,
     datasetName,
     soql,
@@ -284,38 +291,18 @@ export function App() {
   ]);
 
   const handleRefreshSingle = async (queryId: string) => {
-    if (running || activeRunIdRef.current) return;
-    const runId = makeRunId();
-    activeRunIdRef.current = runId;
-    setRunning(true);
-    setQueryError(null);
-    setProgress(null);
-
-    try {
+    await runTrackedOperation(async (runId) => {
       const summary = await refreshDataset(runId, queryId);
       await syncSnapshot();
       if (selectedQueryId === queryId || preview?.dataset.id === queryId) {
         await loadPreview(summary.id, 0);
       }
-    } catch (err) {
-      setQueryError(errorMessage(err));
-    } finally {
-      activeRunIdRef.current = null;
-      setRunning(false);
-    }
+    });
   };
 
   const handleRefreshAll = async () => {
-    if (running || activeRunIdRef.current || snapshot.queries.length === 0) {
-      return;
-    }
-    const runId = makeRunId();
-    activeRunIdRef.current = runId;
-    setRunning(true);
-    setQueryError(null);
-    setProgress(null);
-
-    try {
+    if (snapshot.queries.length === 0) return;
+    await runTrackedOperation(async (runId) => {
       const outcome = await refreshAllDatasets(runId);
       await syncSnapshot();
       if (outcome.failures.length > 0) {
@@ -332,12 +319,7 @@ export function App() {
       ) {
         await loadPreview(activePreviewId, 0);
       }
-    } catch (err) {
-      setQueryError(errorMessage(err));
-    } finally {
-      activeRunIdRef.current = null;
-      setRunning(false);
-    }
+    });
   };
 
   const handleDeleteQuery = async (queryId: string) => {
@@ -358,14 +340,14 @@ export function App() {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "F5" && activeTab === "queries") {
+      if (event.key === "F5" && activeView === "queries") {
         event.preventDefault();
         void handleRunQuery();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleRunQuery, activeTab]);
+  }, [handleRunQuery, activeView]);
 
   const handleCancelQuery = async () => {
     const runId = activeRunIdRef.current;
@@ -384,7 +366,7 @@ export function App() {
     setMaxRowsInput(String(query.maxRows));
     setSelectedOrgId(query.orgConnectionId);
     setQueryError(null);
-    setActiveTab("queries");
+    setActiveView("queries");
 
     if (snapshot.datasets.some((d) => d.id === query.id)) {
       await loadPreview(query.id, 0);
@@ -433,9 +415,9 @@ export function App() {
           >
             <button
               type="button"
-              onClick={() => setActiveTab("queries")}
+              onClick={() => setActiveView("queries")}
               className={`rounded-md px-3 py-1 font-medium transition ${
-                activeTab === "queries"
+                activeView === "queries"
                   ? "bg-sky-600 text-white"
                   : "text-slate-300 hover:bg-slate-800"
               }`}
@@ -444,9 +426,9 @@ export function App() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab("data-model")}
+              onClick={() => setActiveView("data-model")}
               className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
-                activeTab === "data-model"
+                activeView === "data-model"
                   ? "bg-sky-600 text-white"
                   : "text-slate-300 hover:bg-slate-800"
               }`}
@@ -512,15 +494,49 @@ export function App() {
           />
         </aside>
 
-        {activeTab === "data-model" ? (
-          <DataModelView
-            datasets={snapshot.datasets}
-            relationships={snapshot.relationships}
-            warnings={snapshot.warnings}
-            onCreateRelationship={handleCreateRelationship}
-            onUpdateRelationship={handleUpdateRelationship}
-            onDeleteRelationship={handleDeleteRelationship}
-          />
+        {activeView === "data-model" ? (
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {(running || queryError) && (
+              <div className="space-y-2 border-b border-slate-800 bg-slate-900/60 px-5 py-2.5 text-xs">
+                {running && (
+                  <div className="flex items-center justify-between gap-3 text-sky-200">
+                    <span>
+                      {progress
+                        ? `Refreshing ${progress.datasetName} — page ${progress.page}, ${progress.rowsFetched.toLocaleString()}${
+                            progress.totalSize !== null
+                              ? ` / ${progress.totalSize.toLocaleString()}`
+                              : ""
+                          } rows`
+                        : "Refreshing Datasets…"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCancelQuery}
+                      className="rounded border border-rose-500/60 bg-rose-500/15 px-2.5 py-0.5 text-xs font-medium text-rose-200 hover:bg-rose-500/25"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+                {queryError && (
+                  <div
+                    role="alert"
+                    className="rounded border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-rose-200"
+                  >
+                    {queryError}
+                  </div>
+                )}
+              </div>
+            )}
+            <DataModelView
+              datasets={snapshot.datasets}
+              relationships={snapshot.relationships}
+              warnings={snapshot.warnings}
+              onCreateRelationship={handleCreateRelationship}
+              onUpdateRelationship={handleUpdateRelationship}
+              onDeleteRelationship={handleDeleteRelationship}
+            />
+          </div>
         ) : (
           <main className="flex min-w-0 flex-1 flex-col gap-4 overflow-hidden p-5">
             <QueryPanel
