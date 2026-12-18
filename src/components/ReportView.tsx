@@ -3,6 +3,7 @@ import { DataFieldsPane } from "./DataFieldsPane";
 import { VisualCard } from "./VisualCard";
 import { VisualInspectorPane } from "./VisualInspectorPane";
 import type {
+  CrossFilter,
   DatasetSummary,
   FieldRef,
   GridLayout,
@@ -16,7 +17,9 @@ import type {
 import {
   assignBarWellField,
   convertVisualKind,
+  fieldRefMatches,
   isNumericDuckDbType,
+  resolveFieldMeta,
   toggleTableColumn,
   toggleTableSort,
   type BarWell,
@@ -74,6 +77,9 @@ export function ReportView({
   const [activeBarWell, setActiveBarWell] = useState<BarWell>("dimension");
   const [newReportName, setNewReportName] = useState("Sales Overview");
   const [error, setError] = useState<string | null>(null);
+  const [pageFiltersByKey, setPageFiltersByKey] = useState<
+    Record<string, CrossFilter[]>
+  >({});
 
   const activeReport =
     reports.find((r) => r.id === selectedReportId) ?? reports[0] ?? null;
@@ -83,6 +89,50 @@ export function ReportView({
     null;
   const selectedVisual =
     activePage?.visuals.find((v) => v.id === selectedVisualId) ?? null;
+
+  const pageFilterKey =
+    activeReport && activePage ? `${activeReport.id}:${activePage.id}` : "";
+  const activePageFilters = pageFilterKey
+    ? (pageFiltersByKey[pageFilterKey] ?? [])
+    : [];
+
+  const handleToggleCrossFilter = (nextFilter: CrossFilter) => {
+    if (!pageFilterKey) return;
+    setPageFiltersByKey((prev) => {
+      const current = prev[pageFilterKey] ?? [];
+      const existing = current.find(
+        (f) => f.sourceVisualId === nextFilter.sourceVisualId,
+      );
+      const isExactSame =
+        existing !== undefined &&
+        fieldRefMatches(existing.field, nextFilter.field) &&
+        existing.value === nextFilter.value;
+      const updated = isExactSame
+        ? current.filter((f) => f.sourceVisualId !== nextFilter.sourceVisualId)
+        : [
+            ...current.filter(
+              (f) => f.sourceVisualId !== nextFilter.sourceVisualId,
+            ),
+            nextFilter,
+          ];
+      return { ...prev, [pageFilterKey]: updated };
+    });
+  };
+
+  const handleRemoveCrossFilter = (sourceVisualId: string) => {
+    if (!pageFilterKey) return;
+    setPageFiltersByKey((prev) => ({
+      ...prev,
+      [pageFilterKey]: (prev[pageFilterKey] ?? []).filter(
+        (f) => f.sourceVisualId !== sourceVisualId,
+      ),
+    }));
+  };
+
+  const handleClearPageFilters = () => {
+    if (!pageFilterKey) return;
+    setPageFiltersByKey((prev) => ({ ...prev, [pageFilterKey]: [] }));
+  };
 
   // Keep a ref synced only when selectedVisual prop updates so rapid blur+click updates merge cleanly.
   const latestVisualRef = useRef<Visual | null>(selectedVisual);
@@ -265,6 +315,7 @@ export function ReportView({
     if (!activeReport || !activePage) return;
     await runGuarded(async () => {
       await onDeleteVisual(activeReport.id, activePage.id, visualId);
+      handleRemoveCrossFilter(visualId);
       if (selectedVisualId === visualId) {
         setSelectedVisualId(null);
       }
@@ -440,6 +491,57 @@ export function ReportView({
             onClick={handleDeselectOnEmptyClick}
             className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-5"
           >
+            {activePageFilters.length > 0 && (
+              <div
+                role="region"
+                aria-label="Active cross-filters"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs"
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-semibold text-sky-300">
+                    Cross-filters:
+                  </span>
+                  {activePageFilters.map((filter) => {
+                    const meta = resolveFieldMeta(datasets, filter.field);
+                    const valLabel = filter.value ?? "(Blank)";
+                    const pillLabel = `${meta.datasetName}.${meta.columnName} = ${valLabel}`;
+                    return (
+                      <span
+                        key={filter.sourceVisualId}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/50 bg-sky-500/20 px-2.5 py-0.5 text-[11px] text-sky-100"
+                      >
+                        <span>
+                          <span className="text-sky-300">
+                            {meta.datasetName}.
+                          </span>
+                          <span className="font-mono">{meta.columnName}</span>
+                          {" = "}
+                          <span className="font-semibold">{valLabel}</span>
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Remove filter ${pillLabel}`}
+                          onClick={() =>
+                            handleRemoveCrossFilter(filter.sourceVisualId)
+                          }
+                          className="rounded-full px-1 text-sky-200 hover:bg-sky-400/20 hover:text-white"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleClearPageFilters}
+                  className="shrink-0 rounded-md border border-sky-400/40 px-2.5 py-0.5 text-[11px] font-medium text-sky-200 hover:bg-sky-500/20"
+                >
+                  Clear all filters
+                </button>
+              </div>
+            )}
+
             {visualWarnings.length > 0 && (
               <div
                 role="status"
@@ -497,6 +599,7 @@ export function ReportView({
                       totalCount={activePage.visuals.length}
                       selected={visual.id === selectedVisual?.id}
                       dataVersion={dataVersion}
+                      pageFilters={activePageFilters}
                       onSelect={setSelectedVisualId}
                       onMove={(from, to) => void handleMoveVisual(from, to)}
                       onResize={(v, layout) =>
@@ -506,6 +609,7 @@ export function ReportView({
                         void handleSortTableVisual(v, field)
                       }
                       onDelete={(vid) => void handleDeleteVisual(vid)}
+                      onToggleCrossFilter={handleToggleCrossFilter}
                     />
                   ))}
                 </div>

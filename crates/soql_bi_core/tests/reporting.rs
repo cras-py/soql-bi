@@ -7,7 +7,7 @@ use std::thread;
 
 use serde_json::{json, Value};
 use soql_bi_core::{
-    Aggregation, BrokenReferenceKind, CliRunner, CoreError, DiscoveredSfOrg, FieldRef,
+    Aggregation, BrokenReferenceKind, CliRunner, CoreError, CrossFilter, DiscoveredSfOrg, FieldRef,
     FilterDirection, GridLayout, RelationshipInput, SaveQueryInput, SortDirection, VisualConfig,
     VisualData, VisualInput, WorkbookSession,
 };
@@ -213,7 +213,7 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
         .expect("save draft bar");
     assert!(matches!(
         session
-            .query_visual(&report.id, &page2.id, &blank_bar.id, 0)
+            .query_visual(&report.id, &page2.id, &blank_bar.id, &[], 0)
             .unwrap(),
         VisualData::Incomplete { .. }
     ));
@@ -244,7 +244,7 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
         .expect("save table visual");
 
     let table_page1 = session
-        .query_visual(&report.id, &page1_id, &table_visual.id, 0)
+        .query_visual(&report.id, &page1_id, &table_visual.id, &[], 0)
         .expect("query table page 1");
     match table_page1 {
         VisualData::Table {
@@ -268,7 +268,7 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
 
     // Table pagination (offset > 0) + NULLS LAST verification
     match session
-        .query_visual(&report.id, &page1_id, &table_visual.id, 2)
+        .query_visual(&report.id, &page1_id, &table_visual.id, &[], 2)
         .unwrap()
     {
         VisualData::Table { rows, offset, .. } => {
@@ -279,7 +279,7 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
         other => panic!("expected Table data, got {other:?}"),
     }
     match session
-        .query_visual(&report.id, &page1_id, &table_visual.id, 4)
+        .query_visual(&report.id, &page1_id, &table_visual.id, &[], 4)
         .unwrap()
     {
         VisualData::Table { rows, .. } => {
@@ -314,7 +314,7 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
         .expect("save bar visual");
 
     match session
-        .query_visual(&report.id, &page1_id, &bar_visual.id, 0)
+        .query_visual(&report.id, &page1_id, &bar_visual.id, &[], 0)
         .unwrap()
     {
         VisualData::BarChart {
@@ -365,7 +365,7 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
             )
             .unwrap();
         match session
-            .query_visual(&report.id, &page1_id, &bar_visual.id, 0)
+            .query_visual(&report.id, &page1_id, &bar_visual.id, &[], 0)
             .unwrap()
         {
             VisualData::BarChart {
@@ -398,7 +398,7 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
         )
         .unwrap();
     assert!(matches!(
-        session.query_visual(&report.id, &page2.id, &bad_sum.id, 0),
+        session.query_visual(&report.id, &page2.id, &bad_sum.id, &[], 0),
         Err(CoreError::InvalidVisual(_))
     ));
 
@@ -446,11 +446,11 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
         .all(|w| w.target_kind == BrokenReferenceKind::Visual && w.missing_column == "Amount"));
 
     assert!(matches!(
-        session.query_visual(&report.id, &page1_id, &bar_visual.id, 0),
+        session.query_visual(&report.id, &page1_id, &bar_visual.id, &[], 0),
         Err(CoreError::VisualColumnMissing { .. })
     ));
     assert!(matches!(
-        session.query_visual(&report.id, &page1_id, &table_visual.id, 0),
+        session.query_visual(&report.id, &page1_id, &table_visual.id, &[], 0),
         Err(CoreError::VisualColumnMissing { .. })
     ));
 
@@ -678,7 +678,7 @@ fn executes_multi_hop_cross_dataset_visuals_over_relationships() {
         .unwrap();
 
     let missing_rel_err = session
-        .query_visual(&report.id, &page_id, &arr_by_account.id, 0)
+        .query_visual(&report.id, &page_id, &arr_by_account.id, &[], 0)
         .expect_err("must fail without Relationships");
     assert!(
         matches!(&missing_rel_err, CoreError::InvalidVisual(msg) if msg.contains("No Relationship path")),
@@ -716,7 +716,7 @@ fn executes_multi_hop_cross_dataset_visuals_over_relationships() {
 
     // Now the exact same multi-hop Bar Chart executes across Accounts <- Opportunities <- Opp Lines!
     match session
-        .query_visual(&report.id, &page_id, &arr_by_account.id, 0)
+        .query_visual(&report.id, &page_id, &arr_by_account.id, &[], 0)
         .expect("multi-hop bar chart succeeds")
     {
         VisualData::BarChart {
@@ -759,7 +759,7 @@ fn executes_multi_hop_cross_dataset_visuals_over_relationships() {
         )
         .unwrap();
     match session
-        .query_visual(&report.id, &page_id, &line_table.id, 0)
+        .query_visual(&report.id, &page_id, &line_table.id, &[], 0)
         .expect("multi-hop table succeeds")
     {
         VisualData::Table {
@@ -807,7 +807,7 @@ fn executes_multi_hop_cross_dataset_visuals_over_relationships() {
         )
         .unwrap();
     let fanout_err = session
-        .query_visual(&report.id, &page_id, &fanout_bar.id, 0)
+        .query_visual(&report.id, &page_id, &fanout_bar.id, &[], 0)
         .expect_err("1 -> many fan-out aggregation must fail cleanly");
     assert!(
         matches!(&fanout_err, CoreError::InvalidVisual(msg) if msg.contains("1 → many")),
@@ -836,7 +836,7 @@ fn executes_multi_hop_cross_dataset_visuals_over_relationships() {
         )
         .unwrap();
     let chasm_err = session
-        .query_visual(&report.id, &page_id, &chasm_table.id, 0)
+        .query_visual(&report.id, &page_id, &chasm_table.id, &[], 0)
         .expect_err("unrelated many branches must fail cleanly");
     assert!(matches!(chasm_err, CoreError::InvalidVisual(_)));
 
@@ -859,7 +859,7 @@ fn executes_multi_hop_cross_dataset_visuals_over_relationships() {
         )
         .unwrap();
     let chasm_bar_err = session
-        .query_visual(&report.id, &page_id, &chasm_bar.id, 0)
+        .query_visual(&report.id, &page_id, &chasm_bar.id, &[], 0)
         .expect_err("bar chart across sibling many branches must report chasm");
     assert!(
         matches!(&chasm_bar_err, CoreError::InvalidVisual(msg) if msg.contains("many-to-many branches")),
@@ -904,7 +904,584 @@ fn executes_multi_hop_cross_dataset_visuals_over_relationships() {
         "expected cross-Dataset drift warning on Accounts.Name, got {warnings:?}"
     );
     assert!(matches!(
-        session.query_visual(&report.id, &page_id, &arr_by_account.id, 0),
+        session.query_visual(&report.id, &page_id, &arr_by_account.id, &[], 0),
         Err(CoreError::VisualColumnMissing { .. })
     ));
+}
+
+#[test]
+fn propagates_cross_filters_across_single_multi_hop_and_bidirectional_relationships() {
+    let acc_soql = "SELECT Id, Name, AnnualRevenue FROM Account";
+    let opp_soql = "SELECT Id, Name, AccountId, StageName FROM Opportunity";
+    let line_soql = "SELECT Id, Name, OpportunityId, New_ARR__c FROM OpportunityLineItem";
+    let case_soql = "SELECT Id, Subject, AccountId FROM Case";
+    let region_soql = "SELECT Id, Name FROM Region__c";
+
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/services/data/v64.0/sobjects/Account/describe".to_string(),
+        (
+            200,
+            json!({
+                "name": "Account",
+                "fields": [
+                    { "name": "Id", "type": "id" },
+                    { "name": "Name", "type": "string" },
+                    { "name": "AnnualRevenue", "type": "currency", "precision": 18, "scale": 2 }
+                ]
+            })
+            .to_string(),
+        ),
+    );
+    routes.insert(
+        "/services/data/v64.0/sobjects/Opportunity/describe".to_string(),
+        (
+            200,
+            json!({
+                "name": "Opportunity",
+                "fields": [
+                    { "name": "Id", "type": "id" },
+                    { "name": "Name", "type": "string" },
+                    { "name": "AccountId", "type": "reference" },
+                    { "name": "StageName", "type": "picklist" }
+                ]
+            })
+            .to_string(),
+        ),
+    );
+    routes.insert(
+        "/services/data/v64.0/sobjects/OpportunityLineItem/describe".to_string(),
+        (
+            200,
+            json!({
+                "name": "OpportunityLineItem",
+                "fields": [
+                    { "name": "Id", "type": "id" },
+                    { "name": "Name", "type": "string" },
+                    { "name": "OpportunityId", "type": "reference" },
+                    { "name": "New_ARR__c", "type": "currency", "precision": 16, "scale": 2 }
+                ]
+            })
+            .to_string(),
+        ),
+    );
+    routes.insert(
+        "/services/data/v64.0/sobjects/Case/describe".to_string(),
+        (
+            200,
+            json!({
+                "name": "Case",
+                "fields": [
+                    { "name": "Id", "type": "id" },
+                    { "name": "Subject", "type": "string" },
+                    { "name": "AccountId", "type": "reference" }
+                ]
+            })
+            .to_string(),
+        ),
+    );
+    routes.insert(
+        "/services/data/v64.0/sobjects/Region__c/describe".to_string(),
+        (
+            200,
+            json!({
+                "name": "Region__c",
+                "fields": [
+                    { "name": "Id", "type": "id" },
+                    { "name": "Name", "type": "string" }
+                ]
+            })
+            .to_string(),
+        ),
+    );
+
+    routes.insert(
+        query_route(acc_soql),
+        (
+            200,
+            json!({
+                "totalSize": 2,
+                "done": true,
+                "records": [
+                    { "attributes": { "type": "Account" }, "Id": "001A", "Name": "Acme Corp", "AnnualRevenue": 500000.00 },
+                    { "attributes": { "type": "Account" }, "Id": "001B", "Name": "Globex", "AnnualRevenue": 250000.00 }
+                ]
+            })
+            .to_string(),
+        ),
+    );
+    routes.insert(
+        query_route(opp_soql),
+        (
+            200,
+            json!({
+                "totalSize": 3,
+                "done": true,
+                "records": [
+                    { "attributes": { "type": "Opportunity" }, "Id": "0061", "Name": "Acme Expansion", "AccountId": "001A", "StageName": "Closed Won" },
+                    { "attributes": { "type": "Opportunity" }, "Id": "0062", "Name": "Acme Renewal", "AccountId": "001A", "StageName": "Closed Won" },
+                    { "attributes": { "type": "Opportunity" }, "Id": "0063", "Name": "Globex New", "AccountId": "001B", "StageName": "Prospecting" }
+                ]
+            })
+            .to_string(),
+        ),
+    );
+    routes.insert(
+        query_route(line_soql),
+        (
+            200,
+            json!({
+                "totalSize": 5,
+                "done": true,
+                "records": [
+                    { "attributes": { "type": "OpportunityLineItem" }, "Id": "00k1", "Name": "Platform Seat", "OpportunityId": "0061", "New_ARR__c": 1000.00 },
+                    { "attributes": { "type": "OpportunityLineItem" }, "Id": "00k2", "Name": "Analytics Add-on", "OpportunityId": "0061", "New_ARR__c": 500.00 },
+                    { "attributes": { "type": "OpportunityLineItem" }, "Id": "00k3", "Name": "Enterprise Tier", "OpportunityId": "0062", "New_ARR__c": 2000.00 },
+                    { "attributes": { "type": "OpportunityLineItem" }, "Id": "00k4", "Name": "Starter Pack", "OpportunityId": "0063", "New_ARR__c": 750.00 },
+                    { "attributes": { "type": "OpportunityLineItem" }, "Id": "00k5", "Name": "Orphan Line", "OpportunityId": "006MISSING", "New_ARR__c": 100.00 }
+                ]
+            })
+            .to_string(),
+        ),
+    );
+    routes.insert(
+        query_route(case_soql),
+        (
+            200,
+            json!({
+                "totalSize": 2,
+                "done": true,
+                "records": [
+                    { "attributes": { "type": "Case" }, "Id": "5001", "Subject": "Login issue", "AccountId": "001A" },
+                    { "attributes": { "type": "Case" }, "Id": "5002", "Subject": "Billing question", "AccountId": "001B" }
+                ]
+            })
+            .to_string(),
+        ),
+    );
+    routes.insert(
+        query_route(region_soql),
+        (
+            200,
+            json!({
+                "totalSize": 2,
+                "done": true,
+                "records": [
+                    { "attributes": { "type": "Region__c" }, "Id": "a001", "Name": "EMEA" },
+                    { "attributes": { "type": "Region__c" }, "Id": "a002", "Name": "NA" }
+                ]
+            })
+            .to_string(),
+        ),
+    );
+
+    let server = MockServer::start(routes);
+    let cli = MockCli {
+        instance_url: server.base_url.clone(),
+    };
+    let mut session = WorkbookSession::open_in_memory().expect("session opens");
+    let org_id = import_dev_org(&mut session, &server.base_url);
+
+    let acc_q = session
+        .create_query(SaveQueryInput {
+            org_connection_id: org_id.clone(),
+            name: "Accounts".to_string(),
+            soql: acc_soql.to_string(),
+            max_rows: None,
+        })
+        .unwrap()
+        .query;
+    let opp_q = session
+        .create_query(SaveQueryInput {
+            org_connection_id: org_id.clone(),
+            name: "Opportunities".to_string(),
+            soql: opp_soql.to_string(),
+            max_rows: None,
+        })
+        .unwrap()
+        .query;
+    let line_q = session
+        .create_query(SaveQueryInput {
+            org_connection_id: org_id.clone(),
+            name: "Opp Lines".to_string(),
+            soql: line_soql.to_string(),
+            max_rows: None,
+        })
+        .unwrap()
+        .query;
+    let case_q = session
+        .create_query(SaveQueryInput {
+            org_connection_id: org_id.clone(),
+            name: "Cases".to_string(),
+            soql: case_soql.to_string(),
+            max_rows: None,
+        })
+        .unwrap()
+        .query;
+    let region_q = session
+        .create_query(SaveQueryInput {
+            org_connection_id: org_id,
+            name: "Regions".to_string(),
+            soql: region_soql.to_string(),
+            max_rows: None,
+        })
+        .unwrap()
+        .query;
+
+    for qid in [&acc_q.id, &opp_q.id, &line_q.id, &case_q.id, &region_q.id] {
+        session
+            .refresh_dataset(&cli, qid, Arc::new(AtomicBool::new(false)), |_| {})
+            .unwrap();
+    }
+
+    let acc_opp_rel = session
+        .create_relationship(RelationshipInput {
+            from_dataset_id: acc_q.id.clone(),
+            from_column: "Id".to_string(),
+            to_dataset_id: opp_q.id.clone(),
+            to_column: "AccountId".to_string(),
+            filter_direction: FilterDirection::Single,
+        })
+        .unwrap();
+    session
+        .create_relationship(RelationshipInput {
+            from_dataset_id: opp_q.id.clone(),
+            from_column: "Id".to_string(),
+            to_dataset_id: line_q.id.clone(),
+            to_column: "OpportunityId".to_string(),
+            filter_direction: FilterDirection::Single,
+        })
+        .unwrap();
+    session
+        .create_relationship(RelationshipInput {
+            from_dataset_id: acc_q.id.clone(),
+            from_column: "Id".to_string(),
+            to_dataset_id: case_q.id.clone(),
+            to_column: "AccountId".to_string(),
+            filter_direction: FilterDirection::Single,
+        })
+        .unwrap();
+
+    let report = session
+        .create_report("Cross-Filter Report".to_string())
+        .unwrap();
+    let page_id = report.pages[0].id.clone();
+
+    let acc_bar = session
+        .save_visual(
+            &report.id,
+            &page_id,
+            VisualInput {
+                id: None,
+                title: "Account Revenue".to_string(),
+                layout: GridLayout::default(),
+                config: VisualConfig::BarChart {
+                    dimension: Some(FieldRef::new(&acc_q.id, "Name")),
+                    value_field: Some(FieldRef::new(&acc_q.id, "AnnualRevenue")),
+                    aggregation: Aggregation::Sum,
+                    sort_direction: SortDirection::Desc,
+                    limit: 10,
+                },
+            },
+        )
+        .unwrap();
+    let opp_bar = session
+        .save_visual(
+            &report.id,
+            &page_id,
+            VisualInput {
+                id: None,
+                title: "Opps by Stage".to_string(),
+                layout: GridLayout::default(),
+                config: VisualConfig::BarChart {
+                    dimension: Some(FieldRef::new(&opp_q.id, "StageName")),
+                    value_field: Some(FieldRef::new(&opp_q.id, "Id")),
+                    aggregation: Aggregation::Count,
+                    sort_direction: SortDirection::Desc,
+                    limit: 10,
+                },
+            },
+        )
+        .unwrap();
+    let line_bar = session
+        .save_visual(
+            &report.id,
+            &page_id,
+            VisualInput {
+                id: None,
+                title: "ARR by Line".to_string(),
+                layout: GridLayout::default(),
+                config: VisualConfig::BarChart {
+                    dimension: Some(FieldRef::new(&line_q.id, "Name")),
+                    value_field: Some(FieldRef::new(&line_q.id, "New_ARR__c")),
+                    aggregation: Aggregation::Sum,
+                    sort_direction: SortDirection::Desc,
+                    limit: 10,
+                },
+            },
+        )
+        .unwrap();
+    let case_table = session
+        .save_visual(
+            &report.id,
+            &page_id,
+            VisualInput {
+                id: None,
+                title: "Support Cases".to_string(),
+                layout: GridLayout::default(),
+                config: VisualConfig::Table {
+                    columns: vec![FieldRef::new(&case_q.id, "Subject")],
+                    sort_by: Some(FieldRef::new(&case_q.id, "Subject")),
+                    sort_direction: SortDirection::Asc,
+                    page_size: 10,
+                },
+            },
+        )
+        .unwrap();
+    let region_table = session
+        .save_visual(
+            &report.id,
+            &page_id,
+            VisualInput {
+                id: None,
+                title: "Regions".to_string(),
+                layout: GridLayout::default(),
+                config: VisualConfig::Table {
+                    columns: vec![FieldRef::new(&region_q.id, "Name")],
+                    sort_by: None,
+                    sort_direction: SortDirection::Asc,
+                    page_size: 10,
+                },
+            },
+        )
+        .unwrap();
+
+    // 1. Click "Acme Corp" on Account bar -> originates filter that propagates 1-hop & 2-hop
+    let acme_filter = vec![CrossFilter {
+        source_visual_id: acc_bar.id.clone(),
+        field: FieldRef::new(&acc_q.id, "Name"),
+        value: Some("Acme Corp".to_string()),
+    }];
+
+    // Originating Visual keeps both Accounts so user can toggle/switch
+    match session
+        .query_visual(&report.id, &page_id, &acc_bar.id, &acme_filter, 0)
+        .unwrap()
+    {
+        VisualData::BarChart { categories, .. } => {
+            assert_eq!(categories, vec!["Acme Corp", "Globex"]);
+        }
+        other => panic!("expected BarChart, got {other:?}"),
+    }
+
+    // 1-hop: Accounts -> Opportunities
+    match session
+        .query_visual(&report.id, &page_id, &opp_bar.id, &acme_filter, 0)
+        .unwrap()
+    {
+        VisualData::BarChart {
+            categories, values, ..
+        } => {
+            assert_eq!(categories, vec!["Closed Won"]);
+            assert_eq!(values, vec![Some(2.0)]);
+        }
+        other => panic!("expected BarChart, got {other:?}"),
+    }
+
+    // 1-hop parallel branch: Accounts -> Cases
+    match session
+        .query_visual(&report.id, &page_id, &case_table.id, &acme_filter, 0)
+        .unwrap()
+    {
+        VisualData::Table {
+            rows, total_rows, ..
+        } => {
+            assert_eq!(total_rows, 1);
+            assert_eq!(rows, vec![vec![Value::String("Login issue".to_string())]]);
+        }
+        other => panic!("expected Table, got {other:?}"),
+    }
+
+    // 2-hop: Accounts -> Opportunities -> Opp Lines
+    match session
+        .query_visual(&report.id, &page_id, &line_bar.id, &acme_filter, 0)
+        .unwrap()
+    {
+        VisualData::BarChart {
+            categories, values, ..
+        } => {
+            assert_eq!(
+                categories,
+                vec!["Enterprise Tier", "Platform Seat", "Analytics Add-on"]
+            );
+            assert_eq!(values, vec![Some(2000.0), Some(1000.0), Some(500.0)]);
+        }
+        other => panic!("expected BarChart, got {other:?}"),
+    }
+
+    // Disconnected Dataset (Regions) is unaffected
+    match session
+        .query_visual(&report.id, &page_id, &region_table.id, &acme_filter, 0)
+        .unwrap()
+    {
+        VisualData::Table { total_rows, .. } => assert_eq!(total_rows, 2),
+        other => panic!("expected Table, got {other:?}"),
+    }
+
+    // 2. Single-direction isolation: filtering Opportunities.StageName = "Prospecting" flows down
+    // to Opp Lines, but does NOT flow up to Accounts or across to Cases
+    let prospecting_filter = vec![CrossFilter {
+        source_visual_id: opp_bar.id.clone(),
+        field: FieldRef::new(&opp_q.id, "StageName"),
+        value: Some("Prospecting".to_string()),
+    }];
+    match session
+        .query_visual(&report.id, &page_id, &line_bar.id, &prospecting_filter, 0)
+        .unwrap()
+    {
+        VisualData::BarChart {
+            categories, values, ..
+        } => {
+            assert_eq!(categories, vec!["Starter Pack"]);
+            assert_eq!(values, vec![Some(750.0)]);
+        }
+        other => panic!("expected BarChart, got {other:?}"),
+    }
+    match session
+        .query_visual(&report.id, &page_id, &acc_bar.id, &prospecting_filter, 0)
+        .unwrap()
+    {
+        VisualData::BarChart { categories, .. } => {
+            assert_eq!(
+                categories,
+                vec!["Acme Corp", "Globex"],
+                "single-direction edge must not propagate upward to Accounts"
+            );
+        }
+        other => panic!("expected BarChart, got {other:?}"),
+    }
+    match session
+        .query_visual(&report.id, &page_id, &case_table.id, &prospecting_filter, 0)
+        .unwrap()
+    {
+        VisualData::Table { total_rows, .. } => {
+            assert_eq!(
+                total_rows, 2,
+                "single-direction edge must not leak across sibling Cases branch"
+            );
+        }
+        other => panic!("expected Table, got {other:?}"),
+    }
+
+    // 3. Enable Bidirectional on Accounts <-> Opportunities:
+    // Filtering Opportunities.StageName = "Closed Won" (2 Opps on Acme) propagates UP to Accounts
+    // WITHOUT duplicating Acme's AnnualRevenue (still 500k, not 1M) AND onward to Cases!
+    session
+        .update_relationship(
+            &acc_opp_rel.id,
+            RelationshipInput {
+                from_dataset_id: acc_q.id.clone(),
+                from_column: "Id".to_string(),
+                to_dataset_id: opp_q.id.clone(),
+                to_column: "AccountId".to_string(),
+                filter_direction: FilterDirection::Bidirectional,
+            },
+        )
+        .unwrap();
+
+    let won_filter = vec![CrossFilter {
+        source_visual_id: opp_bar.id.clone(),
+        field: FieldRef::new(&opp_q.id, "StageName"),
+        value: Some("Closed Won".to_string()),
+    }];
+    match session
+        .query_visual(&report.id, &page_id, &acc_bar.id, &won_filter, 0)
+        .unwrap()
+    {
+        VisualData::BarChart {
+            categories, values, ..
+        } => {
+            assert_eq!(categories, vec!["Acme Corp"]);
+            assert!(
+                (values[0].unwrap() - 500000.0).abs() < 1e-6,
+                "bidirectional semi-join must not double-count Accounts.AnnualRevenue"
+            );
+        }
+        other => panic!("expected BarChart, got {other:?}"),
+    }
+    match session
+        .query_visual(&report.id, &page_id, &case_table.id, &won_filter, 0)
+        .unwrap()
+    {
+        VisualData::Table {
+            rows, total_rows, ..
+        } => {
+            assert_eq!(total_rows, 1);
+            assert_eq!(rows, vec![vec![Value::String("Login issue".to_string())]]);
+        }
+        other => panic!("expected Table, got {other:?}"),
+    }
+
+    // 4. Multiple simultaneous filters (AND) across Accounts + Opportunities narrow Opp Lines
+    let combined_filters = vec![
+        CrossFilter {
+            source_visual_id: acc_bar.id.clone(),
+            field: FieldRef::new(&acc_q.id, "Name"),
+            value: Some("Acme Corp".to_string()),
+        },
+        CrossFilter {
+            source_visual_id: opp_bar.id.clone(),
+            field: FieldRef::new(&opp_q.id, "Name"),
+            value: Some("Acme Expansion".to_string()),
+        },
+    ];
+    match session
+        .query_visual(&report.id, &page_id, &line_bar.id, &combined_filters, 0)
+        .unwrap()
+    {
+        VisualData::BarChart {
+            categories, values, ..
+        } => {
+            assert_eq!(categories, vec!["Platform Seat", "Analytics Add-on"]);
+            assert_eq!(values, vec![Some(1000.0), Some(500.0)]);
+        }
+        other => panic!("expected BarChart, got {other:?}"),
+    }
+
+    // 5. NULL / (Blank) filter on cross-Dataset joined Accounts.Name isolates Orphan Line
+    let cross_bar = session
+        .save_visual(
+            &report.id,
+            &page_id,
+            VisualInput {
+                id: None,
+                title: "ARR by Account".to_string(),
+                layout: GridLayout::default(),
+                config: VisualConfig::BarChart {
+                    dimension: Some(FieldRef::new(&acc_q.id, "Name")),
+                    value_field: Some(FieldRef::new(&line_q.id, "New_ARR__c")),
+                    aggregation: Aggregation::Sum,
+                    sort_direction: SortDirection::Desc,
+                    limit: 10,
+                },
+            },
+        )
+        .unwrap();
+    let blank_filter = vec![CrossFilter {
+        source_visual_id: "external-source".to_string(),
+        field: FieldRef::new(&acc_q.id, "Name"),
+        value: None,
+    }];
+    match session
+        .query_visual(&report.id, &page_id, &cross_bar.id, &blank_filter, 0)
+        .unwrap()
+    {
+        VisualData::BarChart {
+            categories, values, ..
+        } => {
+            assert_eq!(categories, vec!["(Blank)"]);
+            assert_eq!(values, vec![Some(100.0)]);
+        }
+        other => panic!("expected BarChart, got {other:?}"),
+    }
 }

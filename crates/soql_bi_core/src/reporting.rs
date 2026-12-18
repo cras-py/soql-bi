@@ -1,12 +1,14 @@
 use std::collections::{HashMap, HashSet};
 
-use duckdb::Connection;
+use duckdb::{params_from_iter, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::data_model::Relationship;
 use crate::duckdb_loader::{value_ref_to_json, DuckDbType};
-use crate::join_planner::{build_join_plan, resolve_dataset_column, DatasetTableRef};
+use crate::join_planner::{
+    build_filter_clause, build_join_plan, resolve_dataset_column, DatasetTableRef,
+};
 use crate::{BrokenReferenceKind, CoreError, DatasetColumn, DatasetSummary, SchemaDriftWarning};
 
 pub const DEFAULT_TABLE_PAGE_SIZE: usize = 50;
@@ -214,6 +216,15 @@ pub struct Report {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CrossFilter {
+    #[serde(default)]
+    pub source_visual_id: String,
+    pub field: FieldRef,
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct VisualTableColumn {
     pub dataset_id: String,
     pub dataset_name: String,
@@ -250,15 +261,27 @@ pub fn execute_visual_query(
     visual: &Visual,
     datasets: &HashMap<String, DatasetTableRef<'_>>,
     relationships: &[Relationship],
+    filters: &[CrossFilter],
     offset: usize,
 ) -> Result<VisualData, CoreError> {
     match &visual.config {
-        VisualConfig::Table { .. } => {
-            execute_table_visual(conn, datasets, relationships, &visual.config, offset)
-        }
-        VisualConfig::BarChart { .. } => {
-            execute_bar_chart_visual(conn, datasets, relationships, &visual.config)
-        }
+        VisualConfig::Table { .. } => execute_table_visual(
+            conn,
+            &visual.id,
+            datasets,
+            relationships,
+            filters,
+            &visual.config,
+            offset,
+        ),
+        VisualConfig::BarChart { .. } => execute_bar_chart_visual(
+            conn,
+            &visual.id,
+            datasets,
+            relationships,
+            filters,
+            &visual.config,
+        ),
     }
 }
 
@@ -292,8 +315,10 @@ fn validate_bar_chart_aggregation(
 
 fn execute_table_visual(
     conn: &Connection,
+    visual_id: &str,
     datasets: &HashMap<String, DatasetTableRef<'_>>,
     relationships: &[Relationship],
+    filters: &[CrossFilter],
     config: &VisualConfig,
     offset: usize,
 ) -> Result<VisualData, CoreError> {
@@ -353,11 +378,13 @@ fn execute_table_visual(
         _ => grain_plan,
     };
     let from_sql = plan.from_and_joins_sql();
+    let filter_clause = build_filter_clause(datasets, relationships, &plan, filters, visual_id);
 
-    let total_rows_i64: i64 =
-        conn.query_row(&format!("SELECT COUNT(*) FROM {from_sql}"), [], |row| {
-            row.get(0)
-        })?;
+    let total_rows_i64: i64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM {from_sql}{}", filter_clause.where_sql),
+        params_from_iter(filter_clause.params.iter()),
+        |row| row.get(0),
+    )?;
     let total_rows = usize::try_from(total_rows_i64).unwrap_or(0);
 
     let multi_dataset = distinct_datasets.len() > 1;
@@ -391,12 +418,13 @@ fn execute_table_visual(
     };
 
     let sql = format!(
-        "SELECT {} FROM {from_sql}{order_clause} LIMIT {limit} OFFSET {offset}",
-        select_exprs.join(", ")
+        "SELECT {} FROM {from_sql}{}{order_clause} LIMIT {limit} OFFSET {offset}",
+        select_exprs.join(", "),
+        filter_clause.where_sql
     );
 
     let mut stmt = conn.prepare(&sql)?;
-    let mut cursor = stmt.query([])?;
+    let mut cursor = stmt.query(params_from_iter(filter_clause.params.iter()))?;
     let mut rows = Vec::new();
     while let Some(row) = cursor.next()? {
         let mut cells = Vec::with_capacity(output_columns.len());
@@ -417,8 +445,10 @@ fn execute_table_visual(
 
 fn execute_bar_chart_visual(
     conn: &Connection,
+    visual_id: &str,
     datasets: &HashMap<String, DatasetTableRef<'_>>,
     relationships: &[Relationship],
+    filters: &[CrossFilter],
     config: &VisualConfig,
 ) -> Result<VisualData, CoreError> {
     let VisualConfig::BarChart {
@@ -455,21 +485,23 @@ fn execute_bar_chart_visual(
     )?;
 
     let from_sql = plan.from_and_joins_sql();
+    let filter_clause = build_filter_clause(datasets, relationships, &plan, filters, visual_id);
     let dim_expr = plan.qualified_column(&dim_ref.dataset_id, &dim_col.name)?;
     let val_expr = plan.qualified_column(&val_ref.dataset_id, &val_col.name)?;
     let agg_expr = format!("CAST({}({val_expr}) AS DOUBLE)", aggregation.sql_fn());
 
     let sql = format!(
         "SELECT COALESCE(CAST({dim_expr} AS VARCHAR), '(Blank)') AS category, {agg_expr} AS aggregated_value \
-         FROM {from_sql} \
+         FROM {from_sql}{} \
          GROUP BY 1 \
          ORDER BY 2 {} NULLS LAST, 1 ASC \
          LIMIT {limit}",
+        filter_clause.where_sql,
         sort_direction.sql_keyword()
     );
 
     let mut stmt = conn.prepare(&sql)?;
-    let mut cursor = stmt.query([])?;
+    let mut cursor = stmt.query(params_from_iter(filter_clause.params.iter()))?;
     let mut categories = Vec::new();
     let mut values = Vec::new();
 

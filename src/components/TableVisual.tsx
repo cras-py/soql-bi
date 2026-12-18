@@ -20,8 +20,10 @@ interface TableVisualProps {
   sortBy: FieldRef | null;
   sortDirection: SortDirection;
   loading: boolean;
+  activeSelection?: { field: FieldRef; value: string | null } | null;
   onSortChange: (field: FieldRef) => void;
   onPageChange: (nextOffset: number) => void;
+  onCellFilterClick?: (field: FieldRef, value: string | null) => void;
 }
 
 const features = tableFeatures({});
@@ -36,8 +38,10 @@ export function TableVisual({
   sortBy,
   sortDirection,
   loading,
+  activeSelection = null,
   onSortChange,
   onPageChange,
+  onCellFilterClick,
 }: TableVisualProps) {
   const columnDefs = useMemo(
     () =>
@@ -125,18 +129,77 @@ export function TableVisual({
                 </td>
               </tr>
             ) : (
-              table.getRowModel().rows.map((row) => (
-                <tr key={row.id} className="hover:bg-slate-800/40">
-                  {row.getAllCells().map((cell) => (
-                    <td
-                      key={cell.id}
-                      className="max-w-xs truncate whitespace-nowrap border-r border-slate-800/40 px-3 py-1.5 last:border-r-0"
-                    >
-                      <table.FlexRender cell={cell} />
-                    </td>
-                  ))}
-                </tr>
-              ))
+              table.getRowModel().rows.map((row) => {
+                const cells = row.getAllCells();
+                const rowHasSelected =
+                  activeSelection !== null &&
+                  cells.some((cell, idx) => {
+                    const col = columns[idx];
+                    if (!col || !fieldRefMatches(activeSelection.field, col)) {
+                      return false;
+                    }
+                    const raw = cell.getValue();
+                    const str =
+                      raw === null || raw === undefined ? null : String(raw);
+                    return str === activeSelection.value;
+                  });
+
+                return (
+                  <tr
+                    key={row.id}
+                    className={
+                      rowHasSelected
+                        ? "bg-sky-500/10 hover:bg-sky-500/15"
+                        : "hover:bg-slate-800/40"
+                    }
+                  >
+                    {cells.map((cell, idx) => {
+                      const col = columns[idx];
+                      const raw = cell.getValue();
+                      const serialized =
+                        raw === null || raw === undefined ? null : String(raw);
+                      const isCellSelected =
+                        activeSelection !== null &&
+                        col !== undefined &&
+                        fieldRefMatches(activeSelection.field, col) &&
+                        activeSelection.value === serialized;
+
+                      return (
+                        <td
+                          key={cell.id}
+                          onClick={(e) => {
+                            if (!onCellFilterClick || !col) return;
+                            e.stopPropagation();
+                            onCellFilterClick(
+                              {
+                                datasetId: col.datasetId,
+                                column: col.column,
+                              },
+                              serialized,
+                            );
+                          }}
+                          title={
+                            onCellFilterClick && col
+                              ? `Click to cross-filter by ${col.label} = ${serialized ?? "(Blank)"}`
+                              : undefined
+                          }
+                          className={`max-w-xs truncate whitespace-nowrap border-r border-slate-800/40 px-3 py-1.5 last:border-r-0 ${
+                            onCellFilterClick
+                              ? "cursor-pointer hover:bg-sky-500/15"
+                              : ""
+                          } ${
+                            isCellSelected
+                              ? "bg-sky-500/25 ring-1 ring-inset ring-sky-400/60"
+                              : ""
+                          }`}
+                        >
+                          <table.FlexRender cell={cell} />
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
@@ -151,7 +214,10 @@ export function TableVisual({
           <button
             type="button"
             disabled={!hasPrev || loading}
-            onClick={() => onPageChange(Math.max(0, offset - limit))}
+            onClick={(e) => {
+              e.stopPropagation();
+              onPageChange(Math.max(0, offset - limit));
+            }}
             className="rounded border border-slate-700 px-2 py-0.5 text-slate-300 hover:bg-slate-800 disabled:opacity-40"
           >
             Prev
@@ -159,7 +225,10 @@ export function TableVisual({
           <button
             type="button"
             disabled={!hasNext || loading}
-            onClick={() => onPageChange(offset + limit)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onPageChange(offset + limit);
+            }}
             className="rounded border border-slate-700 px-2 py-0.5 text-slate-300 hover:bg-slate-800 disabled:opacity-40"
           >
             Next

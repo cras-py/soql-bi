@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { BarChartVisual } from "./BarChartVisual";
 import { TableVisual } from "./TableVisual";
 import {
   queryVisual,
+  type CrossFilter,
   type FieldRef,
   type GridLayout,
   type Visual,
@@ -17,11 +18,13 @@ interface VisualCardProps {
   totalCount: number;
   selected: boolean;
   dataVersion: number;
+  pageFilters: CrossFilter[];
   onSelect: (visualId: string) => void;
   onMove: (fromIndex: number, toIndex: number) => void;
   onResize: (visual: Visual, nextLayout: GridLayout) => void;
   onSortTable: (visual: Visual, field: FieldRef) => void;
   onDelete: (visualId: string) => void;
+  onToggleCrossFilter: (filter: CrossFilter) => void;
 }
 
 const COL_SPAN_CLASS: Record<number, string> = {
@@ -47,14 +50,30 @@ export function VisualCard({
   totalCount,
   selected,
   dataVersion,
+  pageFilters,
   onSelect,
   onMove,
   onResize,
   onSortTable,
   onDelete,
+  onToggleCrossFilter,
 }: VisualCardProps) {
+  const rawSiblingFilters = pageFilters.filter(
+    (f) => f.sourceVisualId !== visual.id,
+  );
+  const siblingFiltersKey = JSON.stringify(rawSiblingFilters);
+  const siblingFilters = useMemo(
+    () => JSON.parse(siblingFiltersKey) as CrossFilter[],
+    [siblingFiltersKey],
+  );
+  const ownFilter = useMemo(
+    () => pageFilters.find((f) => f.sourceVisualId === visual.id) ?? null,
+    [pageFilters, visual.id],
+  );
+
   const configKey = JSON.stringify(visual.config);
-  const queryScopeKey = `${reportId}|${pageId}|${visual.id}|${configKey}|${dataVersion}`;
+  const queryScopeKey = `${reportId}|${pageId}|${visual.id}|${configKey}|${siblingFiltersKey}|${dataVersion}`;
+
   const [offsetState, setOffsetState] = useState<{
     scope: string;
     offset: number;
@@ -71,7 +90,7 @@ export function VisualCard({
     setLoading(true);
     setError(null);
 
-    queryVisual(reportId, pageId, visual.id, effectiveOffset)
+    queryVisual(reportId, pageId, visual.id, effectiveOffset, siblingFilters)
       .then((res) => {
         if (active) setData(res);
       })
@@ -88,7 +107,14 @@ export function VisualCard({
     return () => {
       active = false;
     };
-  }, [reportId, pageId, visual.id, queryScopeKey, effectiveOffset]);
+  }, [
+    reportId,
+    pageId,
+    visual.id,
+    queryScopeKey,
+    effectiveOffset,
+    siblingFilters,
+  ]);
 
   const spanClass = COL_SPAN_CLASS[visual.layout.colSpan] ?? COL_SPAN_CLASS[6];
   const rowSpanClass = visual.layout.rowSpan >= 2 ? "row-span-2" : "row-span-1";
@@ -124,6 +150,16 @@ export function VisualCard({
           <h4 className="truncate text-xs font-semibold text-slate-100">
             {visual.title}
           </h4>
+          {ownFilter && (
+            <span className="shrink-0 rounded-full bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+              Filtering
+            </span>
+          )}
+          {siblingFilters.length > 0 && (
+            <span className="shrink-0 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+              Filtered
+            </span>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1 text-[11px]">
@@ -216,9 +252,21 @@ export function VisualCard({
             sortBy={visual.config.sortBy}
             sortDirection={visual.config.sortDirection}
             loading={loading}
+            activeSelection={
+              ownFilter
+                ? { field: ownFilter.field, value: ownFilter.value }
+                : null
+            }
             onSortChange={(field) => onSortTable(visual, field)}
             onPageChange={(nextOffset) =>
               setOffsetState({ scope: queryScopeKey, offset: nextOffset })
+            }
+            onCellFilterClick={(field, value) =>
+              onToggleCrossFilter({
+                sourceVisualId: visual.id,
+                field,
+                value,
+              })
             }
           />
         ) : data?.kind === "barChart" && visual.config.kind === "barChart" ? (
@@ -227,6 +275,20 @@ export function VisualCard({
             valueLabel={data.valueLabel}
             categories={data.categories}
             values={data.values}
+            activeSelection={ownFilter ? { value: ownFilter.value } : null}
+            onBarClick={(value) => {
+              if (
+                visual.config.kind !== "barChart" ||
+                !visual.config.dimension
+              ) {
+                return;
+              }
+              onToggleCrossFilter({
+                sourceVisualId: visual.id,
+                field: visual.config.dimension,
+                value,
+              });
+            }}
           />
         ) : null}
       </div>

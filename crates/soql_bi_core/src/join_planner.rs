@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::data_model::Relationship;
-use crate::duckdb_loader::{quote_ident, select_expr_for_qualified_column};
+use crate::data_model::{FilterDirection, Relationship};
+use crate::duckdb_loader::{quote_ident, select_expr_for_qualified_column, DuckDbType};
+use crate::reporting::CrossFilter;
 use crate::{CoreError, DatasetColumn, DatasetSummary};
 
 #[derive(Debug, Clone, Copy)]
@@ -21,12 +22,17 @@ struct JoinStep {
 
 #[derive(Debug, Clone)]
 pub struct JoinPlan {
+    base_dataset_id: String,
     base_duckdb_table: String,
     aliases: HashMap<String, String>,
     joins: Vec<JoinStep>,
 }
 
 impl JoinPlan {
+    pub fn base_dataset_id(&self) -> &str {
+        &self.base_dataset_id
+    }
+
     pub fn alias_for(&self, dataset_id: &str) -> Result<&str, CoreError> {
         self.aliases
             .get(dataset_id)
@@ -243,10 +249,251 @@ pub fn build_join_plan(
     }
 
     Ok(JoinPlan {
+        base_dataset_id: base_id.to_string(),
         base_duckdb_table: base_entry.duckdb_table_name.to_string(),
         aliases,
         joins,
     })
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FilterSqlClause {
+    pub where_sql: String,
+    pub params: Vec<String>,
+}
+
+struct PropagationHop<'a> {
+    relationship_id: &'a str,
+    next_dataset_id: &'a str,
+    source_key_col: &'a str,
+    target_key_col: &'a str,
+}
+
+/// Translates Page-scoped `CrossFilter`s into a parameterized DuckDB `WHERE` clause
+/// scoped to a target Visual's `JoinPlan`.
+///
+/// Propagation strictly obeys each `Relationship`'s `FilterDirection`:
+/// - `Single`: filters flow `from → to` (`1 → many`) only.
+/// - `Bidirectional`: filters flow in both directions without bouncing back across the same Relationship.
+///
+/// Multi-hop and reverse (`Bidirectional`) hops compile into nested `IN (SELECT ...)` semi-joins
+/// so sibling Visuals never suffer row fan-out or double-counting.
+pub fn build_filter_clause(
+    datasets: &HashMap<String, DatasetTableRef<'_>>,
+    relationships: &[Relationship],
+    plan: &JoinPlan,
+    filters: &[CrossFilter],
+    current_visual_id: &str,
+) -> FilterSqlClause {
+    let mut predicates: Vec<String> = Vec::new();
+    let mut params: Vec<String> = Vec::new();
+
+    for filter in filters {
+        if !filter.source_visual_id.is_empty() && filter.source_visual_id == current_visual_id {
+            continue;
+        }
+        if !filter.field.is_non_empty() {
+            continue;
+        }
+        let Some(filter_entry) = datasets.get(&filter.field.dataset_id) else {
+            continue;
+        };
+        let Ok(filter_col) = resolve_dataset_column(filter_entry.summary, &filter.field.column)
+        else {
+            continue;
+        };
+
+        // Fast path: if the filtered Dataset is already joined into this Visual's `many → 1`
+        // JoinPlan (including the grain `t0` itself), predicate directly on that alias.
+        // This also matches orphan `(Blank)` rows produced by `LEFT JOIN`.
+        if let Ok(alias) = plan.alias_for(&filter.field.dataset_id) {
+            let col_expr = format!("{alias}.{}", quote_ident(&filter_col.name));
+            let (pred, bound) =
+                build_value_predicate(&col_expr, filter_col, filter.value.as_deref());
+            predicates.push(pred);
+            if let Some(val) = bound {
+                params.push(val);
+            }
+            continue;
+        }
+
+        // Otherwise, find the active filter propagation path from `filter.field.dataset_id`
+        // to the Visual's grain Dataset `t0`.
+        let Some(hops) = find_filter_propagation_path(
+            &filter.field.dataset_id,
+            plan.base_dataset_id(),
+            relationships,
+        ) else {
+            // No active propagation path (e.g., blocked by single-direction edge or unrelated branch).
+            continue;
+        };
+
+        // Build nested semi-join starting from the filter's Dataset (`D_0`) up to `t0` (`D_k`).
+        let base_col_expr = quote_ident(&filter_col.name);
+        let (mut current_where, bound) =
+            build_value_predicate(&base_col_expr, filter_col, filter.value.as_deref());
+
+        let mut source_ds_id = filter.field.dataset_id.as_str();
+        let mut valid_chain = true;
+        let mut final_predicate: Option<String> = None;
+
+        for (idx, hop) in hops.iter().enumerate() {
+            let (Some(src_entry), Some(dst_entry)) = (
+                datasets.get(source_ds_id),
+                datasets.get(hop.next_dataset_id),
+            ) else {
+                valid_chain = false;
+                break;
+            };
+            let (Ok(src_key), Ok(dst_key)) = (
+                resolve_dataset_column(src_entry.summary, hop.source_key_col),
+                resolve_dataset_column(dst_entry.summary, hop.target_key_col),
+            ) else {
+                valid_chain = false;
+                break;
+            };
+
+            let src_table = quote_ident(src_entry.duckdb_table_name);
+            let src_key_ident = quote_ident(&src_key.name);
+            let dst_key_ident = quote_ident(&dst_key.name);
+
+            let is_last = idx + 1 == hops.len();
+            if is_last {
+                final_predicate = Some(format!(
+                    "t0.{dst_key_ident} IN (SELECT {src_key_ident} FROM {src_table} WHERE {current_where})"
+                ));
+            } else {
+                current_where = format!(
+                    "{dst_key_ident} IN (SELECT {src_key_ident} FROM {src_table} WHERE {current_where})"
+                );
+            }
+            source_ds_id = hop.next_dataset_id;
+        }
+
+        if valid_chain {
+            if let Some(pred) = final_predicate {
+                predicates.push(pred);
+                if let Some(val) = bound {
+                    params.push(val);
+                }
+            }
+        }
+    }
+
+    if predicates.is_empty() {
+        FilterSqlClause::default()
+    } else {
+        FilterSqlClause {
+            where_sql: format!(" WHERE {}", predicates.join(" AND ")),
+            params,
+        }
+    }
+}
+
+fn build_value_predicate(
+    col_expr: &str,
+    col: &DatasetColumn,
+    value: Option<&str>,
+) -> (String, Option<String>) {
+    let Some(val) = value else {
+        return (format!("{col_expr} IS NULL"), None);
+    };
+
+    let sql = match DuckDbType::from_sql(&col.duckdb_type) {
+        DuckDbType::BigInt => format!("{col_expr} = TRY_CAST(? AS BIGINT)"),
+        DuckDbType::Double => format!("{col_expr} = TRY_CAST(? AS DOUBLE)"),
+        DuckDbType::Decimal { precision, scale } => {
+            format!("{col_expr} = TRY_CAST(? AS DECIMAL({precision},{scale}))")
+        }
+        DuckDbType::Boolean => format!("{col_expr} = TRY_CAST(? AS BOOLEAN)"),
+        DuckDbType::Varchar | DuckDbType::Date | DuckDbType::TimestampTz => {
+            format!("CAST({col_expr} AS VARCHAR) = ?")
+        }
+    };
+    (sql, Some(val.to_string()))
+}
+
+fn find_filter_propagation_path<'a>(
+    start: &'a str,
+    target: &'a str,
+    relationships: &'a [Relationship],
+) -> Option<Vec<PropagationHop<'a>>> {
+    if start == target {
+        return Some(vec![]);
+    }
+
+    let mut adj: HashMap<&'a str, Vec<PropagationHop<'a>>> = HashMap::new();
+    for rel in relationships {
+        adj.entry(rel.from_dataset_id.as_str())
+            .or_default()
+            .push(PropagationHop {
+                relationship_id: rel.id.as_str(),
+                next_dataset_id: rel.to_dataset_id.as_str(),
+                source_key_col: rel.from_column.as_str(),
+                target_key_col: rel.to_column.as_str(),
+            });
+        if rel.filter_direction == FilterDirection::Bidirectional {
+            adj.entry(rel.to_dataset_id.as_str())
+                .or_default()
+                .push(PropagationHop {
+                    relationship_id: rel.id.as_str(),
+                    next_dataset_id: rel.from_dataset_id.as_str(),
+                    source_key_col: rel.to_column.as_str(),
+                    target_key_col: rel.from_column.as_str(),
+                });
+        }
+    }
+
+    let mut visited: HashSet<&'a str> = HashSet::new();
+    visited.insert(start);
+    let mut path: Vec<PropagationHop<'a>> = Vec::new();
+    if dfs_filter_path(start, target, None, &adj, &mut visited, &mut path) {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+fn dfs_filter_path<'a>(
+    current: &'a str,
+    target: &'a str,
+    last_rel_id: Option<&'a str>,
+    adj: &HashMap<&'a str, Vec<PropagationHop<'a>>>,
+    visited: &mut HashSet<&'a str>,
+    path: &mut Vec<PropagationHop<'a>>,
+) -> bool {
+    let Some(hops) = adj.get(current) else {
+        return false;
+    };
+    for hop in hops {
+        if last_rel_id == Some(hop.relationship_id) {
+            continue;
+        }
+        let next = hop.next_dataset_id;
+        if next == target {
+            path.push(PropagationHop {
+                relationship_id: hop.relationship_id,
+                next_dataset_id: hop.next_dataset_id,
+                source_key_col: hop.source_key_col,
+                target_key_col: hop.target_key_col,
+            });
+            return true;
+        }
+        if visited.insert(next) {
+            path.push(PropagationHop {
+                relationship_id: hop.relationship_id,
+                next_dataset_id: hop.next_dataset_id,
+                source_key_col: hop.source_key_col,
+                target_key_col: hop.target_key_col,
+            });
+            if dfs_filter_path(next, target, Some(hop.relationship_id), adj, visited, path) {
+                return true;
+            }
+            path.pop();
+            visited.remove(next);
+        }
+    }
+    false
 }
 
 fn are_connected_undirected(start: &str, target: &str, relationships: &[Relationship]) -> bool {

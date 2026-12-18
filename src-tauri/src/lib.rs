@@ -4,11 +4,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use soql_bi_core::{
     discover_sf_orgs as core_discover_sf_orgs, fetch_query_data, fetch_queryable_sobjects,
-    fetch_refresh_batch, fetch_sobject_schema, DataModelSnapshot, DatasetPreview, DatasetSummary,
-    DiscoveredSfOrg, EngineHealth, OrgConnection, Page, QueryDefinition, QueryRequest,
-    QuerySaveResult, RefreshAllOutcome, Relationship, RelationshipInput, Report, SObjectSchema,
-    SObjectSummary, SaveQueryInput, SystemSfCliRunner, Visual, VisualData, VisualInput,
-    WorkbookSession, DEFAULT_REFRESH_CONCURRENCY,
+    fetch_refresh_batch, fetch_sobject_schema, CrossFilter, DataModelSnapshot, DatasetPreview,
+    DatasetSummary, DiscoveredSfOrg, EngineHealth, OrgConnection, Page, QueryDefinition,
+    QueryRequest, QuerySaveResult, RefreshAllOutcome, Relationship, RelationshipInput, Report,
+    SObjectSchema, SObjectSummary, SaveQueryInput, SystemSfCliRunner, Visual, VisualData,
+    VisualInput, WorkbookSession, DEFAULT_REFRESH_CONCURRENCY,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -376,11 +376,13 @@ fn query_visual(
     report_id: String,
     page_id: String,
     visual_id: String,
+    filters: Option<Vec<CrossFilter>>,
     offset: usize,
 ) -> Result<VisualData, String> {
+    let active_filters = filters.unwrap_or_default();
     state
         .lock_session()?
-        .query_visual(&report_id, &page_id, &visual_id, offset)
+        .query_visual(&report_id, &page_id, &visual_id, &active_filters, offset)
         .map_err(|err| err.to_string())
 }
 

@@ -20,8 +20,8 @@ pub use data_model::{
     MAX_REFRESH_CONCURRENCY, SOFT_QUERY_LIMIT,
 };
 pub use reporting::{
-    Aggregation, FieldRef, GridLayout, Page, Report, SortDirection, Visual, VisualConfig,
-    VisualData, VisualInput, VisualTableColumn,
+    Aggregation, CrossFilter, FieldRef, GridLayout, Page, Report, SortDirection, Visual,
+    VisualConfig, VisualData, VisualInput, VisualTableColumn,
 };
 pub use sf_cli::{discover_sf_orgs, CliRunner, DiscoveredSfOrg, SystemSfCliRunner};
 
@@ -927,6 +927,7 @@ impl WorkbookSession {
         report_id: &str,
         page_id: &str,
         visual_id: &str,
+        filters: &[CrossFilter],
         offset: usize,
     ) -> Result<VisualData, CoreError> {
         let visual = self
@@ -955,6 +956,7 @@ impl WorkbookSession {
             visual,
             &dataset_refs,
             &self.relationships,
+            filters,
             offset,
         )
     }

@@ -11,6 +11,8 @@ interface BarChartVisualProps {
   valueLabel: string;
   categories: string[];
   values: Array<number | null>;
+  activeSelection?: { value: string | null } | null;
+  onBarClick?: (value: string | null) => void;
 }
 
 export function BarChartVisual({
@@ -18,8 +20,12 @@ export function BarChartVisual({
   valueLabel,
   categories,
   values,
+  activeSelection = null,
+  onBarClick,
 }: BarChartVisualProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const onBarClickRef = useRef(onBarClick);
+  onBarClickRef.current = onBarClick;
 
   useEffect(() => {
     const el = containerRef.current;
@@ -32,6 +38,24 @@ export function BarChartVisual({
         width: el.clientWidth || 400,
         height: el.clientHeight || 220,
       });
+
+      const seriesData = values.map((val, idx) => {
+        const cat = categories[idx];
+        const catValue = cat === "(Blank)" ? null : cat;
+        const isSelected =
+          activeSelection !== null && activeSelection.value === catValue;
+        const dimmed = activeSelection !== null && !isSelected;
+        return {
+          value: val,
+          itemStyle: {
+            color: dimmed ? "rgba(56, 189, 248, 0.28)" : "#38bdf8",
+            borderColor: isSelected ? "#e0f2fe" : "transparent",
+            borderWidth: isSelected ? 1.5 : 0,
+            borderRadius: [4, 4, 0, 0],
+          },
+        };
+      });
+
       chart.setOption({
         backgroundColor: "transparent",
         tooltip: {
@@ -70,14 +94,24 @@ export function BarChartVisual({
           {
             name: valueLabel,
             type: "bar",
-            data: values,
+            cursor: onBarClickRef.current ? "pointer" : "default",
+            data: seriesData,
             barMaxWidth: 44,
-            itemStyle: {
-              color: "#38bdf8",
-              borderRadius: [4, 4, 0, 0],
-            },
           },
         ],
+      });
+
+      chart.on("click", (params) => {
+        const handler = onBarClickRef.current;
+        if (!handler) return;
+        const cat =
+          typeof params.name === "string" && params.name.length > 0
+            ? params.name
+            : typeof params.dataIndex === "number"
+              ? categories[params.dataIndex]
+              : undefined;
+        if (cat === undefined) return;
+        handler(cat === "(Blank)" ? null : cat);
       });
     } catch {
       // Skip chart mount if DOM host lacks layout support in tests.
@@ -101,7 +135,7 @@ export function BarChartVisual({
         // Ignore teardown errors if DOM node was detached in tests.
       }
     };
-  }, [dimensionLabel, valueLabel, categories, values]);
+  }, [dimensionLabel, valueLabel, categories, values, activeSelection]);
 
   if (categories.length === 0) {
     return (
@@ -117,11 +151,17 @@ export function BarChartVisual({
         <span>
           {valueLabel} by {dimensionLabel}
         </span>
-        <span>{categories.length} groups</span>
+        <span className="text-[10px] text-slate-500">
+          {activeSelection
+            ? `Selected: ${activeSelection.value ?? "(Blank)"}`
+            : `${categories.length} groups · click bar to filter`}
+        </span>
       </div>
       <div
         ref={containerRef}
+        data-echarts-host="true"
         aria-label={`${valueLabel} by ${dimensionLabel} bar chart`}
+        onClick={(e) => e.stopPropagation()}
         className="min-h-52 w-full flex-1"
       />
     </div>

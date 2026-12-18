@@ -1,8 +1,9 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import * as echarts from "echarts/core";
 import { ReportView } from "./ReportView";
-import type { DatasetSummary, Report, Visual } from "../lib/ipc";
+import type { CrossFilter, DatasetSummary, Report, Visual } from "../lib/ipc";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -596,5 +597,168 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
     await waitFor(() =>
       expect(onCreatePage).toHaveBeenCalledWith("rep-new", "Page 2"),
     );
+  });
+
+  it("cross-filters sibling Visuals on Table cell and Bar Chart clicks, renders filter pills, scopes per Page, and resets cleanly", async () => {
+    const queryCalls: Array<{ visualId: string; filters: CrossFilter[] }> = [];
+
+    invokeMock.mockImplementation(async (cmd, args) => {
+      if (cmd !== "query_visual") throw new Error(`unexpected: ${cmd}`);
+      const { visualId, filters = [] } = args as {
+        visualId: string;
+        filters?: CrossFilter[];
+      };
+      queryCalls.push({ visualId, filters });
+      if (visualId === "vis-table") {
+        return {
+          kind: "table",
+          columns: [
+            {
+              datasetId: "ds-acc",
+              datasetName: "Accounts",
+              column: "Name",
+              label: "Accounts.Name",
+              duckdbType: "VARCHAR",
+              salesforceType: "string",
+            },
+            {
+              datasetId: "ds-lines",
+              datasetName: "Opp Lines",
+              column: "New_ARR__c",
+              label: "Opp Lines.New_ARR__c",
+              duckdbType: "DECIMAL(16,2)",
+              salesforceType: "currency",
+            },
+          ],
+          rows: [
+            ["Acme Corp", "3500.00"],
+            ["Globex", "750.00"],
+          ],
+          totalRows: 2,
+          offset: 0,
+          limit: 50,
+        };
+      }
+      return {
+        kind: "barChart",
+        dimensionLabel: "Accounts.Name",
+        valueLabel: "SUM(Opp Lines.New_ARR__c)",
+        categories: ["Acme Corp", "Globex"],
+        values: [3500, 750],
+      };
+    });
+
+    const multiPageReports: Report[] = [
+      {
+        ...SAMPLE_REPORTS[0],
+        pages: [
+          SAMPLE_REPORTS[0].pages[0],
+          { id: "page-2", name: "Page 2", visuals: [] },
+        ],
+      },
+    ];
+
+    const noop = vi.fn().mockResolvedValue(undefined);
+    const { container } = render(
+      <ReportView
+        reports={multiPageReports}
+        datasets={SAMPLE_DATASETS}
+        dataVersion={0}
+        onCreateReport={vi.fn()}
+        onDeleteReport={noop}
+        onCreatePage={vi.fn()}
+        onDeletePage={noop}
+        onSaveVisual={vi.fn()}
+        onDeleteVisual={noop}
+        onReorderVisuals={noop}
+      />,
+    );
+
+    const acmeCell = await screen.findByTitle(
+      "Click to cross-filter by Accounts.Name = Acme Corp",
+    );
+    expect(queryCalls).toHaveLength(2);
+
+    // Clicking a Table cell cross-filters sibling Bar Chart (and does NOT re-query Table itself)
+    fireEvent.click(acmeCell);
+
+    const filterBar = await screen.findByRole("region", {
+      name: "Active cross-filters",
+    });
+    expect(filterBar).toHaveTextContent(/Accounts\.Name = Acme Corp/i);
+
+    await waitFor(() => expect(queryCalls).toHaveLength(3));
+    expect(queryCalls[2]).toEqual({
+      visualId: "vis-bar",
+      filters: [
+        {
+          sourceVisualId: "vis-table",
+          field: { datasetId: "ds-acc", column: "Name" },
+          value: "Acme Corp",
+        },
+      ],
+    });
+
+    // Clicking a bar in the Bar Chart adds a second filter pill and cross-filters the sibling Table
+    const chartHost = container.querySelector(
+      '[data-echarts-host="true"]',
+    ) as HTMLElement;
+    expect(chartHost).not.toBeNull();
+    const chartInstance = echarts.getInstanceByDom(chartHost);
+    expect(chartInstance).toBeDefined();
+    // ECharts click handler receives { name, dataIndex }
+    (
+      chartInstance as unknown as {
+        trigger: (event: string, payload: Record<string, unknown>) => void;
+      }
+    ).trigger("click", { name: "Globex", dataIndex: 1 });
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("region", { name: "Active cross-filters" }),
+      ).toHaveTextContent(/Accounts\.Name = Globex/i),
+    );
+    await waitFor(() => expect(queryCalls).toHaveLength(4));
+    expect(queryCalls[3]).toEqual({
+      visualId: "vis-table",
+      filters: [
+        {
+          sourceVisualId: "vis-bar",
+          field: { datasetId: "ds-acc", column: "Name" },
+          value: "Globex",
+        },
+      ],
+    });
+
+    // Switching to Page 2 isolates Page 1's cross-filters
+    fireEvent.click(screen.getByRole("button", { name: "Page 2" }));
+    expect(
+      screen.queryByRole("region", { name: "Active cross-filters" }),
+    ).not.toBeInTheDocument();
+
+    // Switching back to Page 1 restores pills; removing 1 pill then clearing all resets siblings
+    fireEvent.click(screen.getByRole("button", { name: "Page 1" }));
+    expect(
+      await screen.findByRole("region", { name: "Active cross-filters" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByLabelText("Remove filter Accounts.Name = Acme Corp"),
+    );
+    expect(
+      screen.queryByLabelText("Remove filter Accounts.Name = Acme Corp"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear all filters" }));
+    expect(
+      screen.queryByRole("region", { name: "Active cross-filters" }),
+    ).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      const latestTable = [...queryCalls]
+        .reverse()
+        .find((c) => c.visualId === "vis-table");
+      expect(latestTable?.filters).toEqual([]);
+    });
   });
 });

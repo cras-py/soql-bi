@@ -160,6 +160,12 @@ export interface FieldRef {
   column: string;
 }
 
+export interface CrossFilter {
+  sourceVisualId: string;
+  field: FieldRef;
+  value: string | null;
+}
+
 export type Aggregation = "sum" | "count" | "avg" | "min" | "max";
 export type SortDirection = "asc" | "desc";
 
@@ -419,11 +425,13 @@ export async function queryVisual(
   pageId: string,
   visualId: string,
   offset: number,
+  filters: CrossFilter[] = [],
 ): Promise<VisualData> {
   return invoke<VisualData>("query_visual", {
     reportId,
     pageId,
     visualId,
+    filters,
     offset,
   });
 }
