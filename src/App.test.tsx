@@ -22,6 +22,8 @@ function mockIpc(overrides: Record<string, IpcHandler> = {}) {
     get_engine_health: () => ({ duckdbVersion: "v1.2.1" }),
     list_org_connections: () => [],
     list_datasets: () => [],
+    list_org_sobjects: () => [],
+    describe_org_sobject: () => ({ name: "Account", fields: [] }),
   };
   const handlers = { ...defaults, ...overrides };
   invokeMock.mockImplementation(async (cmd, args) => {

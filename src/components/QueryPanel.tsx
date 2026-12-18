@@ -1,9 +1,11 @@
 import { SoqlEditor } from "./SoqlEditor";
 import type { OrgConnection, QueryProgress } from "../lib/ipc";
+import type { SoqlSchemaProvider } from "../lib/soqlCompletion";
 
 interface QueryPanelProps {
   orgConnections: OrgConnection[];
   selectedOrgId: string;
+  schemaProvider: SoqlSchemaProvider | null;
   datasetName: string;
   soql: string;
   maxRowsInput: string;
@@ -21,6 +23,7 @@ interface QueryPanelProps {
 export function QueryPanel({
   orgConnections,
   selectedOrgId,
+  schemaProvider,
   datasetName,
   soql,
   maxRowsInput,
@@ -39,22 +42,42 @@ export function QueryPanel({
       <div className="flex flex-wrap items-end gap-3">
         <label className="flex min-w-44 flex-col gap-1 text-xs">
           <span className="text-slate-400">Org Connection</span>
-          <select
-            aria-label="Org Connection"
-            value={selectedOrgId}
-            onChange={(e) => onSelectOrg(e.target.value)}
-            className="rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100"
-          >
-            {orgConnections.length === 0 ? (
-              <option value="">Import an Org Connection…</option>
-            ) : (
-              orgConnections.map((conn) => (
-                <option key={conn.id} value={conn.id}>
-                  {conn.name} ({conn.username})
+          <div className="relative">
+            <select
+              aria-label="Org Connection"
+              value={selectedOrgId}
+              onChange={(e) => onSelectOrg(e.target.value)}
+              className="w-full appearance-none rounded-md border border-slate-700 bg-slate-950 py-1.5 pl-2.5 pr-8 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+            >
+              {orgConnections.length === 0 ? (
+                <option value="" className="bg-slate-950 text-slate-400">
+                  Import an Org Connection…
                 </option>
-              ))
-            )}
-          </select>
+              ) : (
+                orgConnections.map((conn) => (
+                  <option
+                    key={conn.id}
+                    value={conn.id}
+                    className="bg-slate-950 text-slate-100"
+                  >
+                    {conn.name} ({conn.username})
+                  </option>
+                ))
+              )}
+            </select>
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 20 20"
+              fill="currentColor"
+              className="pointer-events-none absolute right-2 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+            >
+              <path
+                fillRule="evenodd"
+                d="M5.22 8.22a.75.75 0 0 1 1.06 0L10 11.94l3.72-3.72a.75.75 0 1 1 1.06 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L5.22 9.28a.75.75 0 0 1 0-1.06Z"
+                clipRule="evenodd"
+              />
+            </svg>
+          </div>
         </label>
 
         <label className="flex min-w-44 flex-1 flex-col gap-1 text-xs">
@@ -102,7 +125,12 @@ export function QueryPanel({
         </div>
       </div>
 
-      <SoqlEditor value={soql} onChange={onChangeSoql} onRunShortcut={onRun} />
+      <SoqlEditor
+        value={soql}
+        onChange={onChangeSoql}
+        onRunShortcut={onRun}
+        schemaProvider={schemaProvider}
+      />
 
       {running && (
         <div className="flex items-center justify-between rounded-md border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-xs text-sky-200">

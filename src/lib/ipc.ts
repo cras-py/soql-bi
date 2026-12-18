@@ -65,6 +65,25 @@ export interface DatasetPreview {
   rows: unknown[][];
 }
 
+export interface SObjectSummary {
+  name: string;
+  label: string;
+  custom: boolean;
+}
+
+export interface SObjectFieldSummary {
+  name: string;
+  label: string;
+  fieldType: string;
+  relationshipName: string | null;
+  referenceTo: string[];
+}
+
+export interface SObjectSchema {
+  name: string;
+  fields: SObjectFieldSummary[];
+}
+
 export async function getEngineHealth(): Promise<EngineHealth> {
   return invoke<EngineHealth>("get_engine_health");
 }
@@ -111,6 +130,22 @@ export async function previewDataset(
     datasetId,
     offset,
     limit,
+  });
+}
+
+export async function listOrgSObjects(
+  orgConnectionId: string,
+): Promise<SObjectSummary[]> {
+  return invoke<SObjectSummary[]>("list_org_sobjects", { orgConnectionId });
+}
+
+export async function describeOrgSObject(
+  orgConnectionId: string,
+  sobject: string,
+): Promise<SObjectSchema> {
+  return invoke<SObjectSchema>("describe_org_sobject", {
+    orgConnectionId,
+    sobject,
   });
 }
 

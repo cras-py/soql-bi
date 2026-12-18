@@ -1,28 +1,38 @@
 import { useEffect, useRef } from "react";
+import { autocompletion } from "@codemirror/autocomplete";
 import { basicSetup } from "codemirror";
 import { sql } from "@codemirror/lang-sql";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
+import {
+  createSoqlCompletionSource,
+  SOQL_DIALECT,
+  type SoqlSchemaProvider,
+} from "../lib/soqlCompletion";
 
 interface SoqlEditorProps {
   value: string;
   onChange: (value: string) => void;
   onRunShortcut?: () => void;
+  schemaProvider?: SoqlSchemaProvider | null;
 }
 
 export function SoqlEditor({
   value,
   onChange,
   onRunShortcut,
+  schemaProvider = null,
 }: SoqlEditorProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
   const onRunRef = useRef(onRunShortcut);
+  const schemaProviderRef = useRef<SoqlSchemaProvider | null>(schemaProvider);
 
   onChangeRef.current = onChange;
   onRunRef.current = onRunShortcut;
+  schemaProviderRef.current = schemaProvider;
 
   useEffect(() => {
     const parent = containerRef.current;
@@ -40,12 +50,20 @@ export function SoqlEditor({
       ]),
     );
 
+    const soqlCompletion = createSoqlCompletionSource(
+      () => schemaProviderRef.current,
+    );
+
     const state = EditorState.create({
       doc: value,
       extensions: [
         runKeymap,
         basicSetup,
-        sql(),
+        sql({ dialect: SOQL_DIALECT }),
+        autocompletion({
+          override: [soqlCompletion],
+          activateOnTyping: true,
+        }),
         oneDark,
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {

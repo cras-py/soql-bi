@@ -3,8 +3,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use soql_bi_core::{
-    discover_sf_orgs as core_discover_sf_orgs, fetch_query_data, DatasetPreview, DatasetSummary,
-    DiscoveredSfOrg, EngineHealth, OrgConnection, QueryRequest, SystemSfCliRunner, WorkbookSession,
+    discover_sf_orgs as core_discover_sf_orgs, fetch_query_data, fetch_queryable_sobjects,
+    fetch_sobject_schema, DatasetPreview, DatasetSummary, DiscoveredSfOrg, EngineHealth,
+    OrgConnection, QueryRequest, SObjectSchema, SObjectSummary, SystemSfCliRunner, WorkbookSession,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -143,6 +144,63 @@ fn preview_dataset(
         .map_err(|err| err.to_string())
 }
 
+#[tauri::command]
+async fn list_org_sobjects(
+    state: State<'_, AppState>,
+    org_connection_id: String,
+) -> Result<Vec<SObjectSummary>, String> {
+    let org = {
+        let session = state.lock_session()?;
+        if let Some(cached) = session.cached_sobjects(&org_connection_id) {
+            return Ok(cached);
+        }
+        session
+            .get_org_connection(&org_connection_id)
+            .map_err(|err| err.to_string())?
+    };
+
+    let session = Arc::clone(&state.session);
+    tauri::async_runtime::spawn_blocking(move || {
+        let sobjects =
+            fetch_queryable_sobjects(&org, &SystemSfCliRunner).map_err(|err| err.to_string())?;
+        if let Ok(mut guard) = session.lock() {
+            guard.cache_sobjects(&org_connection_id, sobjects.clone());
+        }
+        Ok(sobjects)
+    })
+    .await
+    .map_err(|err| format!("background schema task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn describe_org_sobject(
+    state: State<'_, AppState>,
+    org_connection_id: String,
+    sobject: String,
+) -> Result<SObjectSchema, String> {
+    let org = {
+        let session = state.lock_session()?;
+        if let Some(cached) = session.cached_sobject_schema(&org_connection_id, &sobject) {
+            return Ok(cached);
+        }
+        session
+            .get_org_connection(&org_connection_id)
+            .map_err(|err| err.to_string())?
+    };
+
+    let session = Arc::clone(&state.session);
+    tauri::async_runtime::spawn_blocking(move || {
+        let schema = fetch_sobject_schema(&org, &SystemSfCliRunner, &sobject)
+            .map_err(|err| err.to_string())?;
+        if let Ok(mut guard) = session.lock() {
+            guard.cache_sobject_schema(&org_connection_id, schema.clone());
+        }
+        Ok(schema)
+    })
+    .await
+    .map_err(|err| format!("background describe task failed: {err}"))?
+}
+
 pub fn run() {
     let session = WorkbookSession::open_in_memory()
         .expect("failed to initialize embedded DuckDB workbook session");
@@ -160,7 +218,9 @@ pub fn run() {
             execute_query,
             cancel_query,
             list_datasets,
-            preview_dataset
+            preview_dataset,
+            list_org_sobjects,
+            describe_org_sobject
         ])
         .run(tauri::generate_context!())
         .expect("error while running soql-bi application");

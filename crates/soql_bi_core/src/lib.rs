@@ -115,6 +115,31 @@ pub struct DatasetPreview {
     pub rows: Vec<Vec<serde_json::Value>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SObjectSummary {
+    pub name: String,
+    pub label: String,
+    pub custom: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SObjectFieldSummary {
+    pub name: String,
+    pub label: String,
+    pub field_type: String,
+    pub relationship_name: Option<String>,
+    pub reference_to: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SObjectSchema {
+    pub name: String,
+    pub fields: Vec<SObjectFieldSummary>,
+}
+
 /// Fetched and flattened SOQL payload ready to be materialized into DuckDB.
 pub struct FetchedQueryData {
     pub org_connection_id: String,
@@ -136,6 +161,8 @@ pub struct WorkbookSession {
     org_connections: HashMap<String, OrgConnection>,
     datasets: HashMap<String, StoredDataset>,
     dataset_order: Vec<String>,
+    sobjects_cache: HashMap<String, Vec<SObjectSummary>>,
+    schema_cache: HashMap<(String, String), SObjectSchema>,
 }
 
 impl WorkbookSession {
@@ -146,6 +173,8 @@ impl WorkbookSession {
             org_connections: HashMap::new(),
             datasets: HashMap::new(),
             dataset_order: Vec::new(),
+            sobjects_cache: HashMap::new(),
+            schema_cache: HashMap::new(),
         })
     }
 
@@ -310,6 +339,89 @@ impl WorkbookSession {
             rows,
         })
     }
+
+    pub fn cached_sobjects(&self, org_connection_id: &str) -> Option<Vec<SObjectSummary>> {
+        self.sobjects_cache.get(org_connection_id).cloned()
+    }
+
+    pub fn cache_sobjects(&mut self, org_connection_id: &str, sobjects: Vec<SObjectSummary>) {
+        self.sobjects_cache
+            .insert(org_connection_id.to_string(), sobjects);
+    }
+
+    pub fn cached_sobject_schema(
+        &self,
+        org_connection_id: &str,
+        sobject: &str,
+    ) -> Option<SObjectSchema> {
+        self.schema_cache
+            .get(&(org_connection_id.to_string(), sobject.to_ascii_lowercase()))
+            .cloned()
+    }
+
+    pub fn cache_sobject_schema(&mut self, org_connection_id: &str, schema: SObjectSchema) {
+        self.schema_cache.insert(
+            (
+                org_connection_id.to_string(),
+                schema.name.to_ascii_lowercase(),
+            ),
+            schema,
+        );
+    }
+
+    pub fn list_queryable_sobjects(
+        &mut self,
+        cli: &dyn CliRunner,
+        org_connection_id: &str,
+    ) -> Result<Vec<SObjectSummary>, CoreError> {
+        if let Some(cached) = self.cached_sobjects(org_connection_id) {
+            return Ok(cached);
+        }
+        let org = self.get_org_connection(org_connection_id)?;
+        let sobjects = fetch_queryable_sobjects(&org, cli)?;
+        self.cache_sobjects(org_connection_id, sobjects.clone());
+        Ok(sobjects)
+    }
+
+    pub fn describe_sobject(
+        &mut self,
+        cli: &dyn CliRunner,
+        org_connection_id: &str,
+        sobject: &str,
+    ) -> Result<SObjectSchema, CoreError> {
+        if let Some(cached) = self.cached_sobject_schema(org_connection_id, sobject) {
+            return Ok(cached);
+        }
+        let org = self.get_org_connection(org_connection_id)?;
+        let schema = fetch_sobject_schema(&org, cli, sobject)?;
+        self.cache_sobject_schema(org_connection_id, schema.clone());
+        Ok(schema)
+    }
+}
+
+pub fn fetch_queryable_sobjects(
+    org: &OrgConnection,
+    cli: &dyn CliRunner,
+) -> Result<Vec<SObjectSummary>, CoreError> {
+    let auth = sf_cli::resolve_sf_auth(cli, &org.username, &org.instance_url, &org.api_version)?;
+    let client = salesforce::SalesforceClient::new(auth);
+    client.list_queryable_sobjects()
+}
+
+pub fn fetch_sobject_schema(
+    org: &OrgConnection,
+    cli: &dyn CliRunner,
+    sobject: &str,
+) -> Result<SObjectSchema, CoreError> {
+    let clean = sobject.trim();
+    if clean.is_empty() || !clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(CoreError::InvalidSoql(format!(
+            "invalid SObject name: {sobject}"
+        )));
+    }
+    let auth = sf_cli::resolve_sf_auth(cli, &org.username, &org.instance_url, &org.api_version)?;
+    let client = salesforce::SalesforceClient::new(auth);
+    client.describe_sobject_schema(clean)
 }
 
 /// Executes the network portion of a SOQL Query (validation, `sf` CLI auth resolution,

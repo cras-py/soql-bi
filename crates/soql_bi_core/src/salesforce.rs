@@ -19,6 +19,7 @@ const QUERY_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
 #[serde(rename_all = "camelCase")]
 pub struct DescribeField {
     pub name: String,
+    pub label: Option<String>,
     #[serde(rename = "type")]
     pub field_type: String,
     pub precision: Option<u8>,
@@ -30,7 +31,24 @@ pub struct DescribeField {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SObjectDescribe {
+    pub name: Option<String>,
     pub fields: Vec<DescribeField>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DescribeGlobalResponse {
+    #[serde(default)]
+    sobjects: Vec<RawGlobalSObject>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawGlobalSObject {
+    name: String,
+    label: String,
+    #[serde(default)]
+    queryable: bool,
+    #[serde(default)]
+    custom: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -120,6 +138,49 @@ impl SalesforceClient {
         }
 
         Ok(all_records)
+    }
+
+    pub fn list_queryable_sobjects(&self) -> Result<Vec<crate::SObjectSummary>, CoreError> {
+        let path = format!("/services/data/v{}/sobjects", self.auth.api_version);
+        let response: DescribeGlobalResponse = self.get_json(&path)?;
+        let mut sobjects: Vec<crate::SObjectSummary> = response
+            .sobjects
+            .into_iter()
+            .filter(|s| s.queryable)
+            .map(|s| crate::SObjectSummary {
+                name: s.name,
+                label: s.label,
+                custom: s.custom,
+            })
+            .collect();
+        sobjects.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(sobjects)
+    }
+
+    pub fn describe_sobject_schema(
+        &self,
+        sobject: &str,
+    ) -> Result<crate::SObjectSchema, CoreError> {
+        let path = format!(
+            "/services/data/v{}/sobjects/{sobject}/describe",
+            self.auth.api_version
+        );
+        let describe: SObjectDescribe = self.get_json(&path)?;
+        let fields = describe
+            .fields
+            .into_iter()
+            .map(|f| crate::SObjectFieldSummary {
+                label: f.label.unwrap_or_else(|| f.name.clone()),
+                name: f.name,
+                field_type: f.field_type,
+                relationship_name: f.relationship_name,
+                reference_to: f.reference_to,
+            })
+            .collect();
+        Ok(crate::SObjectSchema {
+            name: describe.name.unwrap_or_else(|| sobject.to_string()),
+            fields,
+        })
     }
 
     pub fn resolve_column_describes(

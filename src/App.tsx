@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DatasetPreviewTable } from "./components/DatasetPreviewTable";
 import { OrgConnectionsPanel } from "./components/OrgConnectionsPanel";
 import { QueryPanel } from "./components/QueryPanel";
+import {
+  extractPrimarySObject,
+  OrgSchemaCache,
+} from "./lib/soqlCompletion";
 import {
   cancelQuery,
   DEFAULT_MAX_ROWS,
@@ -64,6 +68,26 @@ export function App() {
   );
   const [preview, setPreview] = useState<DatasetPreview | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
+
+  const schemaCacheRef = useRef<OrgSchemaCache | null>(null);
+  if (!schemaCacheRef.current) {
+    schemaCacheRef.current = new OrgSchemaCache();
+  }
+  const schemaProvider = useMemo(
+    () => schemaCacheRef.current!.providerFor(selectedOrgId),
+    [selectedOrgId],
+  );
+
+  useEffect(() => {
+    if (!selectedOrgId || !schemaProvider) return;
+    schemaCacheRef.current!.prefetchOrg(selectedOrgId);
+    const primary = extractPrimarySObject(soql);
+    if (primary) {
+      void schemaProvider.getSObjectSchema(primary);
+    }
+    // Prefetch org SObjects and initial FROM target when Org Connection changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedOrgId, schemaProvider]);
 
   const loadPreview = useCallback(async (datasetId: string, offset: number) => {
     setLoadingPreview(true);
@@ -298,6 +322,7 @@ export function App() {
           <QueryPanel
             orgConnections={orgConnections}
             selectedOrgId={selectedOrgId}
+            schemaProvider={schemaProvider}
             datasetName={datasetName}
             soql={soql}
             maxRowsInput={maxRowsInput}
