@@ -1587,7 +1587,7 @@ fn propagates_cross_filters_across_single_multi_hop_and_bidirectional_relationsh
 #[test]
 fn executes_expanded_visualizations_multi_measure_legend_combo_kpi_scatter_matrix_and_table_totals()
 {
-    let acc_soql = "SELECT Id, Name, Industry FROM Account";
+    let acc_soql = "SELECT Id, Name, Industry, NumberOfEmployees FROM Account";
     let opp_soql = "SELECT Id, Name, AccountId, StageName, Amount, Probability FROM Opportunity";
     let case_soql = "SELECT Id, Subject, AccountId, Priority FROM Case";
 
@@ -1601,7 +1601,8 @@ fn executes_expanded_visualizations_multi_measure_legend_combo_kpi_scatter_matri
                 "fields": [
                     { "name": "Id", "type": "id" },
                     { "name": "Name", "type": "string" },
-                    { "name": "Industry", "type": "picklist" }
+                    { "name": "Industry", "type": "picklist" },
+                    { "name": "NumberOfEmployees", "type": "int" }
                 ]
             })
             .to_string(),
@@ -1650,9 +1651,9 @@ fn executes_expanded_visualizations_multi_measure_legend_combo_kpi_scatter_matri
                 "totalSize": 3,
                 "done": true,
                 "records": [
-                    { "attributes": { "type": "Account" }, "Id": "001A", "Name": "Acme Corp", "Industry": "Technology" },
-                    { "attributes": { "type": "Account" }, "Id": "001B", "Name": "Globex", "Industry": "Manufacturing" },
-                    { "attributes": { "type": "Account" }, "Id": "001C", "Name": "Initech", "Industry": "Technology" }
+                    { "attributes": { "type": "Account" }, "Id": "001A", "Name": "Acme Corp", "Industry": "Technology", "NumberOfEmployees": 500 },
+                    { "attributes": { "type": "Account" }, "Id": "001B", "Name": "Globex", "Industry": "Manufacturing", "NumberOfEmployees": 250 },
+                    { "attributes": { "type": "Account" }, "Id": "001C", "Name": "Initech", "Industry": "Technology", "NumberOfEmployees": 100 }
                 ]
             })
             .to_string(),
@@ -1905,6 +1906,40 @@ fn executes_expanded_visualizations_multi_measure_legend_combo_kpi_scatter_matri
     }
 
     // 4. Table Totals row reflects ALL filtered rows even when paginated (page_size = 2)
+    // and handles both DECIMAL and BIGINT (DuckDB HugeInt sum) cleanly!
+    let acc_table_bigint = session
+        .save_visual(
+            &report.id,
+            &page_id,
+            VisualInput {
+                id: None,
+                title: "Accounts with BIGINT Totals".into(),
+                layout: GridLayout::default(),
+                config: VisualConfig::Table {
+                    columns: vec![
+                        FieldRef::new(&acc_q.id, "Name"),
+                        FieldRef::new(&acc_q.id, "NumberOfEmployees"),
+                    ],
+                    sort_by: None,
+                    sort_direction: SortDirection::Desc,
+                    page_size: 2,
+                    show_totals: true,
+                },
+            },
+        )
+        .unwrap();
+    match session
+        .query_visual(&report.id, &page_id, &acc_table_bigint.id, &[], 0)
+        .unwrap()
+    {
+        VisualData::Table { totals, .. } => {
+            let totals = totals.expect("BIGINT totals row must be present");
+            assert_eq!(totals[0], Value::Null);
+            assert_eq!(totals[1], json!(850));
+        }
+        other => panic!("expected Table with BIGINT totals, got {other:?}"),
+    }
+
     let table_with_totals = session
         .save_visual(
             &report.id,
@@ -2050,9 +2085,9 @@ fn executes_expanded_visualizations_multi_measure_legend_combo_kpi_scatter_matri
                 size_label.as_deref(),
                 Some("AVG(Opportunities.Probability)")
             );
-            // Initech has 0 cases so y=None -> excluded from scatter plane; Acme (Tech) & Globex (Mfg) plotted
+            // All 3 accounts plot: Initech has 0 Cases so COUNT(Cases.Id) defaults to 0.0
             let all_pts: Vec<_> = series.iter().flat_map(|s| s.points.iter()).collect();
-            assert_eq!(all_pts.len(), 2);
+            assert_eq!(all_pts.len(), 3);
             let acme = all_pts
                 .iter()
                 .find(|p| p.label.as_deref() == Some("Acme Corp"))
@@ -2060,6 +2095,12 @@ fn executes_expanded_visualizations_multi_measure_legend_combo_kpi_scatter_matri
             assert!((acme.x - 3500.0).abs() < 1e-6);
             assert!((acme.y - 2.0).abs() < 1e-6);
             assert!((acme.size.unwrap() - (260.0 / 3.0)).abs() < 1e-5);
+            let initech = all_pts
+                .iter()
+                .find(|p| p.label.as_deref() == Some("Initech"))
+                .unwrap();
+            assert!((initech.x - 300.0).abs() < 1e-6);
+            assert!((initech.y - 0.0).abs() < 1e-6);
         }
         other => panic!("expected Scatter, got {other:?}"),
     }

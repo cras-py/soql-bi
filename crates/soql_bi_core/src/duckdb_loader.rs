@@ -185,6 +185,9 @@ pub fn value_ref_to_json(val: ValueRef<'_>) -> Value {
         ValueRef::SmallInt(n) => Value::Number(Number::from(n)),
         ValueRef::Int(n) => Value::Number(Number::from(n)),
         ValueRef::BigInt(n) => Value::Number(Number::from(n)),
+        ValueRef::HugeInt(n) => i64::try_from(n)
+            .map(|v| Value::Number(Number::from(v)))
+            .unwrap_or_else(|_| Value::String(n.to_string())),
         ValueRef::UTinyInt(n) => Value::Number(Number::from(n)),
         ValueRef::USmallInt(n) => Value::Number(Number::from(n)),
         ValueRef::UInt(n) => Value::Number(Number::from(n)),

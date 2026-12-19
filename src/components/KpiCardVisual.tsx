@@ -1,5 +1,5 @@
 import type { NumberFormat } from "../lib/ipc";
-import { formatMetricNumber } from "../lib/visualFields";
+import { formatMeasureNumber } from "../lib/visualFields";
 
 interface KpiCardVisualProps {
   valueLabel: string;
@@ -20,7 +20,7 @@ export function KpiCardVisual({
   prefix,
   suffix,
 }: KpiCardVisualProps) {
-  const formatted = formatMetricNumber(value, format, decimals, prefix, suffix);
+  const formatted = formatMeasureNumber(value, format, decimals, prefix, suffix);
 
   return (
     <div

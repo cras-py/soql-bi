@@ -3,6 +3,7 @@ import type { DatasetSummary, FieldRef, Visual, VisualConfig } from "../lib/ipc"
 import {
   fieldRefMatches,
   isCartesianConfig,
+  isDateDuckDbType,
   isDistributionConfig,
   isNumericDuckDbType,
   type ActiveWell,
@@ -30,7 +31,7 @@ function columnTypeBadge(duckdbType: string): { symbol: string; tone: string } {
   if (isNumericDuckDbType(upper)) {
     return { symbol: "Σ", tone: "text-sky-400" };
   }
-  if (upper === "DATE" || upper === "TIMESTAMPTZ") {
+  if (isDateDuckDbType(upper)) {
     return { symbol: "◷", tone: "text-violet-400" };
   }
   if (upper === "BOOLEAN") {
@@ -65,11 +66,13 @@ function quickBindActionsForVisual(
   }
 
   if (isCartesianConfig(config)) {
+    const isHorizontal =
+      config.kind === "clusteredBar" || config.kind === "stackedBar";
     return [
       {
         well: "dimension",
-        shortLabel: "X",
-        ariaPrefix: "as X-Axis",
+        shortLabel: isHorizontal ? "Cat" : "X",
+        ariaPrefix: isHorizontal ? "as Category" : "as X-Axis",
         active: fieldRefMatches(config.dimension, ref),
         tone: "sky",
       },
@@ -98,6 +101,13 @@ function quickBindActionsForVisual(
         ariaPrefix: "as X-Axis",
         active: fieldRefMatches(config.dimension, ref),
         tone: "sky",
+      },
+      {
+        well: "legend",
+        shortLabel: "L",
+        ariaPrefix: "as Legend",
+        active: fieldRefMatches(config.legend, ref),
+        tone: "violet",
       },
       {
         well: "columnValues",
@@ -185,6 +195,13 @@ function quickBindActionsForVisual(
         shortLabel: "D",
         ariaPrefix: "as Detail",
         active: fieldRefMatches(config.detail, ref),
+        tone: "violet",
+      },
+      {
+        well: "legend",
+        shortLabel: "L",
+        ariaPrefix: "as Legend",
+        active: fieldRefMatches(config.legend, ref),
         tone: "violet",
       },
     ];

@@ -4,7 +4,7 @@ import {
   assignFieldToVisualWell,
   convertVisualKind,
   createDefaultVisualConfig,
-  formatMetricNumber,
+  formatMeasureNumber,
   GALLERY_VISUAL_KINDS,
   isCrossFilterValidForVisual,
 } from "./visualFields";
@@ -127,12 +127,13 @@ describe("visualFields conversions and bindings", () => {
       sizeField: null,
     });
 
-    // Scatter -> KPI Card preserves primary measure & aggregation
+    // Scatter -> KPI Card preserves primary measure, aggregation, and auto-detects currency format
     const kpi = convertVisualKind(makeVisual(scatter), "kpiCard", DATASETS);
     expect(kpi).toMatchObject({
       kind: "kpiCard",
       valueField: amount,
       aggregation: "sum",
+      format: "currency",
     });
 
     // Clustered Column -> Treemap preserves dimension, legend, and first value
@@ -235,11 +236,51 @@ describe("visualFields conversions and bindings", () => {
     ).toBe(false);
   });
 
-  it("formats KPI metric values cleanly across auto, currency, percent, and compact formats", () => {
-    expect(formatMetricNumber(12500, "currency", 0)).toBe("$12,500");
-    expect(formatMetricNumber(0.425, "percent", 1)).toBe("42.5%");
-    expect(formatMetricNumber(85, "percent", 0)).toBe("85%");
-    expect(formatMetricNumber(null, "currency", 2)).toBe("—");
-    expect(formatMetricNumber(42, "number", 0, "~", " deals")).toBe("~42 deals");
+  it("preserves sortBy across Cartesian/Combo switches and keeps detail null for all-numeric Table -> Scatter", () => {
+    const industry = { datasetId: "ds-acc", column: "Industry" };
+    const amount = { datasetId: "ds-opp", column: "Amount" };
+    const prob = { datasetId: "ds-opp", column: "Probability" };
+
+    const line = makeVisual({
+      kind: "line",
+      dimension: industry,
+      legend: null,
+      values: [{ field: amount, aggregation: "sum" }],
+      sortBy: "category",
+      sortDirection: "asc",
+      limit: 50,
+    });
+    const area = convertVisualKind(line, "area", DATASETS);
+    expect(area).toMatchObject({
+      kind: "area",
+      sortBy: "category",
+      sortDirection: "asc",
+    });
+
+    const numericTable = makeVisual({
+      kind: "table",
+      columns: [amount, prob],
+      sortBy: null,
+      sortDirection: "desc",
+      pageSize: 50,
+      showTotals: true,
+    });
+    const scatter = convertVisualKind(numericTable, "scatter", DATASETS);
+    expect(scatter).toMatchObject({
+      kind: "scatter",
+      detail: null,
+      xField: { field: amount, aggregation: "sum" },
+      yField: { field: prob, aggregation: "sum" },
+    });
+  });
+
+  it("formats KPI Measure values monotonically across auto, currency, percent, and compact formats", () => {
+    expect(formatMeasureNumber(12500, "currency", 0)).toBe("$12,500");
+    expect(formatMeasureNumber(0.5, "percent", 1)).toBe("0.5%");
+    expect(formatMeasureNumber(1.5, "percent", 1)).toBe("1.5%");
+    expect(formatMeasureNumber(85, "percent", 0)).toBe("85%");
+    expect(formatMeasureNumber(12000, "compact", 2)).toBe("12.00K");
+    expect(formatMeasureNumber(null, "currency", 2)).toBe("—");
+    expect(formatMeasureNumber(42, "number", 0, "~", " deals")).toBe("~42 deals");
   });
 });

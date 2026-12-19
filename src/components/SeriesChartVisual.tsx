@@ -240,7 +240,8 @@ export function SeriesChartVisual({
           ],
         });
       } else if (visualKind === "treemap") {
-        const hasSubgroup = legendLabel !== null && series.length > 1;
+        const hasSubgroup =
+          legendLabel !== null && series.some((s) => s.legendValue !== null);
         const treemapData = categories
           .map((cat, idx) => {
             const catValue = cat === "(Blank)" ? null : cat;
@@ -376,7 +377,11 @@ export function SeriesChartVisual({
             ]
           : primaryValueAxis;
 
+        const seenNames = new Map<string, number>();
         const echartsSeries = series.map((s, sIdx) => {
+          const count = (seenNames.get(s.name) ?? 0) + 1;
+          seenNames.set(s.name, count);
+          const uniqueSeriesName = count === 1 ? s.name : `${s.name} (${count})`;
           const baseColor = PALETTE[sIdx % PALETTE.length];
           const isLineSeries =
             visualKind === "line" ||
@@ -408,11 +413,11 @@ export function SeriesChartVisual({
 
           if (isLineSeries) {
             return {
-              name: s.name,
+              name: uniqueSeriesName,
               type: "line" as const,
               yAxisIndex: hasDualAxis ? s.yAxisIndex : 0,
               smooth: false,
-              showSymbol: categories.length <= 40,
+              showSymbol: categories.length <= 60,
               symbolSize: 6,
               cursor: onClickRef.current ? "pointer" : "default",
               lineStyle: { color: baseColor, width: 2 },
@@ -426,7 +431,7 @@ export function SeriesChartVisual({
           }
 
           return {
-            name: s.name,
+            name: uniqueSeriesName,
             type: "bar" as const,
             stack: isStacked ? "total" : undefined,
             yAxisIndex: hasDualAxis ? s.yAxisIndex : 0,
@@ -468,7 +473,9 @@ export function SeriesChartVisual({
         if (!handler) return;
         const rawData = params.data as { categoryName?: string } | undefined;
         let cat: string | undefined;
-        if (rawData?.categoryName) {
+        if (visualKind === "treemap") {
+          cat = rawData?.categoryName;
+        } else if (rawData?.categoryName) {
           cat = rawData.categoryName;
         } else if (isDistribution) {
           cat = typeof params.name === "string" ? params.name : undefined;
@@ -523,6 +530,17 @@ export function SeriesChartVisual({
     return (
       <div className="flex flex-1 items-center justify-center p-6 text-xs text-slate-400">
         No data returned for {dimensionLabel}.
+      </div>
+    );
+  }
+
+  if (
+    visualKind === "treemap" &&
+    !series.some((s) => s.values.some((v) => v !== null && v > 0))
+  ) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-6 text-xs text-slate-400">
+        Treemap requires positive values for {dimensionLabel}.
       </div>
     );
   }

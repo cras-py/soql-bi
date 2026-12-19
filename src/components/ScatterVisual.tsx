@@ -28,6 +28,15 @@ const PALETTE = [
   "#f97316",
 ];
 
+function escapeHtml(raw: string): string {
+  return raw
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
 interface ScatterVisualProps {
   xLabel: string;
   yLabel: string;
@@ -100,14 +109,16 @@ export function ScatterVisual({
               };
             };
             const vals = p.data?.value ?? [0, 0, null];
-            const header = p.data?.label ?? p.seriesName ?? "Point";
+            const header = escapeHtml(p.data?.label ?? p.seriesName ?? "Point");
             const lines = [
               `<strong>${header}</strong>`,
-              `${xLabel}: ${vals[0].toLocaleString()}`,
-              `${yLabel}: ${vals[1].toLocaleString()}`,
+              `${escapeHtml(xLabel)}: ${vals[0].toLocaleString()}`,
+              `${escapeHtml(yLabel)}: ${vals[1].toLocaleString()}`,
             ];
             if (sizeLabel && vals[2] !== null && vals[2] !== undefined) {
-              lines.push(`${sizeLabel}: ${vals[2].toLocaleString()}`);
+              lines.push(
+                `${escapeHtml(sizeLabel)}: ${vals[2].toLocaleString()}`,
+              );
             }
             return lines.join("<br/>");
           },

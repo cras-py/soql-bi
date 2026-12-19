@@ -1,5 +1,5 @@
 import type { FieldRef, MatrixRow, MatrixValueSpec } from "../lib/ipc";
-import { fieldRefMatches, formatMetricNumber } from "../lib/visualFields";
+import { fieldRefMatches, formatMeasureNumber } from "../lib/visualFields";
 
 interface MatrixVisualProps {
   rowFields: FieldRef[];
@@ -23,7 +23,7 @@ function formatMatrixValue(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) {
     return "—";
   }
-  return formatMetricNumber(value, "number", Number.isInteger(value) ? 0 : 2);
+  return formatMeasureNumber(value, "number", Number.isInteger(value) ? 0 : 2);
 }
 
 export function MatrixVisual({
@@ -47,6 +47,7 @@ export function MatrixVisual({
   const hasColFields = columnKeys.length > 0;
   const multiValue = valueSpecs.length > 1;
   const displayRowTotals = showRowTotals && hasColFields;
+  const displayColumnTotals = showColumnTotals && hasRowFields;
   const effectiveColSlots = hasColFields ? columnKeys.length : 1;
 
   const isSelectedHeader = (field: FieldRef | undefined, rawKey: string) => {
@@ -90,7 +91,7 @@ export function MatrixVisual({
                   rowSpan={hasColFields && multiValue ? 2 : 1}
                   className="whitespace-nowrap border-r border-slate-800 bg-slate-900 px-3 py-2 font-semibold text-slate-400"
                 >
-                  Metric
+                  Measure
                 </th>
               )}
 
@@ -142,7 +143,6 @@ export function MatrixVisual({
               {displayRowTotals && (
                 <th
                   colSpan={valueSpecs.length}
-                  rowSpan={multiValue ? 1 : 1}
                   className="whitespace-nowrap border-l border-slate-700 bg-slate-900/90 px-3 py-2 text-right font-semibold text-sky-300"
                 >
                   Total
@@ -261,7 +261,7 @@ export function MatrixVisual({
             })}
           </tbody>
 
-          {showColumnTotals && (
+          {displayColumnTotals && (
             <tfoot className="sticky bottom-0 z-10 border-t-2 border-slate-700 bg-slate-900 font-semibold">
               <tr>
                 <td

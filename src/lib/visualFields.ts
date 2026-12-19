@@ -1,6 +1,7 @@
 import type {
   Aggregation,
   CartesianVisualFields,
+  ChartSortBy,
   DatasetColumn,
   DatasetSummary,
   DistributionVisualFields,
@@ -255,6 +256,7 @@ export interface ResolvedFieldMeta {
   datasetName: string;
   columnName: string;
   duckdbType: string | null;
+  salesforceType: string | null;
   missing: boolean;
 }
 
@@ -268,6 +270,7 @@ export function resolveFieldMeta(
       datasetName: ref.datasetId,
       columnName: ref.column,
       duckdbType: null,
+      salesforceType: null,
       missing: true,
     };
   }
@@ -279,6 +282,7 @@ export function resolveFieldMeta(
       datasetName: ds.name,
       columnName: ref.column,
       duckdbType: null,
+      salesforceType: null,
       missing: true,
     };
   }
@@ -286,6 +290,7 @@ export function resolveFieldMeta(
     datasetName: ds.name,
     columnName: col.name,
     duckdbType: col.duckdbType,
+    salesforceType: col.salesforceType,
     missing: false,
   };
 }
@@ -446,7 +451,6 @@ export function isCrossFilterValidForVisual(
     case "pie":
     case "donut":
     case "funnel":
-      return fieldRefMatches(config.dimension, filterField);
     case "treemap":
     case "clusteredColumn":
     case "stackedColumn":
@@ -455,15 +459,9 @@ export function isCrossFilterValidForVisual(
     case "line":
     case "area":
     case "combo":
-      return (
-        fieldRefMatches(config.dimension, filterField) ||
-        fieldRefMatches(config.legend, filterField)
-      );
+      return fieldRefMatches(config.dimension, filterField);
     case "scatter":
-      return (
-        fieldRefMatches(config.detail, filterField) ||
-        fieldRefMatches(config.legend, filterField)
-      );
+      return fieldRefMatches(config.detail ?? config.legend, filterField);
     case "matrix":
       return (
         config.rows.some((r) => fieldRefMatches(r, filterField)) ||
@@ -530,17 +528,6 @@ export function moveListItem<T>(list: T[], index: number, delta: number): T[] {
   const [moved] = next.splice(index, 1);
   next.splice(nextIdx, 0, moved);
   return next;
-}
-
-export function toggleFieldInList(
-  list: FieldRef[],
-  field: FieldRef,
-): FieldRef[] {
-  const exists = list.some((c) => fieldRefMatches(c, field));
-  if (exists) {
-    return list.filter((c) => !fieldRefMatches(c, field));
-  }
-  return [...list, field];
 }
 
 export function addFieldIfMissing(
@@ -811,6 +798,7 @@ export function assignFieldToVisualWell(
 interface ExtractedBindings {
   primaryDimension: FieldRef | null;
   secondaryDimension: FieldRef | null;
+  scatterDetail: FieldRef | null;
   rowDimensions: FieldRef[];
   columnDimensions: FieldRef[];
   values: ValueField[];
@@ -819,6 +807,7 @@ interface ExtractedBindings {
   scatterY: ValueField | null;
   scatterSize: ValueField | null;
   allFields: FieldRef[];
+  sortBy: ChartSortBy | null;
   sortDirection: SortDirection;
   limit: number;
   pageSize: number;
@@ -840,6 +829,7 @@ function extractBindings(
   const base: ExtractedBindings = {
     primaryDimension: null,
     secondaryDimension: null,
+    scatterDetail: null,
     rowDimensions: [],
     columnDimensions: [],
     values: [],
@@ -848,6 +838,7 @@ function extractBindings(
     scatterY: null,
     scatterSize: null,
     allFields,
+    sortBy: null,
     sortDirection: "desc",
     limit: 25,
     pageSize: 50,
@@ -869,6 +860,7 @@ function extractBindings(
       }
       base.primaryDimension = nonNumericCols[0] ?? config.columns[0] ?? null;
       base.secondaryDimension = nonNumericCols[1] ?? null;
+      base.scatterDetail = nonNumericCols[0] ?? null;
       base.rowDimensions = nonNumericCols.length > 0 ? [nonNumericCols[0]] : [];
       base.columnDimensions =
         nonNumericCols.length > 1 ? [nonNumericCols[1]] : [];
@@ -890,6 +882,7 @@ function extractBindings(
       pushUniqueRef(allFields, config.dimension);
       pushUniqueRef(allFields, config.valueField);
       base.primaryDimension = config.dimension;
+      base.scatterDetail = config.dimension;
       if (config.dimension) base.rowDimensions = [config.dimension];
       if (config.valueField) {
         base.values = [
@@ -911,9 +904,11 @@ function extractBindings(
       for (const v of config.values) pushUniqueRef(allFields, v.field);
       base.primaryDimension = config.dimension;
       base.secondaryDimension = config.legend;
+      base.scatterDetail = config.dimension;
       if (config.dimension) base.rowDimensions = [config.dimension];
       if (config.legend) base.columnDimensions = [config.legend];
       base.values = [...config.values];
+      base.sortBy = config.sortBy;
       base.sortDirection = config.sortDirection;
       base.limit = config.limit;
       break;
@@ -925,10 +920,12 @@ function extractBindings(
       for (const v of config.lineValues) pushUniqueRef(allFields, v.field);
       base.primaryDimension = config.dimension;
       base.secondaryDimension = config.legend;
+      base.scatterDetail = config.dimension;
       if (config.dimension) base.rowDimensions = [config.dimension];
       if (config.legend) base.columnDimensions = [config.legend];
       base.values = [...config.columnValues];
       base.secondaryValues = [...config.lineValues];
+      base.sortBy = config.sortBy;
       base.sortDirection = config.sortDirection;
       base.limit = config.limit;
       break;
@@ -948,6 +945,7 @@ function extractBindings(
       pushUniqueRef(allFields, config.dimension);
       pushUniqueRef(allFields, config.valueField);
       base.primaryDimension = config.dimension;
+      base.scatterDetail = config.dimension;
       if (config.dimension) base.rowDimensions = [config.dimension];
       if (config.valueField) {
         base.values = [
@@ -964,6 +962,7 @@ function extractBindings(
       pushUniqueRef(allFields, config.valueField);
       base.primaryDimension = config.dimension;
       base.secondaryDimension = config.legend;
+      base.scatterDetail = config.dimension;
       if (config.dimension) base.rowDimensions = [config.dimension];
       if (config.legend) base.columnDimensions = [config.legend];
       if (config.valueField) {
@@ -983,6 +982,7 @@ function extractBindings(
       pushUniqueRef(allFields, config.sizeField?.field);
       base.primaryDimension = config.detail ?? config.legend;
       base.secondaryDimension = config.detail ? config.legend : null;
+      base.scatterDetail = config.detail;
       if (base.primaryDimension) base.rowDimensions = [base.primaryDimension];
       if (base.secondaryDimension)
         base.columnDimensions = [base.secondaryDimension];
@@ -1004,6 +1004,7 @@ function extractBindings(
       base.primaryDimension = config.rows[0] ?? config.columns[0] ?? null;
       base.secondaryDimension =
         config.rows.length > 0 ? (config.columns[0] ?? null) : null;
+      base.scatterDetail = base.primaryDimension;
       base.rowDimensions = [...config.rows];
       base.columnDimensions = [...config.columns];
       base.values = [...config.values];
@@ -1063,16 +1064,22 @@ export function convertVisualKind(
         ? resolveFieldMeta(datasets, b.primaryDimension)
         : null;
       const isLineOrArea = nextKind === "line" || nextKind === "area";
-      const useCategorySort =
+      const useDateCategorySort =
         isLineOrArea &&
         dimMeta?.duckdbType != null &&
         isDateDuckDbType(dimMeta.duckdbType);
+      const sortBy: ChartSortBy = useDateCategorySort
+        ? "category"
+        : (b.sortBy ?? "value");
+      const sortDirection: SortDirection = useDateCategorySort
+        ? "asc"
+        : b.sortDirection;
       const cartesian: CartesianVisualFields = {
         dimension: b.primaryDimension,
         legend: b.secondaryDimension,
         values: combinedValues,
-        sortBy: useCategorySort ? "category" : "value",
-        sortDirection: useCategorySort ? "asc" : b.sortDirection,
+        sortBy,
+        sortDirection,
         limit: Math.min(200, Math.max(1, b.limit)),
       };
       return { kind: nextKind, ...cartesian };
@@ -1095,7 +1102,7 @@ export function convertVisualKind(
         legend: b.secondaryDimension,
         columnValues,
         lineValues,
-        sortBy: "value",
+        sortBy: b.sortBy ?? "value",
         sortDirection: b.sortDirection,
         limit: Math.min(200, Math.max(1, b.limit)),
       };
@@ -1106,11 +1113,18 @@ export function convertVisualKind(
       const agg =
         firstValue?.aggregation ??
         defaultAggregationForType(valMeta?.duckdbType);
+      const sfType = valMeta?.salesforceType?.toLowerCase();
+      const format: NumberFormat =
+        sfType === "currency"
+          ? "currency"
+          : sfType === "percent"
+            ? "percent"
+            : "auto";
       return {
         kind: "kpiCard",
         valueField: valField,
         aggregation: agg,
-        format: "auto",
+        format,
         decimals: null,
         prefix: null,
         suffix: null,
@@ -1144,7 +1158,7 @@ export function convertVisualKind(
       const sizeField = b.scatterSize ?? combinedValues[2] ?? null;
       return {
         kind: "scatter",
-        detail: b.primaryDimension,
+        detail: b.scatterDetail,
         legend: b.secondaryDimension,
         xField,
         yField,
@@ -1177,7 +1191,7 @@ export function convertVisualKind(
   }
 }
 
-export function formatMetricNumber(
+export function formatMeasureNumber(
   value: number | null | undefined,
   format: NumberFormat = "auto",
   decimals: number | null = null,
@@ -1201,18 +1215,18 @@ export function formatMetricNumber(
         maximumFractionDigits: decimals ?? 2,
       }).format(value);
       break;
-    case "percent": {
-      const normalized = Math.abs(value) > 1.5 ? value / 100 : value;
+    case "percent":
+      // Salesforce percent fields (e.g., Probability) use a 0–100 percentage-point scale.
       body = new Intl.NumberFormat("en-US", {
         style: "percent",
         minimumFractionDigits: minFrac,
         maximumFractionDigits: decimals ?? 1,
-      }).format(normalized);
+      }).format(value / 100);
       break;
-    }
     case "compact":
       body = new Intl.NumberFormat("en-US", {
         notation: "compact",
+        minimumFractionDigits: decimals ?? 0,
         maximumFractionDigits: decimals ?? 1,
       }).format(value);
       break;

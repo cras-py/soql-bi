@@ -365,16 +365,21 @@ export function VisualCard({
             legendLabel={data.legendLabel}
             series={data.series}
             activeSelection={ownFilter ? { value: ownFilter.value } : null}
-            onPointClick={(value) => {
-              if (visual.config.kind !== "scatter") return;
-              const filterField = visual.config.detail ?? visual.config.legend;
-              if (!filterField) return;
-              onToggleCrossFilter({
-                sourceVisualId: visual.id,
-                field: filterField,
-                value,
-              });
-            }}
+            onPointClick={
+              visual.config.detail || visual.config.legend
+                ? (value) => {
+                    if (visual.config.kind !== "scatter") return;
+                    const filterField =
+                      visual.config.detail ?? visual.config.legend;
+                    if (!filterField) return;
+                    onToggleCrossFilter({
+                      sourceVisualId: visual.id,
+                      field: filterField,
+                      value,
+                    });
+                  }
+                : undefined
+            }
           />
         ) : data?.kind === "matrix" && visual.config.kind === "matrix" ? (
           <MatrixVisual

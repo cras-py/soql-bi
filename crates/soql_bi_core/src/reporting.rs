@@ -1709,7 +1709,7 @@ fn execute_kpi_card_visual(
 
     let Some(val_ref) = value_field.as_ref().filter(|f| f.is_non_empty()) else {
         return Ok(VisualData::Incomplete {
-            message: "Bind a Value field to display a headline KPI metric.".into(),
+            message: "Bind a Value field to display a headline KPI Measure.".into(),
         });
     };
 
@@ -1916,22 +1916,30 @@ fn execute_scatter_visual(
             }
         }
 
+        let x_is_count = x_vf.aggregation == Aggregation::Count;
+        let y_is_count = y_vf.aggregation == Aggregation::Count;
+        let size_is_count = resolved_size
+            .map(|(svf, _)| svf.aggregation == Aggregation::Count)
+            .unwrap_or(false);
+
         let mut flat_points: Vec<(Option<String>, ScatterPoint)> = point_map
             .into_iter()
             .filter_map(|((d_val, l_val), [x, y, size])| {
-                let (Some(xv), Some(yv)) = (x, y) else {
-                    return None;
-                };
+                let xv = x.or(if x_is_count { Some(0.0) } else { None })?;
+                let yv = y.or(if y_is_count { Some(0.0) } else { None })?;
                 if !xv.is_finite() || !yv.is_finite() {
                     return None;
                 }
+                let sv = size
+                    .or(if size_is_count { Some(0.0) } else { None })
+                    .filter(|v| v.is_finite());
                 Some((
                     l_val,
                     ScatterPoint {
                         label: Some(d_val),
                         x: xv,
                         y: yv,
-                        size: size.filter(|v| v.is_finite()),
+                        size: sv,
                     },
                 ))
             })
@@ -2008,9 +2016,15 @@ fn execute_scatter_visual(
         format!("{} AND {non_null_cond}", filter_clause.where_sql)
     };
 
+    let order_clause = if resolved_size.is_some() {
+        " ORDER BY 3 DESC NULLS LAST, 2 DESC, 1 DESC"
+    } else {
+        " ORDER BY 2 DESC, 1 DESC"
+    };
+
     let sql = format!(
         "SELECT CAST({x_expr} AS DOUBLE), CAST({y_expr} AS DOUBLE), {size_expr}, {legend_expr} \
-         FROM {from_sql}{full_where} \
+         FROM {from_sql}{full_where}{order_clause} \
          LIMIT {limit}"
     );
 
@@ -2362,7 +2376,13 @@ fn execute_matrix_visual(
     };
 
     // Order and limit row keys
-    let total_row_groups = if n_rows > 0 { row_totals_map.len() } else { 1 };
+    let total_row_groups = if n_rows > 0 {
+        row_totals_map.len()
+    } else if cells_map.is_empty() {
+        0
+    } else {
+        1
+    };
     let ordered_row_keys: Vec<Vec<String>> = if n_rows > 0 {
         let mut rows_vec: Vec<Vec<String>> = row_totals_map.keys().cloned().collect();
         rows_vec.sort_by(|a, b| {

@@ -186,6 +186,17 @@ export function VisualInspectorPane({
     }
   };
 
+  const commitKpiAffixes = () => {
+    if (!kpiConfig) return;
+    const nextPrefix = prefixDraft || null;
+    const nextSuffix = suffixDraft || null;
+    if (nextPrefix !== kpiConfig.prefix || nextSuffix !== kpiConfig.suffix) {
+      onUpdateVisual({
+        config: { ...kpiConfig, prefix: nextPrefix, suffix: nextSuffix },
+      });
+    }
+  };
+
   const galleryDisabled = !visual && datasets.length === 0;
   const sortMeta = tableConfig?.sortBy
     ? resolveFieldMeta(datasets, tableConfig.sortBy)
@@ -336,7 +347,11 @@ export function VisualInspectorPane({
             <div className="space-y-3">
               <SingleFieldWell
                 label={isHorizontalCartesian ? "Y-Axis (Category)" : "X-Axis"}
-                placeholder="Click a field (or X) in Data pane"
+                placeholder={
+                  isHorizontalCartesian
+                    ? "Click a field (or Cat) in Data pane"
+                    : "Click a field (or X) in Data pane"
+                }
                 active={activeWell === "dimension"}
                 onActivate={() => onSelectWell("dimension")}
                 datasets={datasets}
@@ -523,6 +538,41 @@ export function VisualInspectorPane({
                   ))}
                 </div>
 
+                <div className="space-y-1 pt-1">
+                  <span className="text-[10px] text-slate-500">Decimals</span>
+                  <div
+                    role="group"
+                    aria-label="KPI Decimals"
+                    className="grid grid-cols-4 gap-1"
+                  >
+                    {(
+                      [
+                        { value: null, label: "Auto" },
+                        { value: 0, label: "0" },
+                        { value: 1, label: "1" },
+                        { value: 2, label: "2" },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        onClick={() =>
+                          onUpdateVisual({
+                            config: { ...kpiConfig, decimals: opt.value },
+                          })
+                        }
+                        className={`rounded py-1 text-[10px] font-medium transition ${
+                          kpiConfig.decimals === opt.value
+                            ? "bg-sky-600 text-white"
+                            : "bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-2 gap-1.5 pt-1">
                   <label className="flex flex-col gap-0.5">
                     <span className="text-[10px] text-slate-500">Prefix</span>
@@ -531,14 +581,13 @@ export function VisualInspectorPane({
                       type="text"
                       value={prefixDraft}
                       onChange={(e) => setPrefixDraft(e.target.value)}
-                      onBlur={() =>
-                        onUpdateVisual({
-                          config: {
-                            ...kpiConfig,
-                            prefix: prefixDraft || null,
-                          },
-                        })
-                      }
+                      onBlur={commitKpiAffixes}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          commitKpiAffixes();
+                        }
+                      }}
                       placeholder="e.g. $"
                       className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-100"
                     />
@@ -550,14 +599,13 @@ export function VisualInspectorPane({
                       type="text"
                       value={suffixDraft}
                       onChange={(e) => setSuffixDraft(e.target.value)}
-                      onBlur={() =>
-                        onUpdateVisual({
-                          config: {
-                            ...kpiConfig,
-                            suffix: suffixDraft || null,
-                          },
-                        })
-                      }
+                      onBlur={commitKpiAffixes}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          commitKpiAffixes();
+                        }
+                      }}
                       placeholder="e.g. ARR"
                       className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-100"
                     />
@@ -869,6 +917,48 @@ export function VisualInspectorPane({
                 </label>
               </div>
 
+              <div className="flex flex-col gap-1">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Row Sort
+                </span>
+                <div
+                  role="group"
+                  aria-label="Matrix Row Sort Direction"
+                  className="grid grid-cols-2 gap-1 rounded-md border border-slate-800 bg-slate-950 p-0.5"
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateVisual({
+                        config: { ...matrixConfig, sortDirection: "desc" },
+                      })
+                    }
+                    className={`rounded py-1 text-[10px] font-medium ${
+                      matrixConfig.sortDirection === "desc"
+                        ? "bg-sky-600 text-white"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    High
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateVisual({
+                        config: { ...matrixConfig, sortDirection: "asc" },
+                      })
+                    }
+                    className={`rounded py-1 text-[10px] font-medium ${
+                      matrixConfig.sortDirection === "asc"
+                        ? "bg-sky-600 text-white"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    Low
+                  </button>
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-2">
                 <label className="flex flex-col gap-1">
                   <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
@@ -882,6 +972,12 @@ export function VisualInspectorPane({
                     value={matrixRowLimitDraft}
                     onChange={(e) => setMatrixRowLimitDraft(e.target.value)}
                     onBlur={commitMatrixLimits}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        commitMatrixLimits();
+                      }
+                    }}
                     className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-100"
                   />
                 </label>
@@ -897,6 +993,12 @@ export function VisualInspectorPane({
                     value={matrixColLimitDraft}
                     onChange={(e) => setMatrixColLimitDraft(e.target.value)}
                     onBlur={commitMatrixLimits}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        commitMatrixLimits();
+                      }
+                    }}
                     className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-100"
                   />
                 </label>
@@ -1556,7 +1658,7 @@ function SortAndLimitControls({
         </span>
         <div
           role="group"
-          aria-label="Bar Chart Sort Direction"
+          aria-label="Chart Sort Direction"
           className="grid grid-cols-2 gap-1 rounded-md border border-slate-800 bg-slate-950 p-0.5"
         >
           <button
