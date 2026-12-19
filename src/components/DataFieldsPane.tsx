@@ -1,9 +1,11 @@
 import { useState } from "react";
-import type { DatasetSummary, FieldRef, Visual } from "../lib/ipc";
+import type { DatasetSummary, FieldRef, Visual, VisualConfig } from "../lib/ipc";
 import {
   fieldRefMatches,
+  isCartesianConfig,
+  isDistributionConfig,
   isNumericDuckDbType,
-  type BarWell,
+  type ActiveWell,
   type DatasetField,
 } from "../lib/visualFields";
 
@@ -11,8 +13,16 @@ interface DataFieldsPaneProps {
   datasets: DatasetSummary[];
   selectedVisual: Visual | null;
   onQuickAssignField: (target: DatasetField) => void;
-  onAssignBarWell: (well: BarWell, target: DatasetField) => void;
+  onAssignWell: (well: ActiveWell, target: DatasetField) => void;
   onToggleTableColumn: (field: FieldRef) => void;
+}
+
+interface QuickBindAction {
+  well: ActiveWell;
+  shortLabel: string;
+  ariaPrefix: string;
+  active: boolean;
+  tone: "sky" | "emerald" | "violet" | "amber";
 }
 
 function columnTypeBadge(duckdbType: string): { symbol: string; tone: string } {
@@ -29,11 +39,198 @@ function columnTypeBadge(duckdbType: string): { symbol: string; tone: string } {
   return { symbol: "Abc", tone: "text-slate-500" };
 }
 
+function quickBindActionsForVisual(
+  config: VisualConfig | null,
+  ref: FieldRef,
+): QuickBindAction[] {
+  if (!config || config.kind === "table") return [];
+
+  if (config.kind === "barChart") {
+    return [
+      {
+        well: "dimension",
+        shortLabel: "X",
+        ariaPrefix: "as X-Axis",
+        active: fieldRefMatches(config.dimension, ref),
+        tone: "sky",
+      },
+      {
+        well: "valueField",
+        shortLabel: "Y",
+        ariaPrefix: "as Y-Axis",
+        active: fieldRefMatches(config.valueField, ref),
+        tone: "emerald",
+      },
+    ];
+  }
+
+  if (isCartesianConfig(config)) {
+    return [
+      {
+        well: "dimension",
+        shortLabel: "X",
+        ariaPrefix: "as X-Axis",
+        active: fieldRefMatches(config.dimension, ref),
+        tone: "sky",
+      },
+      {
+        well: "legend",
+        shortLabel: "L",
+        ariaPrefix: "as Legend",
+        active: fieldRefMatches(config.legend, ref),
+        tone: "violet",
+      },
+      {
+        well: "values",
+        shortLabel: "V",
+        ariaPrefix: "as Value",
+        active: config.values.some((v) => fieldRefMatches(v.field, ref)),
+        tone: "emerald",
+      },
+    ];
+  }
+
+  if (config.kind === "combo") {
+    return [
+      {
+        well: "dimension",
+        shortLabel: "X",
+        ariaPrefix: "as X-Axis",
+        active: fieldRefMatches(config.dimension, ref),
+        tone: "sky",
+      },
+      {
+        well: "columnValues",
+        shortLabel: "Col",
+        ariaPrefix: "as Column Value",
+        active: config.columnValues.some((v) => fieldRefMatches(v.field, ref)),
+        tone: "emerald",
+      },
+      {
+        well: "lineValues",
+        shortLabel: "Ln",
+        ariaPrefix: "as Line Value",
+        active: config.lineValues.some((v) => fieldRefMatches(v.field, ref)),
+        tone: "amber",
+      },
+    ];
+  }
+
+  if (config.kind === "kpiCard") {
+    return [
+      {
+        well: "valueField",
+        shortLabel: "Val",
+        ariaPrefix: "as Value",
+        active: fieldRefMatches(config.valueField, ref),
+        tone: "emerald",
+      },
+    ];
+  }
+
+  if (isDistributionConfig(config)) {
+    const actions: QuickBindAction[] = [
+      {
+        well: "dimension",
+        shortLabel: "Cat",
+        ariaPrefix: "as Category",
+        active: fieldRefMatches(config.dimension, ref),
+        tone: "sky",
+      },
+    ];
+    if (config.kind === "treemap") {
+      actions.push({
+        well: "legend",
+        shortLabel: "Sub",
+        ariaPrefix: "as Sub-group",
+        active: fieldRefMatches(config.legend, ref),
+        tone: "violet",
+      });
+    }
+    actions.push({
+      well: "valueField",
+      shortLabel: "Val",
+      ariaPrefix: "as Value",
+      active: fieldRefMatches(config.valueField, ref),
+      tone: "emerald",
+    });
+    return actions;
+  }
+
+  if (config.kind === "scatter") {
+    return [
+      {
+        well: "xField",
+        shortLabel: "X",
+        ariaPrefix: "as X-Axis",
+        active: fieldRefMatches(config.xField?.field, ref),
+        tone: "sky",
+      },
+      {
+        well: "yField",
+        shortLabel: "Y",
+        ariaPrefix: "as Y-Axis",
+        active: fieldRefMatches(config.yField?.field, ref),
+        tone: "emerald",
+      },
+      {
+        well: "sizeField",
+        shortLabel: "Sz",
+        ariaPrefix: "as Size",
+        active: fieldRefMatches(config.sizeField?.field, ref),
+        tone: "amber",
+      },
+      {
+        well: "detail",
+        shortLabel: "D",
+        ariaPrefix: "as Detail",
+        active: fieldRefMatches(config.detail, ref),
+        tone: "violet",
+      },
+    ];
+  }
+
+  if (config.kind === "matrix") {
+    return [
+      {
+        well: "rows",
+        shortLabel: "R",
+        ariaPrefix: "as Matrix Row",
+        active: config.rows.some((r) => fieldRefMatches(r, ref)),
+        tone: "sky",
+      },
+      {
+        well: "matrixColumns",
+        shortLabel: "C",
+        ariaPrefix: "as Matrix Column",
+        active: config.columns.some((c) => fieldRefMatches(c, ref)),
+        tone: "violet",
+      },
+      {
+        well: "matrixValues",
+        shortLabel: "V",
+        ariaPrefix: "as Matrix Value",
+        active: config.values.some((v) => fieldRefMatches(v.field, ref)),
+        tone: "emerald",
+      },
+    ];
+  }
+
+  return [];
+}
+
+const ACTIVE_TONE_CLASS: Record<QuickBindAction["tone"], string> = {
+  sky: "bg-sky-600 text-white",
+  emerald: "bg-emerald-600 text-white",
+  violet: "bg-violet-600 text-white",
+  amber: "bg-amber-600 text-white",
+};
+
 export function DataFieldsPane({
   datasets,
   selectedVisual,
   onQuickAssignField,
-  onAssignBarWell,
+  onAssignWell,
   onToggleTableColumn,
 }: DataFieldsPaneProps) {
   const [search, setSearch] = useState("");
@@ -125,32 +322,27 @@ export function DataFieldsPane({
                         };
                         const target: DatasetField = { field: ref, column: col };
                         const badge = columnTypeBadge(col.duckdbType);
-                        const barConfig =
-                          selectedVisual?.config.kind === "barChart"
-                            ? selectedVisual.config
-                            : null;
                         const tableConfig =
                           selectedVisual?.config.kind === "table"
                             ? selectedVisual.config
                             : null;
-
-                        const isDim =
-                          barConfig !== null &&
-                          fieldRefMatches(barConfig.dimension, ref);
-                        const isVal =
-                          barConfig !== null &&
-                          fieldRefMatches(barConfig.valueField, ref);
                         const isInTable =
                           tableConfig !== null &&
                           tableConfig.columns.some((c) =>
                             fieldRefMatches(c, ref),
                           );
+                        const actions = quickBindActionsForVisual(
+                          selectedVisual?.config ?? null,
+                          ref,
+                        );
+                        const isBound =
+                          isInTable || actions.some((a) => a.active);
 
                         return (
                           <li
                             key={col.name}
                             className={`group flex items-center justify-between gap-1 rounded px-1.5 py-1 text-[11px] transition ${
-                              isDim || isVal || isInTable
+                              isBound
                                 ? "bg-sky-500/10 text-sky-100"
                                 : "text-slate-300 hover:bg-slate-800/60"
                             }`}
@@ -189,38 +381,26 @@ export function DataFieldsPane({
                               </span>
                             </button>
 
-                            {barConfig && (
+                            {actions.length > 0 && (
                               <div className="flex shrink-0 items-center gap-0.5">
-                                <button
-                                  type="button"
-                                  title={`Bind ${ds.name}.${col.name} to X-Axis (Dimension)`}
-                                  aria-label={`Set ${ds.name}.${col.name} as X-Axis`}
-                                  onClick={() =>
-                                    onAssignBarWell("dimension", target)
-                                  }
-                                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
-                                    isDim
-                                      ? "bg-sky-600 text-white"
-                                      : "bg-slate-800/80 text-slate-400 hover:bg-slate-700 hover:text-slate-100"
-                                  }`}
-                                >
-                                  X
-                                </button>
-                                <button
-                                  type="button"
-                                  title={`Bind ${ds.name}.${col.name} to Y-Axis (Value)`}
-                                  aria-label={`Set ${ds.name}.${col.name} as Y-Axis`}
-                                  onClick={() =>
-                                    onAssignBarWell("valueField", target)
-                                  }
-                                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
-                                    isVal
-                                      ? "bg-emerald-600 text-white"
-                                      : "bg-slate-800/80 text-slate-400 hover:bg-slate-700 hover:text-slate-100"
-                                  }`}
-                                >
-                                  Y
-                                </button>
+                                {actions.map((act) => (
+                                  <button
+                                    key={act.well}
+                                    type="button"
+                                    title={`Bind ${ds.name}.${col.name} ${act.ariaPrefix}`}
+                                    aria-label={`Set ${ds.name}.${col.name} ${act.ariaPrefix}`}
+                                    onClick={() =>
+                                      onAssignWell(act.well, target)
+                                    }
+                                    className={`rounded px-1 py-0.5 text-[9px] font-semibold transition ${
+                                      act.active
+                                        ? ACTIVE_TONE_CLASS[act.tone]
+                                        : "bg-slate-800/80 text-slate-400 hover:bg-slate-700 hover:text-slate-100"
+                                    }`}
+                                  >
+                                    {act.shortLabel}
+                                  </button>
+                                ))}
                               </div>
                             )}
                           </li>

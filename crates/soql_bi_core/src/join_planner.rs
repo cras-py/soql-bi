@@ -261,6 +261,7 @@ pub struct FilterSqlClause {
     pub where_sql: String,
     pub params: Vec<String>,
     pub applied_count: usize,
+    pub applied_indices: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -298,10 +299,11 @@ pub fn build_filter_clause(
     let mut root_predicates: Vec<String> = Vec::new();
     let mut root_params: Vec<String> = Vec::new();
     let mut applied_count: usize = 0;
+    let mut applied_indices: Vec<usize> = Vec::new();
 
     let mut tree: HashMap<&str, FilterTreeNode<'_>> = HashMap::new();
 
-    for filter in filters {
+    for (filter_idx, filter) in filters.iter().enumerate() {
         if !filter.source_visual_id.is_empty() && filter.source_visual_id == current_visual_id {
             continue;
         }
@@ -327,6 +329,7 @@ pub fn build_filter_clause(
                 root_params.push(val);
             }
             applied_count += 1;
+            applied_indices.push(filter_idx);
             continue;
         }
 
@@ -356,6 +359,7 @@ pub fn build_filter_clause(
             ) {
                 root_predicates.push(pred);
                 applied_count += 1;
+                applied_indices.push(filter_idx);
                 continue;
             }
         }
@@ -377,6 +381,7 @@ pub fn build_filter_clause(
             src_id = hop.next_dataset_id;
         }
         applied_count += 1;
+        applied_indices.push(filter_idx);
     }
 
     if let Some(root_node) = tree.get(plan.base_dataset_id()) {
@@ -403,6 +408,7 @@ pub fn build_filter_clause(
             where_sql: format!(" WHERE {}", root_predicates.join(" AND ")),
             params: root_params,
             applied_count,
+            applied_indices,
         }
     }
 }

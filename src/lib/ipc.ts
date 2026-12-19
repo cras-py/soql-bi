@@ -182,10 +182,34 @@ export interface CrossFilter {
 
 export type Aggregation = "sum" | "count" | "avg" | "min" | "max";
 export type SortDirection = "asc" | "desc";
+export type ChartSortBy = "value" | "category";
+export type NumberFormat = "auto" | "number" | "currency" | "percent" | "compact";
+
+export interface ValueField {
+  field: FieldRef;
+  aggregation: Aggregation;
+}
 
 export interface GridLayout {
   colSpan: number;
   rowSpan: number;
+}
+
+export interface CartesianVisualFields {
+  dimension: FieldRef | null;
+  legend: FieldRef | null;
+  values: ValueField[];
+  sortBy: ChartSortBy;
+  sortDirection: SortDirection;
+  limit: number;
+}
+
+export interface DistributionVisualFields {
+  dimension: FieldRef | null;
+  valueField: FieldRef | null;
+  aggregation: Aggregation;
+  sortDirection: SortDirection;
+  limit: number;
 }
 
 export type VisualConfig =
@@ -195,6 +219,7 @@ export type VisualConfig =
       sortBy: FieldRef | null;
       sortDirection: SortDirection;
       pageSize: number;
+      showTotals?: boolean;
     }
   | {
       kind: "barChart";
@@ -203,6 +228,58 @@ export type VisualConfig =
       aggregation: Aggregation;
       sortDirection: SortDirection;
       limit: number;
+    }
+  | ({ kind: "clusteredColumn" } & CartesianVisualFields)
+  | ({ kind: "stackedColumn" } & CartesianVisualFields)
+  | ({ kind: "clusteredBar" } & CartesianVisualFields)
+  | ({ kind: "stackedBar" } & CartesianVisualFields)
+  | ({ kind: "line" } & CartesianVisualFields)
+  | ({ kind: "area" } & CartesianVisualFields)
+  | {
+      kind: "combo";
+      dimension: FieldRef | null;
+      legend: FieldRef | null;
+      columnValues: ValueField[];
+      lineValues: ValueField[];
+      sortBy: ChartSortBy;
+      sortDirection: SortDirection;
+      limit: number;
+    }
+  | {
+      kind: "kpiCard";
+      valueField: FieldRef | null;
+      aggregation: Aggregation;
+      format: NumberFormat;
+      decimals: number | null;
+      prefix: string | null;
+      suffix: string | null;
+    }
+  | ({ kind: "pie" } & DistributionVisualFields)
+  | ({ kind: "donut" } & DistributionVisualFields)
+  | ({ kind: "funnel" } & DistributionVisualFields)
+  | ({
+      kind: "treemap";
+      legend: FieldRef | null;
+    } & DistributionVisualFields)
+  | {
+      kind: "scatter";
+      detail: FieldRef | null;
+      legend: FieldRef | null;
+      xField: ValueField | null;
+      yField: ValueField | null;
+      sizeField: ValueField | null;
+      limit: number;
+    }
+  | {
+      kind: "matrix";
+      rows: FieldRef[];
+      columns: FieldRef[];
+      values: ValueField[];
+      sortDirection: SortDirection;
+      rowLimit: number;
+      columnLimit: number;
+      showRowTotals: boolean;
+      showColumnTotals: boolean;
     };
 
 export type VisualKind = VisualConfig["kind"];
@@ -242,6 +319,39 @@ export interface VisualTableColumn {
   salesforceType: string | null;
 }
 
+export interface ChartSeries {
+  name: string;
+  legendValue: string | null;
+  renderAs: "bar" | "line" | string;
+  yAxisIndex: number;
+  values: Array<number | null>;
+}
+
+export interface ScatterPoint {
+  label: string | null;
+  x: number;
+  y: number;
+  size: number | null;
+}
+
+export interface ScatterSeries {
+  name: string;
+  legendValue: string | null;
+  points: ScatterPoint[];
+}
+
+export interface MatrixValueSpec {
+  label: string;
+  field: FieldRef;
+  aggregation: Aggregation;
+}
+
+export interface MatrixRow {
+  rowKeys: string[];
+  cells: Array<Array<number | null>>;
+  rowTotals: Array<number | null>;
+}
+
 export type VisualData =
   | {
       kind: "incomplete";
@@ -254,6 +364,7 @@ export type VisualData =
       totalRows: number;
       offset: number;
       limit: number;
+      totals?: unknown[] | null;
       appliedFilterCount?: number;
     }
   | {
@@ -262,6 +373,52 @@ export type VisualData =
       valueLabel: string;
       categories: string[];
       values: Array<number | null>;
+      appliedFilterCount?: number;
+    }
+  | {
+      kind: "seriesChart";
+      dimensionLabel: string;
+      legendLabel: string | null;
+      valueLabels: string[];
+      secondaryValueLabels: string[];
+      categories: string[];
+      series: ChartSeries[];
+      appliedFilterCount?: number;
+    }
+  | {
+      kind: "kpiCard";
+      valueLabel: string;
+      value: number | null;
+      recordCount: number;
+      format: NumberFormat;
+      decimals: number | null;
+      prefix: string | null;
+      suffix: string | null;
+      appliedFilterCount?: number;
+    }
+  | {
+      kind: "scatter";
+      xLabel: string;
+      yLabel: string;
+      sizeLabel: string | null;
+      detailLabel: string | null;
+      legendLabel: string | null;
+      series: ScatterSeries[];
+      appliedFilterCount?: number;
+    }
+  | {
+      kind: "matrix";
+      rowLabels: string[];
+      columnLabels: string[];
+      valueSpecs: MatrixValueSpec[];
+      columnKeys: string[][];
+      rows: MatrixRow[];
+      columnTotals: Array<Array<number | null>>;
+      grandTotals: Array<number | null>;
+      totalRowGroups: number;
+      totalColumnGroups: number;
+      showRowTotals: boolean;
+      showColumnTotals: boolean;
       appliedFilterCount?: number;
     };
 

@@ -340,6 +340,7 @@ fn saves_and_reopens_soqlbi_archive_without_secrets_and_supports_offline_explora
                     sort_by: Some(FieldRef::new(&opp_q.id, "Amount")),
                     sort_direction: SortDirection::Desc,
                     page_size: 20,
+                    show_totals: true,
                 },
             },
         )

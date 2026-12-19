@@ -22,8 +22,9 @@ pub use data_model::{
     MAX_REFRESH_CONCURRENCY, SOFT_QUERY_LIMIT,
 };
 pub use reporting::{
-    Aggregation, CrossFilter, FieldRef, GridLayout, Page, Report, SortDirection, Visual,
-    VisualConfig, VisualData, VisualInput, VisualTableColumn,
+    Aggregation, ChartSeries, ChartSortBy, CrossFilter, FieldRef, GridLayout, MatrixRow,
+    MatrixValueSpec, NumberFormat, Page, Report, ScatterPoint, ScatterSeries, SortDirection,
+    ValueField, Visual, VisualConfig, VisualData, VisualInput, VisualTableColumn,
 };
 pub use sf_cli::{discover_sf_orgs, CliRunner, DiscoveredSfOrg, SystemSfCliRunner};
 pub use workbook::{

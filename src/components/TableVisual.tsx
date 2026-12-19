@@ -14,6 +14,7 @@ import { fieldRefMatches } from "../lib/visualFields";
 interface TableVisualProps {
   columns: VisualTableColumn[];
   rows: unknown[][];
+  totals?: unknown[] | null;
   totalRows: number;
   offset: number;
   limit: number;
@@ -32,6 +33,7 @@ const columnHelper = createColumnHelper<typeof features, unknown[]>();
 export function TableVisual({
   columns,
   rows,
+  totals = null,
   totalRows,
   offset,
   limit,
@@ -190,6 +192,38 @@ export function TableVisual({
               })
             )}
           </tbody>
+          {totals && totals.length === columns.length && (
+            <tfoot
+              data-testid="table-totals-row"
+              className="sticky bottom-0 z-10 border-t-2 border-slate-700 bg-slate-900 font-semibold"
+            >
+              <tr>
+                {columns.map((col, idx) => {
+                  const val = totals[idx];
+                  const firstNonTotalIdx = totals.findIndex(
+                    (v) => v === null || v === undefined,
+                  );
+                  const showLabelHere =
+                    firstNonTotalIdx === idx ||
+                    (firstNonTotalIdx === -1 && idx === 0);
+                  return (
+                    <td
+                      key={`tot-${idx}-${col.datasetId}-${col.column}`}
+                      className="max-w-xs truncate whitespace-nowrap border-r border-slate-800/50 px-3 py-1.5 text-sky-200 last:border-r-0"
+                    >
+                      {val !== null && val !== undefined ? (
+                        <span className="font-mono text-xs tabular-nums">
+                          {showLabelHere ? `Total: ${String(val)}` : String(val)}
+                        </span>
+                      ) : showLabelHere ? (
+                        <span className="text-sky-300">Total</span>
+                      ) : null}
+                    </td>
+                  );
+                })}
+              </tr>
+            </tfoot>
+          )}
         </table>
       </div>
 

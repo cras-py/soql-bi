@@ -15,14 +15,18 @@ import type {
   VisualKind,
 } from "../lib/ipc";
 import {
-  assignBarWellField,
+  assignFieldToVisualWell,
   convertVisualKind,
+  createDefaultVisualConfig,
+  defaultActiveWellForConfig,
   fieldRefMatches,
+  getVisualKindMeta,
+  isCrossFilterValidForVisual,
   isNumericDuckDbType,
   resolveFieldMeta,
   toggleTableColumn,
   toggleTableSort,
-  type BarWell,
+  type ActiveWell,
   type DatasetField,
 } from "../lib/visualFields";
 
@@ -82,7 +86,7 @@ export function ReportView({
   const [selectedVisualId, setSelectedVisualId] = useState<string | null>(
     reports[0]?.pages[0]?.visuals[0]?.id ?? null,
   );
-  const [activeBarWell, setActiveBarWell] = useState<BarWell>("dimension");
+  const [activeWell, setActiveWell] = useState<ActiveWell>("dimension");
   const [newReportName, setNewReportName] = useState("Sales Overview");
   const [error, setError] = useState<string | null>(null);
   const [localFiltersByKey, setLocalFiltersByKey] = useState<
@@ -110,12 +114,7 @@ export function ReportView({
         );
         if (!sourceVisual) return false;
         if (resolveFieldMeta(datasets, f.field).missing) return false;
-        if (sourceVisual.config.kind === "barChart") {
-          return fieldRefMatches(f.field, sourceVisual.config.dimension);
-        }
-        return sourceVisual.config.columns.some((c) =>
-          fieldRefMatches(c, f.field),
-        );
+        return isCrossFilterValidForVisual(sourceVisual.config, f.field);
       })
     : [];
 
@@ -162,6 +161,12 @@ export function ReportView({
   useEffect(() => {
     latestVisualRef.current = selectedVisual;
   }, [selectedVisual]);
+
+  useEffect(() => {
+    if (selectedVisual) {
+      setActiveWell(defaultActiveWellForConfig(selectedVisual.config));
+    }
+  }, [selectedVisual?.id, selectedVisual?.config.kind]);
 
   const visualWarnings = warnings.filter((w) => w.targetKind === "visual");
 
@@ -243,31 +248,17 @@ export function ReportView({
     if (!activeReport || !activePage) return;
     await runGuarded(async () => {
       const count = activePage.visuals.length + 1;
+      const meta = getVisualKindMeta(kind);
       const config: VisualConfig =
-        initialConfig ??
-        (kind === "barChart"
-          ? {
-              kind: "barChart",
-              dimension: null,
-              valueField: null,
-              aggregation: "sum",
-              sortDirection: "desc",
-              limit: 25,
-            }
-          : {
-              kind: "table",
-              columns: [],
-              sortBy: null,
-              sortDirection: "desc",
-              pageSize: 50,
-            });
+        initialConfig ?? createDefaultVisualConfig(kind);
       const created = await onSaveVisual(activeReport.id, activePage.id, {
         id: null,
-        title: kind === "barChart" ? `Bar Chart ${count}` : `Table ${count}`,
-        layout: { colSpan: 6, rowSpan: 1 },
+        title: `${meta.label} ${count}`,
+        layout: meta.defaultLayout,
         config,
       });
       setSelectedVisualId(created.id);
+      setActiveWell(defaultActiveWellForConfig(created.config));
     });
   };
 
@@ -291,11 +282,7 @@ export function ReportView({
         const current = prev[pageFilterKey] ?? [];
         const own = current.find((f) => f.sourceVisualId === merged.id);
         if (!own) return prev;
-        const stillValid =
-          merged.config.kind === "barChart"
-            ? fieldRefMatches(own.field, merged.config.dimension)
-            : merged.config.columns.some((c) => fieldRefMatches(c, own.field));
-        if (stillValid) return prev;
+        if (isCrossFilterValidForVisual(merged.config, own.field)) return prev;
         return {
           ...prev,
           [pageFilterKey]: current.filter(
@@ -322,40 +309,43 @@ export function ReportView({
     }
     if (current.config.kind === kind) return;
     const converted = convertVisualKind(current, kind, datasets);
+    setActiveWell(defaultActiveWellForConfig(converted));
     await handleUpdateSelectedVisual({ config: converted });
   };
 
-  const handleAssignBarWell = async (well: BarWell, target: DatasetField) => {
+  const handleAssignWell = async (well: ActiveWell, target: DatasetField) => {
     const current = latestVisualRef.current;
-    if (!current || current.config.kind !== "barChart") return;
-    const nextConfig = assignBarWellField(current.config, well, target);
-    setActiveBarWell(well === "dimension" ? "valueField" : "dimension");
-    await handleUpdateSelectedVisual({ config: nextConfig });
+    if (!current) return;
+    const { config, nextWell } = assignFieldToVisualWell(
+      current.config,
+      well,
+      target,
+    );
+    setActiveWell(nextWell);
+    await handleUpdateSelectedVisual({ config });
   };
 
   const handleQuickAssignField = async (target: DatasetField) => {
     const current = latestVisualRef.current;
     const isNum = isNumericDuckDbType(target.column.duckdbType);
 
-    // No Visual selected -> create a new Bar Chart Visual pre-bound with this field
+    // No Visual selected -> create a new Clustered Column Visual pre-bound with this field
     if (!current) {
       const config: VisualConfig = {
-        kind: "barChart",
+        kind: "clusteredColumn",
         dimension: isNum ? null : target.field,
-        valueField: isNum ? target.field : null,
-        aggregation: isNum ? "sum" : "count",
+        legend: null,
+        values: isNum ? [{ field: target.field, aggregation: "sum" }] : [],
+        sortBy: "value",
         sortDirection: "desc",
         limit: 25,
       };
-      setActiveBarWell(isNum ? "dimension" : "valueField");
-      await handleAddVisual("barChart", config);
+      setActiveWell(isNum ? "dimension" : "values");
+      await handleAddVisual("clusteredColumn", config);
       return;
     }
 
-    // Respect the active Target well directly so users can bind any field (e.g. COUNT(Id)) to Y-Axis
-    if (current.config.kind === "barChart") {
-      await handleAssignBarWell(activeBarWell, target);
-    }
+    await handleAssignWell(activeWell, target);
   };
 
   const handleToggleTableColumn = async (field: FieldRef) => {
@@ -427,8 +417,9 @@ export function ReportView({
             Create Your First Report
           </h2>
           <p className="max-w-md text-xs text-slate-400">
-            Build interactive Table and Bar Chart Visuals combining fields
-            across your Data Model Relationships on snap-to-grid Pages.
+            Build interactive charts, KPI Cards, Tables, and Matrix pivot
+            Visuals combining fields across your Data Model Relationships on
+            snap-to-grid Pages.
           </p>
         </div>
         <form
@@ -517,20 +508,36 @@ export function ReportView({
           </button>
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex items-center gap-1.5 text-xs">
           <button
             type="button"
             disabled={datasets.length === 0}
-            onClick={() => void handleAddVisual("barChart")}
-            className="rounded-md bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-40"
+            onClick={() => void handleAddVisual("clusteredColumn")}
+            className="rounded-md bg-sky-600 px-2.5 py-1.5 font-medium text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-40"
           >
-            + Bar Chart Visual
+            + Column Chart
+          </button>
+          <button
+            type="button"
+            disabled={datasets.length === 0}
+            onClick={() => void handleAddVisual("kpiCard")}
+            className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-medium text-slate-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            + KPI Card
+          </button>
+          <button
+            type="button"
+            disabled={datasets.length === 0}
+            onClick={() => void handleAddVisual("matrix")}
+            className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-medium text-slate-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            + Matrix
           </button>
           <button
             type="button"
             disabled={datasets.length === 0}
             onClick={() => void handleAddVisual("table")}
-            className="rounded-md border border-sky-500/50 bg-sky-500/15 px-3 py-1.5 font-medium text-sky-200 hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+            className="rounded-md border border-sky-500/50 bg-sky-500/15 px-2.5 py-1.5 font-medium text-sky-200 hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
           >
             + Table Visual
           </button>
@@ -609,7 +616,9 @@ export function ReportView({
                 </p>
                 <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-amber-200/90">
                   {visualWarnings.map((w, idx) => (
-                    <li key={`${w.targetId}-${w.datasetId}-${w.missingColumn}-${idx}`}>
+                    <li
+                      key={`${w.targetId}-${w.datasetId}-${w.missingColumn}-${idx}`}
+                    >
                       {w.message}
                     </li>
                   ))}
@@ -634,7 +643,7 @@ export function ReportView({
                 <p className="mt-1 max-w-md text-xs text-slate-500">
                   {datasets.length === 0
                     ? "Load at least one Dataset in the Queries view first, then build Visuals here."
-                    : "Click + Bar Chart Visual, + Table Visual, or pick any field from the Data pane on the right to start building."}
+                    : "Pick any Visual type from the Visualizations gallery or click a field from the Data pane to start building."}
                 </p>
               </div>
             ) : (
@@ -730,8 +739,8 @@ export function ReportView({
           }
           visual={selectedVisual}
           datasets={datasets}
-          activeBarWell={activeBarWell}
-          onSelectBarWell={setActiveBarWell}
+          activeWell={activeWell}
+          onSelectWell={setActiveWell}
           onPickVisualKind={(kind) => void handlePickVisualKind(kind)}
           onUpdateVisual={(patch) => void handleUpdateSelectedVisual(patch)}
         />
@@ -741,9 +750,7 @@ export function ReportView({
           datasets={datasets}
           selectedVisual={selectedVisual}
           onQuickAssignField={(target) => void handleQuickAssignField(target)}
-          onAssignBarWell={(well, target) =>
-            void handleAssignBarWell(well, target)
-          }
+          onAssignWell={(well, target) => void handleAssignWell(well, target)}
           onToggleTableColumn={(field) => void handleToggleTableColumn(field)}
         />
       </div>

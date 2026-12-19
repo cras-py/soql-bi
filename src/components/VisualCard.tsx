@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { BarChartVisual } from "./BarChartVisual";
+import { KpiCardVisual } from "./KpiCardVisual";
+import { MatrixVisual } from "./MatrixVisual";
+import { ScatterVisual } from "./ScatterVisual";
+import {
+  SeriesChartVisual,
+  type SeriesVisualKind,
+} from "./SeriesChartVisual";
 import { TableVisual } from "./TableVisual";
 import {
   queryVisual,
@@ -9,7 +16,10 @@ import {
   type Visual,
   type VisualData,
 } from "../lib/ipc";
-import { fieldRefMatches } from "../lib/visualFields";
+import {
+  getVisualKindMeta,
+  isCrossFilterValidForVisual,
+} from "../lib/visualFields";
 
 interface VisualCardProps {
   reportId: string;
@@ -43,6 +53,22 @@ const COL_SPAN_CLASS: Record<number, string> = {
 
 const WIDTH_CYCLE = [4, 6, 8, 12];
 
+function isSeriesVisualKind(kind: Visual["config"]["kind"]): kind is SeriesVisualKind {
+  return (
+    kind === "clusteredColumn" ||
+    kind === "stackedColumn" ||
+    kind === "clusteredBar" ||
+    kind === "stackedBar" ||
+    kind === "line" ||
+    kind === "area" ||
+    kind === "combo" ||
+    kind === "pie" ||
+    kind === "donut" ||
+    kind === "funnel" ||
+    kind === "treemap"
+  );
+}
+
 export function VisualCard({
   reportId,
   pageId,
@@ -70,12 +96,7 @@ export function VisualCard({
   const ownFilter = useMemo(() => {
     const match = pageFilters.find((f) => f.sourceVisualId === visual.id);
     if (!match) return null;
-    if (visual.config.kind === "barChart") {
-      return fieldRefMatches(match.field, visual.config.dimension)
-        ? match
-        : null;
-    }
-    return visual.config.columns.some((c) => fieldRefMatches(c, match.field))
+    return isCrossFilterValidForVisual(visual.config, match.field)
       ? match
       : null;
   }, [pageFilters, visual.id, visual.config]);
@@ -94,9 +115,7 @@ export function VisualCard({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const appliedFilterCount =
-    data?.kind === "table" || data?.kind === "barChart"
-      ? (data.appliedFilterCount ?? 0)
-      : 0;
+    data && data.kind !== "incomplete" ? (data.appliedFilterCount ?? 0) : 0;
 
   useEffect(() => {
     let active = true;
@@ -131,6 +150,7 @@ export function VisualCard({
 
   const spanClass = COL_SPAN_CLASS[visual.layout.colSpan] ?? COL_SPAN_CLASS[6];
   const rowSpanClass = visual.layout.rowSpan >= 2 ? "row-span-2" : "row-span-1";
+  const kindMeta = getVisualKindMeta(visual.config.kind);
 
   const cycleWidth = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -157,8 +177,8 @@ export function VisualCard({
     >
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 px-3.5 py-2">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-400">
-            {visual.config.kind === "barChart" ? "Bar" : "Table"}
+          <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-400">
+            {kindMeta.shortBadge}
           </span>
           <h4 className="truncate text-xs font-semibold text-slate-100">
             {visual.title}
@@ -259,6 +279,7 @@ export function VisualCard({
           <TableVisual
             columns={data.columns}
             rows={data.rows}
+            totals={data.totals ?? null}
             totalRows={data.totalRows}
             offset={data.offset}
             limit={data.limit}
@@ -302,6 +323,86 @@ export function VisualCard({
                 value,
               });
             }}
+          />
+        ) : data?.kind === "seriesChart" &&
+          isSeriesVisualKind(visual.config.kind) ? (
+          <SeriesChartVisual
+            visualKind={visual.config.kind}
+            dimensionLabel={data.dimensionLabel}
+            legendLabel={data.legendLabel}
+            valueLabels={data.valueLabels}
+            secondaryValueLabels={data.secondaryValueLabels}
+            categories={data.categories}
+            series={data.series}
+            activeSelection={ownFilter ? { value: ownFilter.value } : null}
+            onCategoryClick={(value) => {
+              if (!("dimension" in visual.config) || !visual.config.dimension) {
+                return;
+              }
+              onToggleCrossFilter({
+                sourceVisualId: visual.id,
+                field: visual.config.dimension,
+                value,
+              });
+            }}
+          />
+        ) : data?.kind === "kpiCard" && visual.config.kind === "kpiCard" ? (
+          <KpiCardVisual
+            valueLabel={data.valueLabel}
+            value={data.value}
+            recordCount={data.recordCount}
+            format={data.format}
+            decimals={data.decimals}
+            prefix={data.prefix}
+            suffix={data.suffix}
+          />
+        ) : data?.kind === "scatter" && visual.config.kind === "scatter" ? (
+          <ScatterVisual
+            xLabel={data.xLabel}
+            yLabel={data.yLabel}
+            sizeLabel={data.sizeLabel}
+            detailLabel={data.detailLabel}
+            legendLabel={data.legendLabel}
+            series={data.series}
+            activeSelection={ownFilter ? { value: ownFilter.value } : null}
+            onPointClick={(value) => {
+              if (visual.config.kind !== "scatter") return;
+              const filterField = visual.config.detail ?? visual.config.legend;
+              if (!filterField) return;
+              onToggleCrossFilter({
+                sourceVisualId: visual.id,
+                field: filterField,
+                value,
+              });
+            }}
+          />
+        ) : data?.kind === "matrix" && visual.config.kind === "matrix" ? (
+          <MatrixVisual
+            rowFields={visual.config.rows}
+            columnFields={visual.config.columns}
+            rowLabels={data.rowLabels}
+            columnLabels={data.columnLabels}
+            valueSpecs={data.valueSpecs}
+            columnKeys={data.columnKeys}
+            rows={data.rows}
+            columnTotals={data.columnTotals}
+            grandTotals={data.grandTotals}
+            totalRowGroups={data.totalRowGroups}
+            totalColumnGroups={data.totalColumnGroups}
+            showRowTotals={data.showRowTotals}
+            showColumnTotals={data.showColumnTotals}
+            activeSelection={
+              ownFilter
+                ? { field: ownFilter.field, value: ownFilter.value }
+                : null
+            }
+            onCellFilterClick={(field, value) =>
+              onToggleCrossFilter({
+                sourceVisualId: visual.id,
+                field,
+                value,
+              })
+            }
           />
         ) : null}
       </div>

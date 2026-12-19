@@ -7,9 +7,10 @@ use std::thread;
 
 use serde_json::{json, Value};
 use soql_bi_core::{
-    Aggregation, BrokenReferenceKind, CliRunner, CoreError, CrossFilter, DiscoveredSfOrg, FieldRef,
-    FilterDirection, GridLayout, RelationshipInput, SaveQueryInput, SortDirection, VisualConfig,
-    VisualData, VisualInput, WorkbookSession,
+    Aggregation, BrokenReferenceKind, ChartSortBy, CliRunner, CoreError, CrossFilter,
+    DiscoveredSfOrg, FieldRef, FilterDirection, GridLayout, NumberFormat, RelationshipInput,
+    SaveQueryInput, SortDirection, ValueField, VisualConfig, VisualData, VisualInput,
+    WorkbookSession,
 };
 
 struct MockServer {
@@ -238,6 +239,7 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
                     sort_by: Some(FieldRef::new(&opp_q.id, "Amount")),
                     sort_direction: SortDirection::Desc,
                     page_size: 2,
+                    show_totals: false,
                 },
             },
         )
@@ -755,6 +757,7 @@ fn executes_multi_hop_cross_dataset_visuals_over_relationships() {
                     sort_by: Some(FieldRef::new(&line_q.id, "New_ARR__c")),
                     sort_direction: SortDirection::Desc,
                     page_size: 10,
+                    show_totals: false,
                 },
             },
         )
@@ -832,6 +835,7 @@ fn executes_multi_hop_cross_dataset_visuals_over_relationships() {
                     sort_by: None,
                     sort_direction: SortDirection::Desc,
                     page_size: 10,
+                    show_totals: false,
                 },
             },
         )
@@ -1235,6 +1239,7 @@ fn propagates_cross_filters_across_single_multi_hop_and_bidirectional_relationsh
                     sort_by: Some(FieldRef::new(&case_q.id, "Subject")),
                     sort_direction: SortDirection::Asc,
                     page_size: 10,
+                    show_totals: false,
                 },
             },
         )
@@ -1252,6 +1257,7 @@ fn propagates_cross_filters_across_single_multi_hop_and_bidirectional_relationsh
                     sort_by: None,
                     sort_direction: SortDirection::Asc,
                     page_size: 10,
+                    show_totals: false,
                 },
             },
         )
@@ -1576,4 +1582,530 @@ fn propagates_cross_filters_across_single_multi_hop_and_bidirectional_relationsh
         }
         other => panic!("expected BarChart, got {other:?}"),
     }
+}
+
+#[test]
+fn executes_expanded_visualizations_multi_measure_legend_combo_kpi_scatter_matrix_and_table_totals()
+{
+    let acc_soql = "SELECT Id, Name, Industry FROM Account";
+    let opp_soql = "SELECT Id, Name, AccountId, StageName, Amount, Probability FROM Opportunity";
+    let case_soql = "SELECT Id, Subject, AccountId, Priority FROM Case";
+
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/services/data/v64.0/sobjects/Account/describe".to_string(),
+        (
+            200,
+            json!({
+                "name": "Account",
+                "fields": [
+                    { "name": "Id", "type": "id" },
+                    { "name": "Name", "type": "string" },
+                    { "name": "Industry", "type": "picklist" }
+                ]
+            })
+            .to_string(),
+        ),
+    );
+    routes.insert(
+        "/services/data/v64.0/sobjects/Opportunity/describe".to_string(),
+        (
+            200,
+            json!({
+                "name": "Opportunity",
+                "fields": [
+                    { "name": "Id", "type": "id" },
+                    { "name": "Name", "type": "string" },
+                    { "name": "AccountId", "type": "reference" },
+                    { "name": "StageName", "type": "picklist" },
+                    { "name": "Amount", "type": "currency", "precision": 18, "scale": 2 },
+                    { "name": "Probability", "type": "percent", "precision": 5, "scale": 2 }
+                ]
+            })
+            .to_string(),
+        ),
+    );
+    routes.insert(
+        "/services/data/v64.0/sobjects/Case/describe".to_string(),
+        (
+            200,
+            json!({
+                "name": "Case",
+                "fields": [
+                    { "name": "Id", "type": "id" },
+                    { "name": "Subject", "type": "string" },
+                    { "name": "AccountId", "type": "reference" },
+                    { "name": "Priority", "type": "picklist" }
+                ]
+            })
+            .to_string(),
+        ),
+    );
+
+    routes.insert(
+        query_route(acc_soql),
+        (
+            200,
+            json!({
+                "totalSize": 3,
+                "done": true,
+                "records": [
+                    { "attributes": { "type": "Account" }, "Id": "001A", "Name": "Acme Corp", "Industry": "Technology" },
+                    { "attributes": { "type": "Account" }, "Id": "001B", "Name": "Globex", "Industry": "Manufacturing" },
+                    { "attributes": { "type": "Account" }, "Id": "001C", "Name": "Initech", "Industry": "Technology" }
+                ]
+            })
+            .to_string(),
+        ),
+    );
+    routes.insert(
+        query_route(opp_soql),
+        (
+            200,
+            json!({
+                "totalSize": 5,
+                "done": true,
+                "records": [
+                    { "attributes": { "type": "Opportunity" }, "Id": "0061", "Name": "Acme Enterprise", "AccountId": "001A", "StageName": "Closed Won", "Amount": 1000.00, "Probability": 100.0 },
+                    { "attributes": { "type": "Opportunity" }, "Id": "0062", "Name": "Acme Expansion", "AccountId": "001A", "StageName": "Closed Won", "Amount": 2000.00, "Probability": 100.0 },
+                    { "attributes": { "type": "Opportunity" }, "Id": "0063", "Name": "Acme Renewal", "AccountId": "001A", "StageName": "Proposal", "Amount": 500.00, "Probability": 60.0 },
+                    { "attributes": { "type": "Opportunity" }, "Id": "0064", "Name": "Globex Platform", "AccountId": "001B", "StageName": "Closed Won", "Amount": 800.00, "Probability": 100.0 },
+                    { "attributes": { "type": "Opportunity" }, "Id": "0065", "Name": "Initech Pilot", "AccountId": "001C", "StageName": "Proposal", "Amount": 300.00, "Probability": 40.0 }
+                ]
+            })
+            .to_string(),
+        ),
+    );
+    routes.insert(
+        query_route(case_soql),
+        (
+            200,
+            json!({
+                "totalSize": 3,
+                "done": true,
+                "records": [
+                    { "attributes": { "type": "Case" }, "Id": "5001", "Subject": "SSO issue", "AccountId": "001A", "Priority": "High" },
+                    { "attributes": { "type": "Case" }, "Id": "5002", "Subject": "Billing Q", "AccountId": "001A", "Priority": "Low" },
+                    { "attributes": { "type": "Case" }, "Id": "5003", "Subject": "Onboarding", "AccountId": "001B", "Priority": "High" }
+                ]
+            })
+            .to_string(),
+        ),
+    );
+
+    let server = MockServer::start(routes);
+    let cli = MockCli {
+        instance_url: server.base_url.clone(),
+    };
+    let mut session = WorkbookSession::open_in_memory().unwrap();
+    let org_id = import_dev_org(&mut session, &server.base_url);
+
+    let acc_q = session
+        .create_query(SaveQueryInput {
+            org_connection_id: org_id.clone(),
+            name: "Accounts".into(),
+            soql: acc_soql.into(),
+            max_rows: None,
+        })
+        .unwrap()
+        .query;
+    let opp_q = session
+        .create_query(SaveQueryInput {
+            org_connection_id: org_id.clone(),
+            name: "Opportunities".into(),
+            soql: opp_soql.into(),
+            max_rows: None,
+        })
+        .unwrap()
+        .query;
+    let case_q = session
+        .create_query(SaveQueryInput {
+            org_connection_id: org_id,
+            name: "Cases".into(),
+            soql: case_soql.into(),
+            max_rows: None,
+        })
+        .unwrap()
+        .query;
+
+    for qid in [&acc_q.id, &opp_q.id, &case_q.id] {
+        session
+            .refresh_dataset(&cli, qid, Arc::new(AtomicBool::new(false)), |_| {})
+            .unwrap();
+    }
+
+    session
+        .create_relationship(RelationshipInput {
+            from_dataset_id: acc_q.id.clone(),
+            from_column: "Id".into(),
+            to_dataset_id: opp_q.id.clone(),
+            to_column: "AccountId".into(),
+            filter_direction: FilterDirection::Single,
+        })
+        .unwrap();
+    session
+        .create_relationship(RelationshipInput {
+            from_dataset_id: acc_q.id.clone(),
+            from_column: "Id".into(),
+            to_dataset_id: case_q.id.clone(),
+            to_column: "AccountId".into(),
+            filter_direction: FilterDirection::Single,
+        })
+        .unwrap();
+
+    let report = session.create_report("Executive Gallery".into()).unwrap();
+    let page_id = report.pages[0].id.clone();
+
+    // 1. Stacked Column with Legend across Relationships: SUM(Opportunities.Amount) by Accounts.Industry split by Opportunities.StageName
+    let stacked = session
+        .save_visual(
+            &report.id,
+            &page_id,
+            VisualInput {
+                id: None,
+                title: "Pipeline by Industry & Stage".into(),
+                layout: GridLayout::default(),
+                config: VisualConfig::StackedColumn {
+                    dimension: Some(FieldRef::new(&acc_q.id, "Industry")),
+                    legend: Some(FieldRef::new(&opp_q.id, "StageName")),
+                    values: vec![ValueField::new(
+                        FieldRef::new(&opp_q.id, "Amount"),
+                        Aggregation::Sum,
+                    )],
+                    sort_by: ChartSortBy::Value,
+                    sort_direction: SortDirection::Desc,
+                    limit: 25,
+                },
+            },
+        )
+        .unwrap();
+
+    match session
+        .query_visual(&report.id, &page_id, &stacked.id, &[], 0)
+        .unwrap()
+    {
+        VisualData::SeriesChart {
+            dimension_label,
+            legend_label,
+            categories,
+            series,
+            ..
+        } => {
+            assert_eq!(dimension_label, "Accounts.Industry");
+            assert_eq!(legend_label.as_deref(), Some("Opportunities.StageName"));
+            assert_eq!(categories, vec!["Technology", "Manufacturing"]);
+            assert_eq!(series.len(), 2);
+            let closed_won = series.iter().find(|s| s.name == "Closed Won").unwrap();
+            let proposal = series.iter().find(|s| s.name == "Proposal").unwrap();
+            assert_eq!(closed_won.values, vec![Some(3000.0), Some(800.0)]);
+            assert_eq!(proposal.values, vec![Some(800.0), None]);
+        }
+        other => panic!("expected SeriesChart, got {other:?}"),
+    }
+
+    // 2. Multi-grain Combo Chart: Column = SUM(Opportunities.Amount) + Line = COUNT(Cases.Id) by Accounts.Name
+    // Verifies zero fan-out / double-counting across separate fact Datasets!
+    let combo = session
+        .save_visual(
+            &report.id,
+            &page_id,
+            VisualInput {
+                id: None,
+                title: "Revenue vs Case Volume".into(),
+                layout: GridLayout::default(),
+                config: VisualConfig::Combo {
+                    dimension: Some(FieldRef::new(&acc_q.id, "Name")),
+                    legend: None,
+                    column_values: vec![ValueField::new(
+                        FieldRef::new(&opp_q.id, "Amount"),
+                        Aggregation::Sum,
+                    )],
+                    line_values: vec![ValueField::new(
+                        FieldRef::new(&case_q.id, "Id"),
+                        Aggregation::Count,
+                    )],
+                    sort_by: ChartSortBy::Value,
+                    sort_direction: SortDirection::Desc,
+                    limit: 10,
+                },
+            },
+        )
+        .unwrap();
+
+    match session
+        .query_visual(&report.id, &page_id, &combo.id, &[], 0)
+        .unwrap()
+    {
+        VisualData::SeriesChart {
+            categories,
+            series,
+            value_labels,
+            secondary_value_labels,
+            ..
+        } => {
+            assert_eq!(categories, vec!["Acme Corp", "Globex", "Initech"]);
+            assert_eq!(value_labels, vec!["SUM(Opportunities.Amount)"]);
+            assert_eq!(secondary_value_labels, vec!["COUNT(Cases.Id)"]);
+            assert_eq!(series.len(), 2);
+            assert_eq!(series[0].render_as, "bar");
+            assert_eq!(series[0].y_axis_index, 0);
+            assert_eq!(series[0].values, vec![Some(3500.0), Some(800.0), Some(300.0)]);
+            assert_eq!(series[1].render_as, "line");
+            assert_eq!(series[1].y_axis_index, 1);
+            assert_eq!(series[1].values, vec![Some(2.0), Some(1.0), None]);
+        }
+        other => panic!("expected Combo SeriesChart, got {other:?}"),
+    }
+
+    // 3. KPI Card with cross-filter applied
+    let kpi = session
+        .save_visual(
+            &report.id,
+            &page_id,
+            VisualInput {
+                id: None,
+                title: "Total Pipeline".into(),
+                layout: GridLayout {
+                    col_span: 4,
+                    row_span: 1,
+                },
+                config: VisualConfig::KpiCard {
+                    value_field: Some(FieldRef::new(&opp_q.id, "Amount")),
+                    aggregation: Aggregation::Sum,
+                    format: NumberFormat::Currency,
+                    decimals: Some(0),
+                    prefix: None,
+                    suffix: None,
+                },
+            },
+        )
+        .unwrap();
+    let tech_filter = vec![CrossFilter {
+        source_visual_id: stacked.id.clone(),
+        field: FieldRef::new(&acc_q.id, "Industry"),
+        value: Some("Technology".into()),
+    }];
+    match session
+        .query_visual(&report.id, &page_id, &kpi.id, &tech_filter, 0)
+        .unwrap()
+    {
+        VisualData::KpiCard {
+            value,
+            record_count,
+            format,
+            applied_filter_count,
+            ..
+        } => {
+            assert_eq!(applied_filter_count, 1);
+            assert_eq!(format, NumberFormat::Currency);
+            assert_eq!(record_count, 4);
+            assert!((value.unwrap() - 3800.0).abs() < 1e-6);
+        }
+        other => panic!("expected KpiCard, got {other:?}"),
+    }
+
+    // 4. Table Totals row reflects ALL filtered rows even when paginated (page_size = 2)
+    let table_with_totals = session
+        .save_visual(
+            &report.id,
+            &page_id,
+            VisualInput {
+                id: None,
+                title: "Deals with Totals".into(),
+                layout: GridLayout::default(),
+                config: VisualConfig::Table {
+                    columns: vec![
+                        FieldRef::new(&acc_q.id, "Name"),
+                        FieldRef::new(&opp_q.id, "Name"),
+                        FieldRef::new(&opp_q.id, "Amount"),
+                    ],
+                    sort_by: Some(FieldRef::new(&opp_q.id, "Amount")),
+                    sort_direction: SortDirection::Desc,
+                    page_size: 2,
+                    show_totals: true,
+                },
+            },
+        )
+        .unwrap();
+    match session
+        .query_visual(&report.id, &page_id, &table_with_totals.id, &[], 0)
+        .unwrap()
+    {
+        VisualData::Table {
+            rows,
+            total_rows,
+            totals,
+            ..
+        } => {
+            assert_eq!(rows.len(), 2);
+            assert_eq!(total_rows, 5);
+            let totals = totals.expect("totals row must be present");
+            assert_eq!(totals[0], Value::Null);
+            assert_eq!(totals[1], Value::Null);
+            assert_eq!(totals[2], Value::String("4600.00".into()));
+        }
+        other => panic!("expected Table with totals, got {other:?}"),
+    }
+
+    // 5. Matrix / Pivot Table: Rows = Accounts.Industry, Columns = Opportunities.StageName,
+    // Values = [SUM(Amount), AVG(Probability)] -> verifies exact weighted AVG totals!
+    let matrix = session
+        .save_visual(
+            &report.id,
+            &page_id,
+            VisualInput {
+                id: None,
+                title: "Industry x Stage Matrix".into(),
+                layout: GridLayout::default(),
+                config: VisualConfig::Matrix {
+                    rows: vec![FieldRef::new(&acc_q.id, "Industry")],
+                    columns: vec![FieldRef::new(&opp_q.id, "StageName")],
+                    values: vec![
+                        ValueField::new(FieldRef::new(&opp_q.id, "Amount"), Aggregation::Sum),
+                        ValueField::new(FieldRef::new(&opp_q.id, "Probability"), Aggregation::Avg),
+                    ],
+                    sort_direction: SortDirection::Desc,
+                    row_limit: 50,
+                    column_limit: 10,
+                    show_row_totals: true,
+                    show_column_totals: true,
+                },
+            },
+        )
+        .unwrap();
+
+    match session
+        .query_visual(&report.id, &page_id, &matrix.id, &[], 0)
+        .unwrap()
+    {
+        VisualData::Matrix {
+            row_labels,
+            column_labels,
+            column_keys,
+            rows,
+            column_totals,
+            grand_totals,
+            ..
+        } => {
+            assert_eq!(row_labels, vec!["Accounts.Industry"]);
+            assert_eq!(column_labels, vec!["Opportunities.StageName"]);
+            assert_eq!(
+                column_keys,
+                vec![vec!["Closed Won".to_string()], vec!["Proposal".to_string()]]
+            );
+            assert_eq!(rows.len(), 2);
+            // Technology row (sorted first: 3800 > 800)
+            assert_eq!(rows[0].row_keys, vec!["Technology"]);
+            assert_eq!(rows[0].cells[0], vec![Some(3000.0), Some(100.0)]); // Closed Won
+            assert_eq!(rows[0].cells[1], vec![Some(800.0), Some(50.0)]); // Proposal (60 & 40 -> avg 50)
+            // Exact weighted AVG across all 4 Technology opps = (100+100+60+40)/4 = 75.0
+            assert_eq!(rows[0].row_totals, vec![Some(3800.0), Some(75.0)]);
+            // Column totals
+            assert_eq!(column_totals[0], vec![Some(3800.0), Some(100.0)]);
+            assert_eq!(column_totals[1], vec![Some(800.0), Some(50.0)]);
+            // Grand total: 4600, AVG(100,100,60,100,40) = 80.0
+            assert_eq!(grand_totals, vec![Some(4600.0), Some(80.0)]);
+        }
+        other => panic!("expected Matrix, got {other:?}"),
+    }
+
+    // 6. Scatter / Bubble grouped by Accounts.Name across Opportunities & Cases (multi-grain!)
+    let scatter = session
+        .save_visual(
+            &report.id,
+            &page_id,
+            VisualInput {
+                id: None,
+                title: "Account Revenue vs Cases".into(),
+                layout: GridLayout::default(),
+                config: VisualConfig::Scatter {
+                    detail: Some(FieldRef::new(&acc_q.id, "Name")),
+                    legend: Some(FieldRef::new(&acc_q.id, "Industry")),
+                    x_field: Some(ValueField::new(
+                        FieldRef::new(&opp_q.id, "Amount"),
+                        Aggregation::Sum,
+                    )),
+                    y_field: Some(ValueField::new(
+                        FieldRef::new(&case_q.id, "Id"),
+                        Aggregation::Count,
+                    )),
+                    size_field: Some(ValueField::new(
+                        FieldRef::new(&opp_q.id, "Probability"),
+                        Aggregation::Avg,
+                    )),
+                    limit: 50,
+                },
+            },
+        )
+        .unwrap();
+
+    match session
+        .query_visual(&report.id, &page_id, &scatter.id, &[], 0)
+        .unwrap()
+    {
+        VisualData::Scatter {
+            series, size_label, ..
+        } => {
+            assert_eq!(
+                size_label.as_deref(),
+                Some("AVG(Opportunities.Probability)")
+            );
+            // Initech has 0 cases so y=None -> excluded from scatter plane; Acme (Tech) & Globex (Mfg) plotted
+            let all_pts: Vec<_> = series.iter().flat_map(|s| s.points.iter()).collect();
+            assert_eq!(all_pts.len(), 2);
+            let acme = all_pts
+                .iter()
+                .find(|p| p.label.as_deref() == Some("Acme Corp"))
+                .unwrap();
+            assert!((acme.x - 3500.0).abs() < 1e-6);
+            assert!((acme.y - 2.0).abs() < 1e-6);
+            assert!((acme.size.unwrap() - (260.0 / 3.0)).abs() < 1e-5);
+        }
+        other => panic!("expected Scatter, got {other:?}"),
+    }
+
+    // 7. Pie, Funnel, Treemap (2-level with Legend)
+    let treemap = session
+        .save_visual(
+            &report.id,
+            &page_id,
+            VisualInput {
+                id: None,
+                title: "Industry Treemap".into(),
+                layout: GridLayout::default(),
+                config: VisualConfig::Treemap {
+                    dimension: Some(FieldRef::new(&acc_q.id, "Industry")),
+                    legend: Some(FieldRef::new(&opp_q.id, "StageName")),
+                    value_field: Some(FieldRef::new(&opp_q.id, "Amount")),
+                    aggregation: Aggregation::Sum,
+                    sort_direction: SortDirection::Desc,
+                    limit: 25,
+                },
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        session
+            .query_visual(&report.id, &page_id, &treemap.id, &[], 0)
+            .unwrap(),
+        VisualData::SeriesChart { ref categories, ref series, .. }
+            if categories.len() == 2 && series.len() == 2
+    ));
+
+    // 8. Backwards compatibility: v1 Table JSON without `showTotals` deserializes cleanly
+    let legacy_table: VisualConfig = serde_json::from_value(json!({
+        "kind": "table",
+        "columns": [{ "datasetId": "d1", "column": "Name" }],
+        "sortBy": null,
+        "sortDirection": "desc",
+        "pageSize": 50
+    }))
+    .expect("legacy table json must deserialize");
+    assert!(matches!(
+        legacy_table,
+        VisualConfig::Table {
+            show_totals: false,
+            ..
+        }
+    ));
 }

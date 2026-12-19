@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import * as echarts from "echarts/core";
@@ -432,7 +432,7 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
     expect(screen.getByText(/No matching fields/i)).toBeInTheDocument();
     fireEvent.change(searchInput, { target: { value: "" } });
 
-    // Clicking empty grid canvas deselects Visual, then clicking a field auto-creates a Visual
+    // Clicking empty grid canvas deselects Visual, then clicking a field auto-creates a Clustered Column Visual
     fireEvent.click(screen.getByTestId("page-grid"));
     expect(screen.getByText("No Visual selected")).toBeInTheDocument();
     fireEvent.click(screen.getByTitle("Opp Lines.New_ARR__c (DECIMAL(16,2))"));
@@ -442,10 +442,14 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
       expect.objectContaining({
         id: null,
         config: expect.objectContaining({
-          kind: "barChart",
+          kind: "clusteredColumn",
           dimension: null,
-          valueField: { datasetId: "ds-lines", column: "New_ARR__c" },
-          aggregation: "sum",
+          values: [
+            {
+              field: { datasetId: "ds-lines", column: "New_ARR__c" },
+              aggregation: "sum",
+            },
+          ],
         }),
       }),
     );
@@ -790,5 +794,276 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
         .find((c) => c.visualId === "vis-table");
       expect(latestTable?.filters).toEqual([]);
     });
+  });
+
+  it("renders expanded Visualizations gallery (KPI Card, Matrix, Scatter, Stacked Column, Table Totals) and switches types preserving bindings", async () => {
+    invokeMock.mockImplementation(async (cmd, args) => {
+      if (cmd !== "query_visual") throw new Error(`unexpected: ${cmd}`);
+      const { visualId } = args as { visualId: string };
+      if (visualId === "vis-kpi") {
+        return {
+          kind: "kpiCard",
+          valueLabel: "SUM(Opp Lines.New_ARR__c)",
+          value: 4250,
+          recordCount: 3,
+          format: "currency",
+          decimals: 0,
+          prefix: null,
+          suffix: null,
+          appliedFilterCount: 0,
+        };
+      }
+      if (visualId === "vis-matrix") {
+        return {
+          kind: "matrix",
+          rowLabels: ["Accounts.Name"],
+          columnLabels: ["Opp Lines.OpportunityId"],
+          valueSpecs: [
+            {
+              label: "SUM(Opp Lines.New_ARR__c)",
+              field: { datasetId: "ds-lines", column: "New_ARR__c" },
+              aggregation: "sum",
+            },
+          ],
+          columnKeys: [["0061"], ["0062"]],
+          rows: [
+            {
+              rowKeys: ["Acme Corp"],
+              cells: [[3500], [null]],
+              rowTotals: [3500],
+            },
+            {
+              rowKeys: ["Globex"],
+              cells: [[null], [750]],
+              rowTotals: [750],
+            },
+          ],
+          columnTotals: [[3500], [750]],
+          grandTotals: [4250],
+          totalRowGroups: 2,
+          totalColumnGroups: 2,
+          showRowTotals: true,
+          showColumnTotals: true,
+          appliedFilterCount: 0,
+        };
+      }
+      if (visualId === "vis-table-totals") {
+        return {
+          kind: "table",
+          columns: [
+            {
+              datasetId: "ds-acc",
+              datasetName: "Accounts",
+              column: "Name",
+              label: "Accounts.Name",
+              duckdbType: "VARCHAR",
+              salesforceType: "string",
+            },
+            {
+              datasetId: "ds-lines",
+              datasetName: "Opp Lines",
+              column: "New_ARR__c",
+              label: "Opp Lines.New_ARR__c",
+              duckdbType: "DECIMAL(16,2)",
+              salesforceType: "currency",
+            },
+          ],
+          rows: [
+            ["Acme Corp", "3500.00"],
+            ["Globex", "750.00"],
+          ],
+          totals: [null, "4250.00"],
+          totalRows: 2,
+          offset: 0,
+          limit: 50,
+          appliedFilterCount: 0,
+        };
+      }
+      return {
+        kind: "seriesChart",
+        dimensionLabel: "Accounts.Name",
+        legendLabel: null,
+        valueLabels: ["SUM(Opp Lines.New_ARR__c)"],
+        secondaryValueLabels: [],
+        categories: ["Acme Corp", "Globex"],
+        series: [
+          {
+            name: "SUM(Opp Lines.New_ARR__c)",
+            legendValue: null,
+            renderAs: "bar",
+            yAxisIndex: 0,
+            values: [3500, 750],
+          },
+        ],
+        appliedFilterCount: 0,
+      };
+    });
+
+    const galleryReports: Report[] = [
+      {
+        id: "rep-g",
+        name: "Gallery Report",
+        pages: [
+          {
+            id: "page-g",
+            name: "Page 1",
+            visuals: [
+              {
+                id: "vis-kpi",
+                title: "Total ARR",
+                layout: { colSpan: 4, rowSpan: 1 },
+                config: {
+                  kind: "kpiCard",
+                  valueField: { datasetId: "ds-lines", column: "New_ARR__c" },
+                  aggregation: "sum",
+                  format: "currency",
+                  decimals: 0,
+                  prefix: null,
+                  suffix: null,
+                },
+              },
+              {
+                id: "vis-matrix",
+                title: "ARR Matrix",
+                layout: { colSpan: 8, rowSpan: 1 },
+                config: {
+                  kind: "matrix",
+                  rows: [{ datasetId: "ds-acc", column: "Name" }],
+                  columns: [{ datasetId: "ds-lines", column: "OpportunityId" }],
+                  values: [
+                    {
+                      field: { datasetId: "ds-lines", column: "New_ARR__c" },
+                      aggregation: "sum",
+                    },
+                  ],
+                  sortDirection: "desc",
+                  rowLimit: 100,
+                  columnLimit: 25,
+                  showRowTotals: true,
+                  showColumnTotals: true,
+                },
+              },
+              {
+                id: "vis-table-totals",
+                title: "Deals Table",
+                layout: { colSpan: 6, rowSpan: 1 },
+                config: {
+                  kind: "table",
+                  columns: [
+                    { datasetId: "ds-acc", column: "Name" },
+                    { datasetId: "ds-lines", column: "New_ARR__c" },
+                  ],
+                  sortBy: null,
+                  sortDirection: "desc",
+                  pageSize: 50,
+                  showTotals: true,
+                },
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    const onSaveVisual = vi.fn().mockImplementation(
+      async (_r, _p, input): Promise<Visual> => ({
+        id: input.id ?? "vis-new",
+        title: input.title,
+        layout: input.layout,
+        config: input.config,
+      }),
+    );
+    const noop = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <ReportView
+        reports={galleryReports}
+        datasets={SAMPLE_DATASETS}
+        dataVersion={0}
+        onCreateReport={vi.fn()}
+        onDeleteReport={noop}
+        onCreatePage={vi.fn()}
+        onDeletePage={noop}
+        onSaveVisual={onSaveVisual}
+        onDeleteVisual={noop}
+        onReorderVisuals={noop}
+      />,
+    );
+
+    // All 15 visualization gallery buttons exist
+    const gallery = screen.getByRole("group", {
+      name: "Visualizations gallery",
+    });
+    expect(gallery.querySelectorAll("button")).toHaveLength(15);
+    for (const name of [
+      "Clustered Column",
+      "Stacked Column",
+      "Clustered Bar",
+      "Stacked Bar",
+      "Line",
+      "Area",
+      "Combo",
+      "KPI Card",
+      "Pie",
+      "Donut",
+      "Funnel",
+      "Treemap",
+      "Scatter",
+      "Table",
+      "Matrix",
+    ]) {
+      expect(screen.getByRole("button", { name })).toBeInTheDocument();
+    }
+
+    // KPI Card renders formatted currency headline & record count
+    expect(await screen.findByTestId("kpi-card-visual")).toHaveTextContent(
+      "$4,250",
+    );
+    expect(screen.getByTestId("kpi-card-visual")).toHaveTextContent(
+      "3 records",
+    );
+
+    // Matrix renders rows, pivot columns, row/column/grand totals
+    const matrixEl = await screen.findByTestId("matrix-visual");
+    expect(matrixEl).toHaveTextContent("Acme Corp");
+    expect(matrixEl).toHaveTextContent("0061");
+    expect(matrixEl).toHaveTextContent("4,250");
+
+    // Table renders sticky Totals row
+    const totalsRow = await screen.findByTestId("table-totals-row");
+    expect(totalsRow).toHaveTextContent("Total");
+    expect(totalsRow).toHaveTextContent("4250.00");
+
+    // Select the Matrix visual and switch it to Stacked Column -> preserves Row->Dimension, Col->Legend, Value->Values!
+    fireEvent.click(screen.getByText("ARR Matrix"));
+    fireEvent.click(screen.getByRole("button", { name: "Stacked Column" }));
+    expect(onSaveVisual).toHaveBeenCalledWith(
+      "rep-g",
+      "page-g",
+      expect.objectContaining({
+        id: "vis-matrix",
+        config: expect.objectContaining({
+          kind: "stackedColumn",
+          dimension: { datasetId: "ds-acc", column: "Name" },
+          legend: { datasetId: "ds-lines", column: "OpportunityId" },
+          values: [
+            {
+              field: { datasetId: "ds-lines", column: "New_ARR__c" },
+              aggregation: "sum",
+            },
+          ],
+        }),
+      }),
+    );
+
+    // Clicking a Matrix row cross-filters sibling Visuals cleanly
+    fireEvent.click(
+      within(matrixEl).getByTitle(
+        "Click to cross-filter by Accounts.Name = Acme Corp",
+      ),
+    );
+    expect(
+      await screen.findByRole("region", { name: "Active cross-filters" }),
+    ).toHaveTextContent(/Accounts\.Name = Acme Corp/i);
   });
 });
