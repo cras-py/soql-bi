@@ -166,7 +166,8 @@ export type BrokenReferenceKind =
   | "relationship"
   | "visual"
   | "derivedTable"
-  | "measure";
+  | "measure"
+  | "slicer";
 
 export interface SchemaDriftWarning {
   targetKind: BrokenReferenceKind;
@@ -351,10 +352,71 @@ export interface VisualInput {
   config: VisualConfig;
 }
 
+export type SlicerMode = "categorical" | "numericRange" | "dateRange";
+
+export type SlicerSelection =
+  | {
+      kind: "categorical";
+      values: string[];
+      includeNull: boolean;
+    }
+  | {
+      kind: "numericRange";
+      min?: number | null;
+      max?: number | null;
+    }
+  | {
+      kind: "dateRange";
+      start?: string | null;
+      end?: string | null;
+    };
+
+export interface PageSlicer {
+  id: string;
+  title: string;
+  field: FieldRef;
+  mode: SlicerMode;
+  selection?: SlicerSelection | null;
+}
+
+export interface SlicerInput {
+  id?: string | null;
+  title: string;
+  field: FieldRef;
+  mode: SlicerMode;
+  selection?: SlicerSelection | null;
+}
+
+export interface CategoricalSlicerOption {
+  value: string;
+  count: number;
+}
+
+export type SlicerOptions =
+  | {
+      kind: "categorical";
+      options: CategoricalSlicerOption[];
+      hasNull: boolean;
+      nullCount: number;
+      totalDistinct: number;
+      truncated: boolean;
+    }
+  | {
+      kind: "numericRange";
+      min: number | null;
+      max: number | null;
+    }
+  | {
+      kind: "dateRange";
+      min: string | null;
+      max: string | null;
+    };
+
 export interface Page {
   id: string;
   name: string;
   visuals: Visual[];
+  slicers?: PageSlicer[];
 }
 
 export interface Report {
@@ -760,6 +822,45 @@ export async function reorderVisuals(
   visualIds: string[],
 ): Promise<Page> {
   return invoke<Page>("reorder_visuals", { reportId, pageId, visualIds });
+}
+
+export async function saveSlicer(
+  reportId: string,
+  pageId: string,
+  slicer: SlicerInput,
+): Promise<PageSlicer> {
+  return invoke<PageSlicer>("save_slicer", { reportId, pageId, slicer });
+}
+
+export async function deleteSlicer(
+  reportId: string,
+  pageId: string,
+  slicerId: string,
+): Promise<void> {
+  return invoke<void>("delete_slicer", { reportId, pageId, slicerId });
+}
+
+export async function clearPageSlicers(
+  reportId: string,
+  pageId: string,
+): Promise<Page> {
+  return invoke<Page>("clear_page_slicers", { reportId, pageId });
+}
+
+export async function querySlicerOptions(
+  reportId: string,
+  pageId: string,
+  slicerId: string,
+  search?: string | null,
+  limit?: number | null,
+): Promise<SlicerOptions> {
+  return invoke<SlicerOptions>("query_slicer_options", {
+    reportId,
+    pageId,
+    slicerId,
+    search: search ?? null,
+    limit: limit ?? null,
+  });
 }
 
 export async function queryVisual(

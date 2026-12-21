@@ -13,6 +13,7 @@ import { quoteSqlIdentIfNeeded } from "./lib/duckdbSqlCompletion";
 import { extractPrimarySObject } from "./lib/soqlCompletion";
 import {
   cancelQuery,
+  clearPageSlicers,
   createDerivedTable,
   createMeasure,
   createPage,
@@ -26,6 +27,7 @@ import {
   deleteQuery,
   deleteRelationship,
   deleteReport,
+  deleteSlicer,
   deleteVisual,
   discoverSfOrgs,
   executeQuery,
@@ -47,6 +49,7 @@ import {
   refreshDerivedTable,
   remapOrgConnection,
   reorderVisuals,
+  saveSlicer,
   saveVisual,
   saveWorkbook,
   updateDerivedTable,
@@ -66,6 +69,7 @@ import {
   type RelationshipInput,
   type Report,
   type SaveMeasureInput,
+  type SlicerInput,
   type VisualInput,
   type WorkbookFileStatus,
 } from "./lib/ipc";
@@ -892,6 +896,33 @@ export function App() {
     await syncReports();
   };
 
+  const handleSaveSlicer = async (
+    reportId: string,
+    pageId: string,
+    slicer: SlicerInput,
+  ) => {
+    const saved = await saveSlicer(reportId, pageId, slicer);
+    await syncReports();
+    await syncSnapshot();
+    return saved;
+  };
+
+  const handleDeleteSlicer = async (
+    reportId: string,
+    pageId: string,
+    slicerId: string,
+  ) => {
+    await deleteSlicer(reportId, pageId, slicerId);
+    await syncReports();
+    await syncSnapshot();
+  };
+
+  const handleClearPageSlicers = async (reportId: string, pageId: string) => {
+    await clearPageSlicers(reportId, pageId);
+    await syncReports();
+    await syncSnapshot();
+  };
+
   const derivedTables = snapshot.derivedTables ?? [];
   const measures = snapshot.measures ?? [];
   const activeDerivedTable =
@@ -906,7 +937,7 @@ export function App() {
       w.targetKind === "measure",
   ).length;
   const visualWarningCount = snapshot.warnings.filter(
-    (w) => w.targetKind === "visual",
+    (w) => w.targetKind === "visual" || w.targetKind === "slicer",
   ).length;
 
   return (
@@ -1218,6 +1249,9 @@ export function App() {
                 onSaveVisual={handleSaveVisual}
                 onDeleteVisual={handleDeleteVisual}
                 onReorderVisuals={handleReorderVisuals}
+                onSaveSlicer={handleSaveSlicer}
+                onDeleteSlicer={handleDeleteSlicer}
+                onClearPageSlicers={handleClearPageSlicers}
                 onNewMeasure={handleOpenNewMeasure}
                 onEditMeasure={handleOpenEditMeasure}
               />

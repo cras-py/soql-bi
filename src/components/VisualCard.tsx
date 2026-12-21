@@ -30,6 +30,7 @@ interface VisualCardProps {
   selected: boolean;
   dataVersion: number;
   pageFilters: CrossFilter[];
+  pageSlicersKey?: string;
   onSelect: (visualId: string) => void;
   onMove: (fromIndex: number, toIndex: number) => void;
   onResize: (visual: Visual, nextLayout: GridLayout) => void;
@@ -78,6 +79,7 @@ export function VisualCard({
   selected,
   dataVersion,
   pageFilters,
+  pageSlicersKey = "",
   onSelect,
   onMove,
   onResize,
@@ -102,7 +104,7 @@ export function VisualCard({
   }, [pageFilters, visual.id, visual.config]);
 
   const configKey = JSON.stringify(visual.config);
-  const queryScopeKey = `${reportId}|${pageId}|${visual.id}|${configKey}|${siblingFiltersKey}|${dataVersion}`;
+  const queryScopeKey = `${reportId}|${pageId}|${visual.id}|${configKey}|${siblingFiltersKey}|${pageSlicersKey}|${dataVersion}`;
 
   const [offsetState, setOffsetState] = useState<{
     scope: string;

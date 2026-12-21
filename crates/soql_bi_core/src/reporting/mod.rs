@@ -3,6 +3,7 @@ mod matrix;
 mod query;
 mod scatter;
 mod series;
+mod slicer;
 mod table;
 mod types;
 
@@ -11,13 +12,18 @@ use std::collections::{HashMap, HashSet};
 use duckdb::Connection;
 
 use crate::data_model::Relationship;
-use crate::join_planner::DatasetTableRef;
+use crate::join_planner::{DatasetTableRef, FilterSpec};
 use crate::measures::Measure;
 use crate::{BrokenReferenceKind, CoreError, DatasetSummary, SchemaDriftWarning};
 
+pub use slicer::{
+    compute_slicer_schema_drift_warnings, execute_slicer_options_query, validate_slicer_input,
+    DEFAULT_SLICER_OPTIONS_LIMIT,
+};
 pub use types::{
-    Aggregation, ChartSeries, ChartSortBy, CrossFilter, FieldRef, GridLayout, MatrixRow,
-    MatrixValueSpec, NumberFormat, Page, Report, ScatterPoint, ScatterSeries, SortDirection,
+    Aggregation, CategoricalSlicerOption, ChartSeries, ChartSortBy, CrossFilter, FieldRef,
+    GridLayout, MatrixRow, MatrixValueSpec, NumberFormat, Page, PageSlicer, Report, ScatterPoint,
+    ScatterSeries, SlicerInput, SlicerMode, SlicerOptions, SlicerSelection, SortDirection,
     ValueField, Visual, VisualConfig, VisualData, VisualInput, VisualTableColumn,
     DEFAULT_BAR_CHART_LIMIT, DEFAULT_MATRIX_COL_LIMIT, DEFAULT_MATRIX_ROW_LIMIT,
     DEFAULT_SCATTER_LIMIT, DEFAULT_TABLE_PAGE_SIZE,
@@ -27,22 +33,34 @@ use query::QueryContext;
 use series::{SeriesQueryParams, SeriesRenderAs};
 use types::VisualConfigView;
 
+#[allow(clippy::too_many_arguments)]
 pub fn execute_visual_query(
     conn: &Connection,
     visual: &Visual,
     datasets: &HashMap<String, DatasetTableRef<'_>>,
     relationships: &[Relationship],
     measures: &[Measure],
+    slicers: &[PageSlicer],
     filters: &[CrossFilter],
     offset: usize,
 ) -> Result<VisualData, CoreError> {
+    let mut combined_filters: Vec<FilterSpec> = Vec::with_capacity(slicers.len() + filters.len());
+    for slicer in slicers {
+        if let Some(spec) = FilterSpec::from_page_slicer(slicer) {
+            combined_filters.push(spec);
+        }
+    }
+    for cf in filters {
+        combined_filters.push(FilterSpec::from_cross_filter(cf));
+    }
+
     let ctx = QueryContext {
         conn,
         visual_id: &visual.id,
         datasets,
         relationships,
         measures,
-        filters,
+        filters: &combined_filters,
     };
 
     match visual.config.as_view() {

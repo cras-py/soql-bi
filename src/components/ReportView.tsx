@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { DataFieldsPane } from "./DataFieldsPane";
+import { PageSlicerBar } from "./PageSlicerBar";
 import { VisualCard } from "./VisualCard";
 import { VisualInspectorPane } from "./VisualInspectorPane";
 import type {
@@ -8,8 +9,10 @@ import type {
   FieldRef,
   GridLayout,
   Measure,
+  PageSlicer,
   Report,
   SchemaDriftWarning,
+  SlicerInput,
   Visual,
   VisualConfig,
   VisualInput,
@@ -63,6 +66,17 @@ interface ReportViewProps {
     pageId: string,
     visualIds: string[],
   ) => Promise<void>;
+  onSaveSlicer?: (
+    reportId: string,
+    pageId: string,
+    slicer: SlicerInput,
+  ) => Promise<PageSlicer>;
+  onDeleteSlicer?: (
+    reportId: string,
+    pageId: string,
+    slicerId: string,
+  ) => Promise<void>;
+  onClearPageSlicers?: (reportId: string, pageId: string) => Promise<void>;
   onNewMeasure?: (datasetId?: string) => void;
   onEditMeasure?: (measure: Measure) => void;
 }
@@ -82,6 +96,9 @@ export function ReportView({
   onSaveVisual,
   onDeleteVisual,
   onReorderVisuals,
+  onSaveSlicer,
+  onDeleteSlicer,
+  onClearPageSlicers,
   onNewMeasure,
   onEditMeasure,
 }: ReportViewProps) {
@@ -176,10 +193,17 @@ export function ReportView({
     }
   }, [selectedVisual?.id, selectedVisual?.config.kind]);
 
-  const visualWarnings = warnings.filter((w) => w.targetKind === "visual");
+  const visualWarnings = warnings.filter(
+    (w) => w.targetKind === "visual" || w.targetKind === "slicer",
+  );
   const brokenMeasureIds = new Set(
     warnings.filter((w) => w.targetKind === "measure").map((w) => w.targetId),
   );
+  const brokenSlicerIds = new Set(
+    warnings.filter((w) => w.targetKind === "slicer").map((w) => w.targetId),
+  );
+  const activePageSlicers = activePage?.slicers ?? [];
+  const activePageSlicersKey = JSON.stringify(activePageSlicers);
 
   useEffect(() => {
     if (activeReport && activeReport.id !== selectedReportId) {
@@ -596,6 +620,36 @@ export function ReportView({
             onClick={handleDeselectOnEmptyClick}
             className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-5"
           >
+            {activePage && onSaveSlicer && onDeleteSlicer && onClearPageSlicers && (
+              <PageSlicerBar
+                reportId={activeReport.id}
+                pageId={activePage.id}
+                slicers={activePageSlicers}
+                datasets={datasets}
+                brokenSlicerIds={brokenSlicerIds}
+                dataVersion={dataVersion}
+                onSaveSlicer={(input) =>
+                  runGuarded(async () => {
+                    await onSaveSlicer(activeReport.id, activePage.id, input);
+                  })
+                }
+                onDeleteSlicer={(slicerId) =>
+                  runGuarded(async () => {
+                    await onDeleteSlicer(
+                      activeReport.id,
+                      activePage.id,
+                      slicerId,
+                    );
+                  })
+                }
+                onClearPageSlicers={() =>
+                  runGuarded(async () => {
+                    await onClearPageSlicers(activeReport.id, activePage.id);
+                  })
+                }
+              />
+            )}
+
             {activePageFilters.length > 0 && (
               <div
                 role="region"
@@ -654,8 +708,11 @@ export function ReportView({
                 className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200"
               >
                 <p className="font-semibold">
-                  Schema drift detected on {visualWarnings.length} Visual field
-                  {visualWarnings.length === 1 ? "" : "s"}
+                  {visualWarnings.every((w) => w.targetKind === "slicer")
+                    ? `Schema drift detected on ${visualWarnings.length} Slicer${visualWarnings.length === 1 ? "" : "s"}`
+                    : visualWarnings.every((w) => w.targetKind === "visual")
+                      ? `Schema drift detected on ${visualWarnings.length} Visual field${visualWarnings.length === 1 ? "" : "s"}`
+                      : `Schema drift detected on ${visualWarnings.length} Visual/Slicer field${visualWarnings.length === 1 ? "" : "s"}`}
                 </p>
                 <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-amber-200/90">
                   {visualWarnings.map((w, idx) => (
@@ -707,6 +764,7 @@ export function ReportView({
                       selected={visual.id === selectedVisual?.id}
                       dataVersion={dataVersion}
                       pageFilters={activePageFilters}
+                      pageSlicersKey={activePageSlicersKey}
                       onSelect={setSelectedVisualId}
                       onMove={(from, to) => void handleMoveVisual(from, to)}
                       onResize={(v, layout) =>

@@ -68,7 +68,7 @@ pub struct SavedDatasetManifest {
     pub parquet_path: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkbookManifest {
     pub format_version: u32,

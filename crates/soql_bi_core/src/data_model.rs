@@ -47,6 +47,7 @@ pub enum BrokenReferenceKind {
     Visual,
     DerivedTable,
     Measure,
+    Slicer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

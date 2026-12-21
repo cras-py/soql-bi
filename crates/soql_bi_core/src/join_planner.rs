@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::data_model::{FilterDirection, Relationship};
 use crate::duckdb_loader::{quote_ident, select_expr_for_qualified_column, DuckDbType};
-use crate::reporting::CrossFilter;
+use crate::reporting::{CrossFilter, FieldRef, PageSlicer, SlicerSelection};
 use crate::{CoreError, DatasetColumn, DatasetSummary};
 
 #[derive(Debug, Clone, Copy)]
@@ -256,6 +256,89 @@ pub fn build_join_plan(
     })
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum FilterPredicate {
+    Categorical {
+        values: Vec<String>,
+        include_null: bool,
+    },
+    NumericRange {
+        min: Option<f64>,
+        max: Option<f64>,
+    },
+    DateRange {
+        start: Option<String>,
+        end: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct FilterSpec {
+    pub source_visual_id: String,
+    pub source_slicer_id: String,
+    pub field: FieldRef,
+    pub predicate: FilterPredicate,
+}
+
+impl FilterSpec {
+    pub fn from_cross_filter(filter: &CrossFilter) -> Self {
+        let predicate = match &filter.value {
+            Some(v) => FilterPredicate::Categorical {
+                values: vec![v.clone()],
+                include_null: false,
+            },
+            None => FilterPredicate::Categorical {
+                values: vec![],
+                include_null: true,
+            },
+        };
+        Self {
+            source_visual_id: filter.source_visual_id.clone(),
+            source_slicer_id: String::new(),
+            field: filter.field.clone(),
+            predicate,
+        }
+    }
+
+    pub fn from_page_slicer(slicer: &PageSlicer) -> Option<Self> {
+        let selection = slicer.selection.as_ref()?;
+        if !selection.is_active() {
+            return None;
+        }
+        let predicate = match selection {
+            SlicerSelection::Categorical {
+                values,
+                include_null,
+            } => FilterPredicate::Categorical {
+                values: values.clone(),
+                include_null: *include_null,
+            },
+            SlicerSelection::NumericRange { min, max } => FilterPredicate::NumericRange {
+                min: min.filter(|v| v.is_finite()),
+                max: max.filter(|v| v.is_finite()),
+            },
+            SlicerSelection::DateRange { start, end } => FilterPredicate::DateRange {
+                start: start
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+                end: end
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            },
+        };
+        Some(Self {
+            source_visual_id: String::new(),
+            source_slicer_id: slicer.id.clone(),
+            field: slicer.field.clone(),
+            predicate,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct FilterSqlClause {
     pub where_sql: String,
@@ -275,12 +358,32 @@ struct PropagationHop<'a> {
 
 #[derive(Default)]
 struct FilterTreeNode<'a> {
-    direct_predicates: Vec<(String, Option<String>)>,
+    direct_predicates: Vec<(String, Vec<String>)>,
     upstream_children: HashMap<&'a str, PropagationHop<'a>>,
 }
 
 /// Translates Page-scoped `CrossFilter`s into a parameterized DuckDB `WHERE` clause
 /// scoped to a target Visual's `JoinPlan`.
+pub fn build_filter_clause(
+    datasets: &HashMap<String, DatasetTableRef<'_>>,
+    relationships: &[Relationship],
+    plan: &JoinPlan,
+    filters: &[CrossFilter],
+    current_visual_id: &str,
+) -> FilterSqlClause {
+    let specs: Vec<FilterSpec> = filters.iter().map(FilterSpec::from_cross_filter).collect();
+    build_filter_clause_from_specs(
+        datasets,
+        relationships,
+        plan,
+        &specs,
+        current_visual_id,
+        None,
+    )
+}
+
+/// Translates generalized `FilterSpec`s (both persisted Page Slicers and ephemeral click
+/// `CrossFilter`s) into a parameterized DuckDB `WHERE` clause scoped to `plan`.
 ///
 /// Propagation strictly obeys each `Relationship`'s `FilterDirection`:
 /// - `Single`: filters flow `from → to` (`1 → many`) only.
@@ -289,12 +392,13 @@ struct FilterTreeNode<'a> {
 /// Filters traversing shared upstream Datasets are combined inside the same subquery tree
 /// so multiple filters on a many-side Dataset never produce false-positive intersections,
 /// and semi-joins (`IN (SELECT ...)`) prevent row fan-out or double-counting.
-pub fn build_filter_clause(
+pub fn build_filter_clause_from_specs(
     datasets: &HashMap<String, DatasetTableRef<'_>>,
     relationships: &[Relationship],
     plan: &JoinPlan,
-    filters: &[CrossFilter],
+    filters: &[FilterSpec],
     current_visual_id: &str,
+    current_slicer_id: Option<&str>,
 ) -> FilterSqlClause {
     let mut root_predicates: Vec<String> = Vec::new();
     let mut root_params: Vec<String> = Vec::new();
@@ -306,6 +410,11 @@ pub fn build_filter_clause(
     for (filter_idx, filter) in filters.iter().enumerate() {
         if !filter.source_visual_id.is_empty() && filter.source_visual_id == current_visual_id {
             continue;
+        }
+        if let Some(sid) = current_slicer_id {
+            if !filter.source_slicer_id.is_empty() && filter.source_slicer_id == sid {
+                continue;
+            }
         }
         if !filter.field.is_non_empty() {
             continue;
@@ -322,12 +431,13 @@ pub fn build_filter_clause(
         // JoinPlan (including the grain `t0` itself), predicate directly on that alias.
         if let Ok(alias) = plan.alias_for(&filter.field.dataset_id) {
             let col_expr = format!("{alias}.{}", quote_ident(&filter_col.name));
-            let (pred, bound) =
-                build_value_predicate(&col_expr, filter_col, filter.value.as_deref());
+            let Some((pred, mut bound)) =
+                build_predicate_sql(&col_expr, filter_col, &filter.predicate)
+            else {
+                continue;
+            };
             root_predicates.push(pred);
-            if let Some(val) = bound {
-                root_params.push(val);
-            }
+            root_params.append(&mut bound);
             applied_count += 1;
             applied_indices.push(filter_idx);
             continue;
@@ -350,22 +460,46 @@ pub fn build_filter_clause(
 
         // Special handling for `(Blank)` / `NULL` propagating along a pure forward `1 → many` chain
         // so orphan child rows (whose parent key is NULL or unmatched) match consistently with `LEFT JOIN`.
-        if filter.value.is_none() && hops.iter().all(|h| h.is_forward) {
-            if let Some(pred) = build_forward_blank_predicate(
-                filter.field.dataset_id.as_str(),
-                filter_col,
-                &hops,
-                datasets,
-            ) {
-                root_predicates.push(pred);
-                applied_count += 1;
-                applied_indices.push(filter_idx);
-                continue;
+        if let FilterPredicate::Categorical {
+            ref values,
+            include_null: true,
+        } = filter.predicate
+        {
+            if hops.iter().all(|h| h.is_forward) {
+                if let Some(blank_pred) = build_forward_blank_predicate(
+                    filter.field.dataset_id.as_str(),
+                    filter_col,
+                    &hops,
+                    datasets,
+                ) {
+                    if values.is_empty() {
+                        root_predicates.push(blank_pred);
+                        applied_count += 1;
+                        applied_indices.push(filter_idx);
+                        continue;
+                    } else if let Some((val_pred, mut val_params)) =
+                        build_forward_values_predicate(
+                            filter.field.dataset_id.as_str(),
+                            filter_col,
+                            values,
+                            &hops,
+                            datasets,
+                        )
+                    {
+                        root_predicates.push(format!("({val_pred} OR {blank_pred})"));
+                        root_params.append(&mut val_params);
+                        applied_count += 1;
+                        applied_indices.push(filter_idx);
+                        continue;
+                    }
+                }
             }
         }
 
         let base_col_expr = quote_ident(&filter_col.name);
-        let pred = build_value_predicate(&base_col_expr, filter_col, filter.value.as_deref());
+        let Some(pred) = build_predicate_sql(&base_col_expr, filter_col, &filter.predicate) else {
+            continue;
+        };
         tree.entry(filter_entry.summary.id.as_str())
             .or_default()
             .direct_predicates
@@ -485,6 +619,65 @@ fn build_forward_blank_predicate(
     None
 }
 
+fn build_forward_values_predicate(
+    start_ds_id: &str,
+    filter_col: &DatasetColumn,
+    values: &[String],
+    hops: &[PropagationHop<'_>],
+    datasets: &HashMap<String, DatasetTableRef<'_>>,
+) -> Option<(String, Vec<String>)> {
+    let mut current_subq: Option<String> = None;
+    let mut params: Vec<String> = Vec::new();
+    let mut src_id = start_ds_id;
+
+    for (idx, hop) in hops.iter().enumerate() {
+        let src_entry = datasets.get(src_id)?;
+        let dst_entry = datasets.get(hop.next_dataset_id)?;
+        let src_key = resolve_dataset_column(src_entry.summary, hop.source_key_col).ok()?;
+        let dst_key = resolve_dataset_column(dst_entry.summary, hop.target_key_col).ok()?;
+
+        let src_table = quote_ident(src_entry.duckdb_table_name);
+        let src_key_ident = quote_ident(&src_key.name);
+        let dst_key_ident = quote_ident(&dst_key.name);
+
+        let subq = match current_subq {
+            None => {
+                let col_ident = quote_ident(&filter_col.name);
+                let (pred_sql, mut bound) = build_predicate_sql(
+                    &col_ident,
+                    filter_col,
+                    &FilterPredicate::Categorical {
+                        values: values.to_vec(),
+                        include_null: false,
+                    },
+                )?;
+                params.append(&mut bound);
+                format!(
+                    "SELECT {src_key_ident} FROM {src_table} WHERE {src_key_ident} IS NOT NULL AND {pred_sql}"
+                )
+            }
+            Some(prev_subq) => {
+                let prev_hop = &hops[idx - 1];
+                let prev_dst_key =
+                    resolve_dataset_column(src_entry.summary, prev_hop.target_key_col).ok()?;
+                let prev_dst_ident = quote_ident(&prev_dst_key.name);
+                format!(
+                    "SELECT {src_key_ident} FROM {src_table} WHERE {src_key_ident} IS NOT NULL AND {prev_dst_ident} IN ({prev_subq})"
+                )
+            }
+        };
+
+        if idx + 1 == hops.len() {
+            return Some((format!("t0.{dst_key_ident} IN ({subq})"), params));
+        }
+
+        current_subq = Some(subq);
+        src_id = hop.next_dataset_id;
+    }
+
+    None
+}
+
 fn compile_filter_subtree(
     child_ds_id: &str,
     hop_into_parent: PropagationHop<'_>,
@@ -505,9 +698,7 @@ fn compile_filter_subtree(
     if let Some(node) = tree.get(child_ds_id) {
         for (pred, bound) in &node.direct_predicates {
             child_preds.push(pred.clone());
-            if let Some(val) = bound {
-                child_params.push(val.clone());
-            }
+            child_params.extend(bound.iter().cloned());
         }
         let mut grand_children: Vec<(&str, PropagationHop<'_>)> = node
             .upstream_children
@@ -544,27 +735,183 @@ fn compile_filter_subtree(
     Some((sql, child_params))
 }
 
-fn build_value_predicate(
+fn is_iso_date_only(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit)
+}
+
+fn next_iso_day(iso_date: &str) -> Option<String> {
+    if !is_iso_date_only(iso_date) {
+        return None;
+    }
+    let mut year: u32 = iso_date[0..4].parse().ok()?;
+    let mut month: u32 = iso_date[5..7].parse().ok()?;
+    let mut day: u32 = iso_date[8..10].parse().ok()?;
+    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap {
+                29
+            } else {
+                28
+            }
+        }
+        _ => return None,
+    };
+    if day < 1 || day > max_day {
+        return None;
+    }
+    if day < max_day {
+        day += 1;
+    } else {
+        day = 1;
+        if month < 12 {
+            month += 1;
+        } else {
+            month = 1;
+            year += 1;
+        }
+    }
+    Some(format!("{year:04}-{month:02}-{day:02}"))
+}
+
+fn build_predicate_sql(
     col_expr: &str,
     col: &DatasetColumn,
-    value: Option<&str>,
-) -> (String, Option<String>) {
-    let Some(val) = value else {
-        return (format!("{col_expr} IS NULL"), None);
-    };
+    predicate: &FilterPredicate,
+) -> Option<(String, Vec<String>)> {
+    let col_type = DuckDbType::from_sql(&col.duckdb_type);
+    match predicate {
+        FilterPredicate::Categorical {
+            values,
+            include_null,
+        } => {
+            if values.is_empty() && !include_null {
+                return None;
+            }
+            let mut params = Vec::with_capacity(values.len());
+            let in_clause = if values.is_empty() {
+                None
+            } else {
+                let (lhs, placeholder) = match col_type {
+                    DuckDbType::BigInt => (col_expr.to_string(), "TRY_CAST(? AS BIGINT)".to_string()),
+                    DuckDbType::Double => (col_expr.to_string(), "TRY_CAST(? AS DOUBLE)".to_string()),
+                    DuckDbType::Decimal { precision, scale } => (
+                        col_expr.to_string(),
+                        format!("TRY_CAST(? AS DECIMAL({precision},{scale}))"),
+                    ),
+                    DuckDbType::Boolean => (col_expr.to_string(), "TRY_CAST(? AS BOOLEAN)".to_string()),
+                    DuckDbType::Varchar | DuckDbType::Date | DuckDbType::TimestampTz => {
+                        (format!("CAST({col_expr} AS VARCHAR)"), "?".to_string())
+                    }
+                };
+                for v in values {
+                    params.push(v.clone());
+                }
+                if values.len() == 1 {
+                    Some(format!("{lhs} = {placeholder}"))
+                } else {
+                    let placeholders = vec![placeholder; values.len()].join(", ");
+                    Some(format!("{lhs} IN ({placeholders})"))
+                }
+            };
 
-    let sql = match DuckDbType::from_sql(&col.duckdb_type) {
-        DuckDbType::BigInt => format!("{col_expr} = TRY_CAST(? AS BIGINT)"),
-        DuckDbType::Double => format!("{col_expr} = TRY_CAST(? AS DOUBLE)"),
-        DuckDbType::Decimal { precision, scale } => {
-            format!("{col_expr} = TRY_CAST(? AS DECIMAL({precision},{scale}))")
+            let sql = match (in_clause, *include_null) {
+                (Some(clause), true) => format!("({clause} OR {col_expr} IS NULL)"),
+                (Some(clause), false) => clause,
+                (None, true) => format!("{col_expr} IS NULL"),
+                (None, false) => return None,
+            };
+            Some((sql, params))
         }
-        DuckDbType::Boolean => format!("{col_expr} = TRY_CAST(? AS BOOLEAN)"),
-        DuckDbType::Varchar | DuckDbType::Date | DuckDbType::TimestampTz => {
-            format!("CAST({col_expr} AS VARCHAR) = ?")
+        FilterPredicate::NumericRange { min, max } => {
+            let min_val = min.filter(|v| v.is_finite());
+            let max_val = max.filter(|v| v.is_finite());
+            if min_val.is_none() && max_val.is_none() {
+                return None;
+            }
+            let mut clauses = Vec::new();
+            let mut params = Vec::new();
+            if let Some(lo) = min_val {
+                clauses.push(format!("CAST({col_expr} AS DOUBLE) >= TRY_CAST(? AS DOUBLE)"));
+                params.push(lo.to_string());
+            }
+            if let Some(hi) = max_val {
+                clauses.push(format!("CAST({col_expr} AS DOUBLE) <= TRY_CAST(? AS DOUBLE)"));
+                params.push(hi.to_string());
+            }
+            let sql = if clauses.len() == 1 {
+                clauses.remove(0)
+            } else {
+                format!("({})", clauses.join(" AND "))
+            };
+            Some((sql, params))
         }
-    };
-    (sql, Some(val.to_string()))
+        FilterPredicate::DateRange { start, end } => {
+            let start_str = start.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let end_str = end.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            if start_str.is_none() && end_str.is_none() {
+                return None;
+            }
+            let mut clauses = Vec::new();
+            let mut params = Vec::new();
+
+            let push_bound = |clauses: &mut Vec<String>,
+                              params: &mut Vec<String>,
+                              is_start: bool,
+                              val: &str| {
+                let op = if is_start { ">=" } else { "<=" };
+                match col_type {
+                    DuckDbType::Date => {
+                        clauses.push(format!("{col_expr} {op} TRY_CAST(? AS DATE)"));
+                        params.push(val.to_string());
+                    }
+                    DuckDbType::TimestampTz => {
+                        if is_iso_date_only(val) {
+                            if is_start {
+                                clauses.push(format!("{col_expr} >= TRY_CAST(? AS TIMESTAMPTZ)"));
+                                params.push(format!("{val}T00:00:00Z"));
+                            } else if let Some(next_day) = next_iso_day(val) {
+                                clauses.push(format!("{col_expr} < TRY_CAST(? AS TIMESTAMPTZ)"));
+                                params.push(format!("{next_day}T00:00:00Z"));
+                            } else {
+                                clauses.push(format!("{col_expr} <= TRY_CAST(? AS TIMESTAMPTZ)"));
+                                params.push(format!("{val}T23:59:59.999999Z"));
+                            }
+                        } else {
+                            clauses.push(format!("{col_expr} {op} TRY_CAST(? AS TIMESTAMPTZ)"));
+                            params.push(val.to_string());
+                        }
+                    }
+                    _ => {
+                        clauses.push(format!("CAST({col_expr} AS VARCHAR) {op} ?"));
+                        params.push(val.to_string());
+                    }
+                }
+            };
+
+            if let Some(s) = start_str {
+                push_bound(&mut clauses, &mut params, true, s);
+            }
+            if let Some(e) = end_str {
+                push_bound(&mut clauses, &mut params, false, e);
+            }
+
+            let sql = if clauses.len() == 1 {
+                clauses.remove(0)
+            } else {
+                format!("({})", clauses.join(" AND "))
+            };
+            Some((sql, params))
+        }
+    }
 }
 
 fn find_filter_propagation_path<'a>(

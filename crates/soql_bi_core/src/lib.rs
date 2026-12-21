@@ -27,10 +27,12 @@ pub use data_model::{
 pub use derived_tables::{
     DerivedTableDefinition, DerivedTableSaveResult, SaveDerivedTableInput,
 };
+pub use join_planner::{FilterPredicate, FilterSpec};
 pub use measures::{Measure, MeasureValidationResult, SaveMeasureInput};
 pub use reporting::{
-    Aggregation, ChartSeries, ChartSortBy, CrossFilter, FieldRef, GridLayout, MatrixRow,
-    MatrixValueSpec, NumberFormat, Page, Report, ScatterPoint, ScatterSeries, SortDirection,
+    Aggregation, CategoricalSlicerOption, ChartSeries, ChartSortBy, CrossFilter, FieldRef,
+    GridLayout, MatrixRow, MatrixValueSpec, NumberFormat, Page, PageSlicer, Report, ScatterPoint,
+    ScatterSeries, SlicerInput, SlicerMode, SlicerOptions, SlicerSelection, SortDirection,
     ValueField, Visual, VisualConfig, VisualData, VisualInput, VisualTableColumn,
 };
 pub use sf_cli::{discover_sf_orgs, CliRunner, DiscoveredSfOrg, SystemSfCliRunner};
@@ -138,6 +140,12 @@ pub enum CoreError {
 
     #[error("{0}")]
     MeasureCycle(String),
+
+    #[error("invalid Slicer: {0}")]
+    InvalidSlicer(String),
+
+    #[error("Slicer not found: {0}")]
+    SlicerNotFound(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1339,6 +1347,10 @@ impl WorkbookSession {
             &all_measures,
             &broken_measure_ids,
         ));
+        warnings.extend(reporting::compute_slicer_schema_drift_warnings(
+            &self.reports,
+            &ds_map,
+        ));
         warnings
     }
 
@@ -1388,6 +1400,7 @@ impl WorkbookSession {
                 id: uuid::Uuid::new_v4().to_string(),
                 name: "Page 1".to_string(),
                 visuals: vec![],
+                slicers: vec![],
             }],
         };
         self.reports.push(report.clone());
@@ -1413,6 +1426,7 @@ impl WorkbookSession {
             id: uuid::Uuid::new_v4().to_string(),
             name: clean,
             visuals: vec![],
+            slicers: vec![],
         };
         report.pages.push(page.clone());
         Ok(page)
@@ -1509,6 +1523,137 @@ impl WorkbookSession {
         Ok(page.clone())
     }
 
+    pub fn save_slicer(
+        &mut self,
+        report_id: &str,
+        page_id: &str,
+        input: SlicerInput,
+    ) -> Result<PageSlicer, CoreError> {
+        // Allow clearing selection on an existing drifted Slicer without requiring its dropped column.
+        if let Some(ref existing_id) = input.id {
+            if input.selection.is_none() {
+                let trimmed_title = input.title.trim().to_string();
+                if trimmed_title.is_empty() {
+                    return Err(CoreError::InvalidSlicer(
+                        "Slicer title cannot be empty".into(),
+                    ));
+                }
+                let matches_existing_binding = self
+                    .find_page(report_id, page_id)?
+                    .slicers
+                    .iter()
+                    .find(|s| s.id == *existing_id)
+                    .map(|s| s.field.matches(&input.field) && s.mode == input.mode)
+                    .unwrap_or(false);
+                if matches_existing_binding {
+                    let page = self.find_page_mut(report_id, page_id)?;
+                    let slot = page
+                        .slicers
+                        .iter_mut()
+                        .find(|s| s.id == *existing_id)
+                        .ok_or_else(|| CoreError::SlicerNotFound(existing_id.clone()))?;
+                    slot.title = trimmed_title;
+                    slot.selection = None;
+                    return Ok(slot.clone());
+                }
+            }
+        }
+
+        let ds_map = self.dataset_summary_map();
+        let (title, selection) = reporting::validate_slicer_input(&input, &ds_map)?;
+        let page = self.find_page_mut(report_id, page_id)?;
+
+        if let Some(existing_id) = input.id {
+            let slot = page
+                .slicers
+                .iter_mut()
+                .find(|s| s.id == existing_id)
+                .ok_or_else(|| CoreError::SlicerNotFound(existing_id.clone()))?;
+            slot.title = title;
+            slot.field = input.field;
+            slot.mode = input.mode;
+            slot.selection = selection;
+            return Ok(slot.clone());
+        }
+
+        let slicer = PageSlicer {
+            id: uuid::Uuid::new_v4().to_string(),
+            title,
+            field: input.field,
+            mode: input.mode,
+            selection,
+        };
+        page.slicers.push(slicer.clone());
+        Ok(slicer)
+    }
+
+    pub fn delete_slicer(
+        &mut self,
+        report_id: &str,
+        page_id: &str,
+        slicer_id: &str,
+    ) -> Result<(), CoreError> {
+        let page = self.find_page_mut(report_id, page_id)?;
+        let before = page.slicers.len();
+        page.slicers.retain(|s| s.id != slicer_id);
+        if page.slicers.len() == before {
+            return Err(CoreError::SlicerNotFound(slicer_id.to_string()));
+        }
+        Ok(())
+    }
+
+    pub fn clear_page_slicers(
+        &mut self,
+        report_id: &str,
+        page_id: &str,
+    ) -> Result<Page, CoreError> {
+        let page = self.find_page_mut(report_id, page_id)?;
+        for slicer in &mut page.slicers {
+            slicer.selection = None;
+        }
+        Ok(page.clone())
+    }
+
+    pub fn query_slicer_options(
+        &self,
+        report_id: &str,
+        page_id: &str,
+        slicer_id: &str,
+        search: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<SlicerOptions, CoreError> {
+        let page = self.find_page(report_id, page_id)?;
+        let slicer = page
+            .slicers
+            .iter()
+            .find(|s| s.id == slicer_id)
+            .ok_or_else(|| CoreError::SlicerNotFound(slicer_id.to_string()))?;
+
+        let dataset_refs: HashMap<String, join_planner::DatasetTableRef<'_>> = self
+            .datasets
+            .iter()
+            .map(|(id, stored)| {
+                (
+                    id.clone(),
+                    join_planner::DatasetTableRef {
+                        summary: &stored.summary,
+                        duckdb_table_name: &stored.duckdb_table_name,
+                    },
+                )
+            })
+            .collect();
+
+        reporting::execute_slicer_options_query(
+            &self.conn,
+            slicer,
+            &page.slicers,
+            &dataset_refs,
+            &self.relationships,
+            search,
+            limit,
+        )
+    }
+
     pub fn query_visual(
         &self,
         report_id: &str,
@@ -1517,8 +1662,8 @@ impl WorkbookSession {
         filters: &[CrossFilter],
         offset: usize,
     ) -> Result<VisualData, CoreError> {
-        let visual = self
-            .find_page(report_id, page_id)?
+        let page = self.find_page(report_id, page_id)?;
+        let visual = page
             .visuals
             .iter()
             .find(|v| v.id == visual_id)
@@ -1545,6 +1690,7 @@ impl WorkbookSession {
             &dataset_refs,
             &self.relationships,
             &all_measures,
+            &page.slicers,
             filters,
             offset,
         )

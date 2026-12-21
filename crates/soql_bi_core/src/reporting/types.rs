@@ -929,15 +929,119 @@ pub struct VisualInput {
     pub config: VisualConfig,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SlicerMode {
+    Categorical,
+    NumericRange,
+    DateRange,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SlicerSelection {
+    #[serde(rename_all = "camelCase")]
+    Categorical {
+        #[serde(default)]
+        values: Vec<String>,
+        #[serde(default)]
+        include_null: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    NumericRange {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<f64>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DateRange {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<String>,
+    },
+}
+
+impl SlicerSelection {
+    pub fn is_active(&self) -> bool {
+        match self {
+            Self::Categorical {
+                values,
+                include_null,
+            } => !values.is_empty() || *include_null,
+            Self::NumericRange { min, max } => {
+                min.is_some_and(|v| v.is_finite()) || max.is_some_and(|v| v.is_finite())
+            }
+            Self::DateRange { start, end } => {
+                start.as_deref().is_some_and(|s| !s.trim().is_empty())
+                    || end.as_deref().is_some_and(|s| !s.trim().is_empty())
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageSlicer {
+    pub id: String,
+    pub title: String,
+    pub field: FieldRef,
+    pub mode: SlicerMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<SlicerSelection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlicerInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub title: String,
+    pub field: FieldRef,
+    pub mode: SlicerMode,
+    #[serde(default)]
+    pub selection: Option<SlicerSelection>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoricalSlicerOption {
+    pub value: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SlicerOptions {
+    #[serde(rename_all = "camelCase")]
+    Categorical {
+        options: Vec<CategoricalSlicerOption>,
+        has_null: bool,
+        null_count: usize,
+        total_distinct: usize,
+        truncated: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    NumericRange { min: Option<f64>, max: Option<f64> },
+    #[serde(rename_all = "camelCase")]
+    DateRange {
+        min: Option<String>,
+        max: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
     pub id: String,
     pub name: String,
     pub visuals: Vec<Visual>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slicers: Vec<PageSlicer>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     pub id: String,

@@ -6,13 +6,13 @@ use duckdb::Connection;
 use crate::data_model::Relationship;
 use crate::duckdb_loader::DuckDbType;
 use crate::join_planner::{
-    build_filter_clause, build_join_plan, resolve_dataset_column, DatasetTableRef,
-    FilterSqlClause, JoinPlan,
+    build_filter_clause_from_specs, build_join_plan, resolve_dataset_column, DatasetTableRef,
+    FilterSpec, FilterSqlClause, JoinPlan,
 };
 use crate::measures::{compile_measure_expression, Measure};
 use crate::{CoreError, DatasetColumn, DatasetSummary};
 
-use super::types::{Aggregation, CrossFilter, FieldRef, NumberFormat, SortDirection, ValueField};
+use super::types::{Aggregation, FieldRef, NumberFormat, SortDirection, ValueField};
 
 /// Shared execution context passed to every Visual query executor.
 pub(super) struct QueryContext<'a> {
@@ -21,7 +21,7 @@ pub(super) struct QueryContext<'a> {
     pub datasets: &'a HashMap<String, DatasetTableRef<'a>>,
     pub relationships: &'a [Relationship],
     pub measures: &'a [Measure],
-    pub filters: &'a [CrossFilter],
+    pub filters: &'a [FilterSpec],
 }
 
 pub(super) enum ResolvedValueSource<'a> {
@@ -179,12 +179,13 @@ impl<'a> QueryContext<'a> {
 
     pub fn finish_plan(&self, plan: JoinPlan) -> PlannedQuery {
         let from_sql = plan.from_and_joins_sql();
-        let filter_clause = build_filter_clause(
+        let filter_clause = build_filter_clause_from_specs(
             self.datasets,
             self.relationships,
             &plan,
             self.filters,
             self.visual_id,
+            None,
         );
         PlannedQuery {
             plan,
