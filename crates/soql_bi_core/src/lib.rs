@@ -102,7 +102,7 @@ pub enum CoreError {
         column: String,
     },
 
-    #[error("Org Connection `{org_name}` ({org_id}) is not authenticated on this machine; remap it to a local sf CLI org before refreshing")]
+    #[error("Org Connection `{org_name}`{} is not authenticated on this machine; remap it to a local sf CLI org before refreshing", if org_id.is_empty() { String::new() } else { format!(" ({org_id})") })]
     OrgConnectionUnauthenticated { org_name: String, org_id: String },
 
     #[error("Workbook I/O error: {0}")]
@@ -333,6 +333,10 @@ impl WorkbookSession {
         let status = workbook::save_workbook_to_path(self, &target)?;
         self.current_workbook_path = Some(target);
         Ok(status)
+    }
+
+    pub fn export_template(&self, path: &Path) -> Result<WorkbookFileStatus, CoreError> {
+        workbook::export_template_to_path(self, path)
     }
 
     pub fn open_workbook(

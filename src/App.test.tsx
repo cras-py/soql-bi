@@ -624,4 +624,212 @@ describe("App shell, SOQL query workflow, and Data Model", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText("Unauthenticated")).not.toBeInTheDocument();
   });
+
+  it("exports a .soqlbit Template, opens it as an untitled Workbook with a non-blocking setup banner, and refreshes after remapping", async () => {
+    let workbookStatus: { path: string | null; name: string } = {
+      path: "/tmp/Pipeline.soqlbi",
+      name: "Pipeline.soqlbi",
+    };
+    let orgs: Array<Record<string, unknown>> = [
+      {
+        id: "org-1",
+        name: "Prod Org",
+        orgId: "00DPROD",
+        instanceUrl: "https://prod.example.com",
+        username: "admin@prod.com",
+        apiVersion: "64.0",
+        isSandbox: false,
+        authStatus: "authenticated",
+      },
+    ];
+    let datasets: Array<Record<string, unknown>> = [
+      {
+        id: "q-opp",
+        name: "Opportunities",
+        orgConnectionId: "org-1",
+        soql: "SELECT Id, Name FROM Opportunity",
+        maxRows: 150000,
+        rowCount: 1,
+        columns: [
+          { name: "Id", duckdbType: "VARCHAR", salesforceType: "id" },
+          { name: "Name", duckdbType: "VARCHAR", salesforceType: "string" },
+        ],
+      },
+    ];
+    const queries = [
+      {
+        id: "q-opp",
+        name: "Opportunities",
+        orgConnectionId: "org-1",
+        soql: "SELECT Id, Name FROM Opportunity",
+        maxRows: 150000,
+      },
+    ];
+
+    const pickedSavePaths: Array<string | null> = [];
+    const exportedPaths: string[] = [];
+
+    mockIpc({
+      list_org_connections: () => orgs,
+      get_workbook_status: () => workbookStatus,
+      get_data_model_snapshot: () => ({
+        queries,
+        datasets,
+        relationships: [],
+        warnings: [],
+        queryLimitWarning: null,
+      }),
+      pick_export_template_path: () => "/tmp/Pipeline.soqlbit",
+      export_template: (payload) => {
+        exportedPaths.push(String(payload?.path));
+        return { path: String(payload?.path), name: "Pipeline.soqlbit" };
+      },
+      pick_open_workbook_path: () => "/tmp/SharedTemplate.soqlbit",
+      open_workbook: () => {
+        workbookStatus = { path: null, name: "Untitled Workbook" };
+        orgs = [
+          {
+            id: "org-1",
+            name: "Prod Org",
+            orgId: "",
+            instanceUrl: "",
+            username: "",
+            apiVersion: "64.0",
+            isSandbox: false,
+            authStatus: "unauthenticated",
+          },
+        ];
+        datasets = [{ ...datasets[0], rowCount: 0 }];
+        return {
+          status: workbookStatus,
+          isTemplate: true,
+          templateName: "SharedTemplate.soqlbit",
+          matchedOrgCount: 0,
+          unauthenticatedOrgCount: 1,
+        };
+      },
+      preview_dataset: () => ({
+        dataset: datasets[0],
+        offset: 0,
+        limit: 100,
+        rows: datasets[0].rowCount === 0 ? [] : [["0061", "Fresh Deal"]],
+      }),
+      pick_save_workbook_path: (payload) => {
+        pickedSavePaths.push((payload?.defaultName as string | null) ?? null);
+        return "/tmp/SharedTemplate.soqlbi";
+      },
+      save_workbook: (payload) => {
+        workbookStatus = {
+          path: String(payload?.path),
+          name: "SharedTemplate.soqlbi",
+        };
+        return workbookStatus;
+      },
+      discover_sf_orgs: () => [
+        {
+          alias: "my-org",
+          username: "analyst@example.com",
+          orgId: "00DLOCAL",
+          instanceUrl: "https://local.example.com",
+          apiVersion: "64.0",
+          isSandbox: false,
+          connectedStatus: "Connected",
+        },
+      ],
+      remap_org_connection: (payload) => {
+        const target = payload?.org as Record<string, unknown>;
+        orgs = [
+          {
+            id: "org-1",
+            name: "Prod Org",
+            orgId: target.orgId,
+            instanceUrl: target.instanceUrl,
+            username: target.username,
+            apiVersion: target.apiVersion,
+            isSandbox: target.isSandbox,
+            authStatus: "authenticated",
+          },
+        ];
+        return orgs[0];
+      },
+      refresh_all_datasets: () => {
+        datasets = [{ ...datasets[0], rowCount: 1 }];
+        return {
+          refreshed: datasets,
+          failures: [],
+          warnings: [],
+        };
+      },
+    });
+
+    render(<App />);
+
+    // 1. Export Template… leaves active .soqlbi Workbook path intact
+    const exportBtn = await screen.findByRole("button", {
+      name: "Export Template…",
+    });
+    fireEvent.click(exportBtn);
+    expect(
+      await screen.findByText(/Exported Template Pipeline\.soqlbit/i),
+    ).toBeInTheDocument();
+    expect(exportedPaths).toEqual(["/tmp/Pipeline.soqlbit"]);
+    expect(
+      screen.getByText(/Pipeline\.soqlbi · Local SOQL Data Model/i),
+    ).toBeInTheDocument();
+
+    // 2. Open .soqlbit Template -> Untitled Workbook + non-blocking Template setup banner
+    fireEvent.click(screen.getByRole("button", { name: "Open…" }));
+    const banner = await screen.findByRole("status");
+    expect(banner).toHaveTextContent(
+      /Opened Template SharedTemplate\.soqlbit — map Org Connections and run Refresh All to load data/i,
+    );
+    expect(
+      screen.getByText(/Untitled Workbook · Local SOQL Data Model/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Unauthenticated")).toBeInTheDocument();
+    expect(
+      screen.getByRole("option", { name: "Prod Org (Unauthenticated)" }),
+    ).toBeInTheDocument();
+
+    // 3. Banner can be dismissed without losing the suggested <TemplateName>.soqlbi save name
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss template banner" }),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Dismiss template banner" }),
+    ).not.toBeInTheDocument();
+
+    // Re-open Template to verify banner quick actions + Save As detachment
+    fireEvent.click(screen.getByRole("button", { name: "Open…" }));
+    expect(
+      await screen.findByRole("button", { name: "Map Org Connections" }),
+    ).toBeInTheDocument();
+
+    // 4. Use the Template banner quick actions to map Org Connections and run Refresh All
+    fireEvent.click(
+      screen.getByRole("button", { name: "Map Org Connections" }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Remap…" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Use for Prod Org" }),
+    );
+    expect(
+      await screen.findByText(/Remapped Prod Org to analyst@example\.com/i),
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh All Now" }),
+    );
+    expect(await screen.findByText("Fresh Deal")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Dismiss template banner" }),
+    ).not.toBeInTheDocument();
+
+    // 5. Clicking Save after Refresh All still prompts Save As with SharedTemplate.soqlbi (never overwriting .soqlbit)
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/ }));
+    expect(
+      await screen.findByText(/Saved SharedTemplate\.soqlbi/i),
+    ).toBeInTheDocument();
+    expect(pickedSavePaths).toEqual(["SharedTemplate.soqlbi"]);
+  });
 });

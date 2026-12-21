@@ -109,14 +109,20 @@ export function OrgConnectionsPanel({
                     </div>
                   </div>
                   <p className="mt-0.5 truncate text-[11px] text-slate-400">
-                    {conn.username}
+                    {conn.username || (
+                      <span className="italic text-amber-200/70">
+                        Template Org Connection — map to a local sf org
+                      </span>
+                    )}
                   </p>
                 </button>
 
                 {isUnauthenticated && (
                   <div className="flex items-center justify-between gap-2 border-t border-amber-500/20 px-3 py-1.5 text-[10px]">
                     <span className="text-amber-200/80">
-                      Cached Datasets · remap to refresh
+                      {conn.orgId
+                        ? "Cached Datasets · remap to refresh"
+                        : "No data loaded · remap to refresh"}
                     </span>
                     <button
                       type="button"

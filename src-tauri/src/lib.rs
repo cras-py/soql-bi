@@ -475,20 +475,22 @@ fn get_workbook_status(state: State<'_, AppState>) -> Result<WorkbookFileStatus,
     Ok(state.lock_session()?.workbook_status())
 }
 
-#[tauri::command]
-async fn pick_save_workbook_path(
+async fn pick_save_path_with_extension(
     app: AppHandle,
+    filter_name: &'static str,
+    extension: &'static str,
+    default_fallback: &'static str,
     default_name: Option<String>,
 ) -> Result<Option<String>, String> {
     let file_name = default_name
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Workbook.soqlbi".to_string());
+        .unwrap_or_else(|| default_fallback.to_string());
     tauri::async_runtime::spawn_blocking(move || {
         let picked = app
             .dialog()
             .file()
-            .add_filter("soql-bi Workbook", &["soqlbi"])
+            .add_filter(filter_name, &[extension])
             .set_file_name(&file_name)
             .blocking_save_file();
         match picked {
@@ -496,14 +498,15 @@ async fn pick_save_workbook_path(
                 let mut path = fp
                     .into_path()
                     .map_err(|err| format!("invalid save path: {err}"))?;
-                let has_soqlbi_ext = path
+                let has_ext = path
                     .extension()
                     .and_then(|e| e.to_str())
-                    .map(|e| e.eq_ignore_ascii_case("soqlbi"))
+                    .map(|e| e.eq_ignore_ascii_case(extension))
                     .unwrap_or(false);
-                if !has_soqlbi_ext {
+                if !has_ext {
                     let mut os = path.into_os_string();
-                    os.push(".soqlbi");
+                    os.push(".");
+                    os.push(extension);
                     path = PathBuf::from(os);
                 }
                 Ok(Some(path.to_string_lossy().into_owned()))
@@ -516,12 +519,42 @@ async fn pick_save_workbook_path(
 }
 
 #[tauri::command]
+async fn pick_save_workbook_path(
+    app: AppHandle,
+    default_name: Option<String>,
+) -> Result<Option<String>, String> {
+    pick_save_path_with_extension(
+        app,
+        "soql-bi Workbook",
+        "soqlbi",
+        "Workbook.soqlbi",
+        default_name,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn pick_export_template_path(
+    app: AppHandle,
+    default_name: Option<String>,
+) -> Result<Option<String>, String> {
+    pick_save_path_with_extension(
+        app,
+        "soql-bi Template",
+        "soqlbit",
+        "Template.soqlbit",
+        default_name,
+    )
+    .await
+}
+
+#[tauri::command]
 async fn pick_open_workbook_path(app: AppHandle) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let picked = app
             .dialog()
             .file()
-            .add_filter("soql-bi Workbook", &["soqlbi"])
+            .add_filter("soql-bi Workbook or Template", &["soqlbi", "soqlbit"])
             .blocking_pick_file();
         match picked {
             Some(fp) => {
@@ -554,6 +587,25 @@ async fn save_workbook(
     })
     .await
     .map_err(|err| format!("save workbook task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn export_template(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<WorkbookFileStatus, String> {
+    let session = Arc::clone(&state.session);
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = PathBuf::from(path);
+        let guard = session
+            .lock()
+            .map_err(|_| "workbook session lock poisoned".to_string())?;
+        guard
+            .export_template(&target)
+            .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("export template task failed: {err}"))?
 }
 
 #[tauri::command]
@@ -600,8 +652,10 @@ pub fn run() {
             list_org_connections,
             get_workbook_status,
             pick_save_workbook_path,
+            pick_export_template_path,
             pick_open_workbook_path,
             save_workbook,
+            export_template,
             open_workbook,
             get_data_model_snapshot,
             create_query,

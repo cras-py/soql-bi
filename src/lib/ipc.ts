@@ -37,6 +37,8 @@ export interface WorkbookFileStatus {
 
 export interface WorkbookOpenResult {
   status: WorkbookFileStatus;
+  isTemplate?: boolean;
+  templateName?: string | null;
   matchedOrgCount: number;
   unauthenticatedOrgCount: number;
 }
@@ -466,6 +468,14 @@ export async function pickSaveWorkbookPath(
   });
 }
 
+export async function pickExportTemplatePath(
+  defaultName?: string,
+): Promise<string | null> {
+  return invoke<string | null>("pick_export_template_path", {
+    defaultName: defaultName ?? null,
+  });
+}
+
 export async function pickOpenWorkbookPath(): Promise<string | null> {
   return invoke<string | null>("pick_open_workbook_path");
 }
@@ -474,6 +484,10 @@ export async function saveWorkbook(
   path?: string | null,
 ): Promise<WorkbookFileStatus> {
   return invoke<WorkbookFileStatus>("save_workbook", { path: path ?? null });
+}
+
+export async function exportTemplate(path: string): Promise<WorkbookFileStatus> {
+  return invoke<WorkbookFileStatus>("export_template", { path });
 }
 
 export async function openWorkbook(path: string): Promise<WorkbookOpenResult> {

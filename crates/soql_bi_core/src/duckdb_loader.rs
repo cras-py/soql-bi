@@ -72,6 +72,29 @@ pub struct LoadedDatasetMetadata {
     pub columns: Vec<DatasetColumn>,
 }
 
+pub fn create_empty_table(
+    conn: &Connection,
+    duckdb_table_name: &str,
+    columns: &[DatasetColumn],
+) -> Result<(), CoreError> {
+    if columns.is_empty() {
+        return Ok(());
+    }
+    let quoted_table = quote_ident(duckdb_table_name);
+    let col_defs: Vec<String> = columns
+        .iter()
+        .map(|col| {
+            let safe_type = DuckDbType::from_sql(&col.duckdb_type).to_sql();
+            format!("{} {safe_type}", quote_ident(&col.name))
+        })
+        .collect();
+    conn.execute_batch(&format!(
+        "CREATE OR REPLACE TABLE {quoted_table} ({});",
+        col_defs.join(", ")
+    ))
+    .map_err(CoreError::Engine)
+}
+
 pub fn load_dataset_into_duckdb(
     conn: &Connection,
     duckdb_table_name: &str,

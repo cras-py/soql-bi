@@ -64,7 +64,9 @@ export function QueryPanel({
                     value={conn.id}
                     className="bg-slate-950 text-slate-100"
                   >
-                    {conn.name} ({conn.username})
+                    {conn.username
+                      ? `${conn.name} (${conn.username})`
+                      : `${conn.name} (Unauthenticated)`}
                   </option>
                 ))
               )}

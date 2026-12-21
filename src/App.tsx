@@ -21,6 +21,7 @@ import {
   deleteVisual,
   discoverSfOrgs,
   executeQuery,
+  exportTemplate,
   getDataModelSnapshot,
   getEngineHealth,
   getWorkbookStatus,
@@ -29,6 +30,7 @@ import {
   listReports,
   onQueryProgress,
   openWorkbook,
+  pickExportTemplatePath,
   pickOpenWorkbookPath,
   pickSaveWorkbookPath,
   previewDataset,
@@ -86,6 +88,17 @@ function makeRunId(): string {
   return `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function swapFileExtension(
+  name: string,
+  fromExt: string,
+  toExt: string,
+  fallback: string,
+): string {
+  return name.toLowerCase().endsWith(fromExt.toLowerCase())
+    ? `${name.slice(0, -fromExt.length)}${toExt}`
+    : fallback;
+}
+
 export function App() {
   const [activeView, setActiveView] = useState<WorkbookView>("queries");
   const [healthState, setHealthState] = useState<HealthState>({
@@ -123,6 +136,10 @@ export function App() {
   const [workbookBusy, setWorkbookBusy] = useState(false);
   const [workbookNotice, setWorkbookNotice] = useState<string | null>(null);
   const [workbookError, setWorkbookError] = useState<string | null>(null);
+  const [openedTemplateName, setOpenedTemplateName] = useState<string | null>(
+    null,
+  );
+  const [templateBannerDismissed, setTemplateBannerDismissed] = useState(false);
 
   const schemaCacheRef = useRef<OrgSchemaCache | null>(null);
   if (!schemaCacheRef.current) {
@@ -233,6 +250,7 @@ export function App() {
   }, [maxRowsInput]);
 
   const handleDiscoverOrgs = async () => {
+    if (discoveringOrgs) return;
     setDiscoveringOrgs(true);
     setOrgError(null);
     try {
@@ -364,6 +382,8 @@ export function App() {
             .map((f) => `${f.datasetName}: ${f.error}`)
             .join(" | "),
         );
+      } else {
+        setTemplateBannerDismissed(true);
       }
       const activePreviewId = preview?.dataset.id ?? selectedQueryId;
       if (
@@ -421,15 +441,23 @@ export function App() {
       try {
         let targetPath: string | null = workbookStatus.path;
         if (forceSaveAs || !targetPath) {
-          const suggested = workbookStatus.name.endsWith(".soqlbi")
+          const suggested = workbookStatus.name.toLowerCase().endsWith(".soqlbi")
             ? workbookStatus.name
-            : "Workbook.soqlbi";
+            : openedTemplateName
+              ? swapFileExtension(
+                  openedTemplateName,
+                  ".soqlbit",
+                  ".soqlbi",
+                  "Workbook.soqlbi",
+                )
+              : "Workbook.soqlbi";
           const picked = await pickSaveWorkbookPath(suggested);
           if (!picked) return;
           targetPath = picked;
         }
         const saved = await saveWorkbook(targetPath);
         setWorkbookStatus(saved);
+        setOpenedTemplateName(null);
         setWorkbookNotice(`Saved ${saved.name}`);
       } catch (err) {
         setWorkbookError(errorMessage(err));
@@ -437,8 +465,33 @@ export function App() {
         setWorkbookBusy(false);
       }
     },
-    [workbookBusy, running, workbookStatus],
+    [workbookBusy, running, workbookStatus, openedTemplateName],
   );
+
+  const handleExportTemplate = useCallback(async () => {
+    if (workbookBusy || running) return;
+    setWorkbookError(null);
+    setWorkbookNotice(null);
+    setWorkbookBusy(true);
+    try {
+      const suggested = swapFileExtension(
+        workbookStatus.name,
+        ".soqlbi",
+        ".soqlbit",
+        "Template.soqlbit",
+      );
+      const picked = await pickExportTemplatePath(suggested);
+      if (!picked) return;
+      const exported = await exportTemplate(picked);
+      setWorkbookNotice(
+        `Exported Template ${exported.name} (no Dataset records or Org Connection identifiers included).`,
+      );
+    } catch (err) {
+      setWorkbookError(errorMessage(err));
+    } finally {
+      setWorkbookBusy(false);
+    }
+  }, [workbookBusy, running, workbookStatus]);
 
   const handleOpenWorkbook = useCallback(async () => {
     if (workbookBusy || running) return;
@@ -484,14 +537,21 @@ export function App() {
         setMaxRowsInput(String(DEFAULT_MAX_ROWS));
       }
 
-      if (result.unauthenticatedOrgCount > 0) {
-        setWorkbookNotice(
-          `Opened ${result.status.name} offline — ${result.unauthenticatedOrgCount} Org Connection${
-            result.unauthenticatedOrgCount === 1 ? "" : "s"
-          } unauthenticated locally. Cached Datasets and Reports are ready to explore; remap before refreshing.`,
-        );
+      if (result.isTemplate) {
+        setOpenedTemplateName(result.templateName ?? "Template.soqlbit");
+        setTemplateBannerDismissed(false);
       } else {
-        setWorkbookNotice(`Opened ${result.status.name}`);
+        setOpenedTemplateName(null);
+        setTemplateBannerDismissed(false);
+        if (result.unauthenticatedOrgCount > 0) {
+          setWorkbookNotice(
+            `Opened ${result.status.name} offline — ${result.unauthenticatedOrgCount} Org Connection${
+              result.unauthenticatedOrgCount === 1 ? "" : "s"
+            } unauthenticated locally. Cached Datasets and Reports are ready to explore; remap before refreshing.`,
+          );
+        } else {
+          setWorkbookNotice(`Opened ${result.status.name}`);
+        }
       }
     } catch (err) {
       setWorkbookError(errorMessage(err));
@@ -681,6 +741,14 @@ export function App() {
             >
               Save As…
             </button>
+            <button
+              type="button"
+              disabled={workbookBusy || running}
+              onClick={() => void handleExportTemplate()}
+              className="rounded-md border border-slate-700 bg-slate-900/70 px-2.5 py-1 font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+            >
+              Export Template…
+            </button>
           </div>
 
           <nav
@@ -755,6 +823,48 @@ export function App() {
           )}
         </div>
       </header>
+
+      {openedTemplateName && !templateBannerDismissed && (
+        <div
+          role="status"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-amber-500/40 bg-amber-500/10 px-5 py-2 text-xs text-amber-100"
+        >
+          <span>
+            Opened Template{" "}
+            <span className="font-semibold">{openedTemplateName}</span> — map
+            Org Connections and run Refresh All to load data.
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={discoveringOrgs}
+              onClick={() => {
+                setActiveView("queries");
+                void handleDiscoverOrgs();
+              }}
+              className="rounded border border-amber-400/50 bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-medium text-amber-100 hover:bg-amber-500/30 disabled:opacity-40"
+            >
+              Map Org Connections
+            </button>
+            <button
+              type="button"
+              disabled={running || snapshot.queries.length === 0}
+              onClick={() => void handleRefreshAll()}
+              className="rounded border border-sky-400/50 bg-sky-500/20 px-2.5 py-0.5 text-[11px] font-medium text-sky-100 hover:bg-sky-500/30 disabled:opacity-40"
+            >
+              Refresh All Now
+            </button>
+            <button
+              type="button"
+              aria-label="Dismiss template banner"
+              onClick={() => setTemplateBannerDismissed(true)}
+              className="rounded px-1.5 py-0.5 text-amber-200 hover:bg-amber-500/20"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
 
       {(workbookNotice || workbookError) && (
         <div

@@ -9,7 +9,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::data_model::Relationship;
-use crate::duckdb_loader::quote_ident;
+use crate::duckdb_loader::{create_empty_table, quote_ident};
 use crate::reporting::Report;
 use crate::sf_cli::{discover_sf_orgs, CliRunner, DiscoveredSfOrg};
 use crate::{
@@ -45,6 +45,20 @@ impl From<&OrgConnection> for SavedOrgConnection {
     }
 }
 
+impl SavedOrgConnection {
+    fn scrubbed_from(conn: &OrgConnection) -> Self {
+        Self {
+            id: conn.id.clone(),
+            name: conn.name.clone(),
+            org_id: String::new(),
+            instance_url: String::new(),
+            username: String::new(),
+            api_version: conn.api_version.clone(),
+            is_sandbox: conn.is_sandbox,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedDatasetManifest {
@@ -56,6 +70,8 @@ pub struct SavedDatasetManifest {
 #[serde(rename_all = "camelCase")]
 pub struct WorkbookManifest {
     pub format_version: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_template: bool,
     #[serde(default)]
     pub org_connections: Vec<SavedOrgConnection>,
     #[serde(default)]
@@ -101,6 +117,10 @@ impl WorkbookFileStatus {
 #[serde(rename_all = "camelCase")]
 pub struct WorkbookOpenResult {
     pub status: WorkbookFileStatus,
+    #[serde(default)]
+    pub is_template: bool,
+    #[serde(default)]
+    pub template_name: Option<String>,
     pub matched_org_count: usize,
     pub unauthenticated_org_count: usize,
 }
@@ -170,10 +190,33 @@ fn validate_archive_parquet_path(rel_path: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArchiveMode {
+    Workbook,
+    Template,
+}
+
 pub(crate) fn save_workbook_to_path(
     session: &WorkbookSession,
     target_path: &Path,
 ) -> Result<WorkbookFileStatus, CoreError> {
+    write_archive_to_path(session, target_path, ArchiveMode::Workbook)
+}
+
+pub(crate) fn export_template_to_path(
+    session: &WorkbookSession,
+    target_path: &Path,
+) -> Result<WorkbookFileStatus, CoreError> {
+    write_archive_to_path(session, target_path, ArchiveMode::Template)
+}
+
+fn write_archive_to_path(
+    session: &WorkbookSession,
+    target_path: &Path,
+    mode: ArchiveMode,
+) -> Result<WorkbookFileStatus, CoreError> {
+    let is_template = mode == ArchiveMode::Template;
+
     if let Some(parent) = target_path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).map_err(|err| {
@@ -185,13 +228,6 @@ pub(crate) fn save_workbook_to_path(
         }
     }
 
-    let work_dir = TempWorkDir::new("soql-bi-save")?;
-
-    let mut dataset_manifests: Vec<SavedDatasetManifest> =
-        Vec::with_capacity(session.datasets.len());
-    let mut exported_files: Vec<(String, PathBuf)> = Vec::new();
-    let mut used_stems: HashSet<String> = HashSet::new();
-
     // Preserve Query and Dataset ordering deterministically in the saved manifest.
     let ordered_datasets: Vec<&StoredDataset> = session
         .dataset_order
@@ -199,52 +235,83 @@ pub(crate) fn save_workbook_to_path(
         .filter_map(|id| session.datasets.get(id))
         .collect();
 
-    for stored in ordered_datasets {
-        if stored.summary.columns.is_empty() {
-            dataset_manifests.push(SavedDatasetManifest {
-                summary: stored.summary.clone(),
-                parquet_path: None,
-            });
-            continue;
+    let (_work_dir, dataset_manifests, exported_files) = match mode {
+        ArchiveMode::Template => {
+            let manifests = ordered_datasets
+                .into_iter()
+                .map(|stored| {
+                    let mut template_summary = stored.summary.clone();
+                    template_summary.row_count = 0;
+                    SavedDatasetManifest {
+                        summary: template_summary,
+                        parquet_path: None,
+                    }
+                })
+                .collect();
+            (None, manifests, Vec::new())
         }
+        ArchiveMode::Workbook => {
+            let work_dir = TempWorkDir::new("soql-bi-save")?;
+            let mut manifests = Vec::with_capacity(ordered_datasets.len());
+            let mut files: Vec<(String, PathBuf)> = Vec::new();
+            let mut used_stems: HashSet<String> = HashSet::new();
 
-        let base_stem = sanitize_parquet_stem(&stored.summary.id);
-        let mut stem = base_stem.clone();
-        let mut suffix = 2usize;
-        while !used_stems.insert(stem.clone()) {
-            stem = format!("{base_stem}_{suffix}");
-            suffix += 1;
+            for stored in ordered_datasets {
+                if stored.summary.columns.is_empty() {
+                    manifests.push(SavedDatasetManifest {
+                        summary: stored.summary.clone(),
+                        parquet_path: None,
+                    });
+                    continue;
+                }
+
+                let base_stem = sanitize_parquet_stem(&stored.summary.id);
+                let mut stem = base_stem.clone();
+                let mut suffix = 2usize;
+                while !used_stems.insert(stem.clone()) {
+                    stem = format!("{base_stem}_{suffix}");
+                    suffix += 1;
+                }
+
+                let file_name = format!("{stem}.parquet");
+                let archive_rel_path = format!("data/{file_name}");
+                let temp_parquet = work_dir.path().join(&file_name);
+
+                let quoted_table = quote_ident(&stored.duckdb_table_name);
+                let escaped_out = escape_duckdb_path(&temp_parquet);
+                session
+                    .conn
+                    .execute_batch(&format!(
+                        "COPY {quoted_table} TO '{escaped_out}' (FORMAT PARQUET)"
+                    ))
+                    .map_err(CoreError::Engine)?;
+
+                manifests.push(SavedDatasetManifest {
+                    summary: stored.summary.clone(),
+                    parquet_path: Some(archive_rel_path.clone()),
+                });
+                files.push((archive_rel_path, temp_parquet));
+            }
+            (Some(work_dir), manifests, files)
         }
-
-        let file_name = format!("{stem}.parquet");
-        let archive_rel_path = format!("data/{file_name}");
-        let temp_parquet = work_dir.path().join(&file_name);
-
-        let quoted_table = quote_ident(&stored.duckdb_table_name);
-        let escaped_out = escape_duckdb_path(&temp_parquet);
-        session
-            .conn
-            .execute_batch(&format!(
-                "COPY {quoted_table} TO '{escaped_out}' (FORMAT PARQUET)"
-            ))
-            .map_err(CoreError::Engine)?;
-
-        dataset_manifests.push(SavedDatasetManifest {
-            summary: stored.summary.clone(),
-            parquet_path: Some(archive_rel_path.clone()),
-        });
-        exported_files.push((archive_rel_path, temp_parquet));
-    }
+    };
 
     let mut saved_orgs: Vec<SavedOrgConnection> = session
         .org_connections
         .values()
-        .map(SavedOrgConnection::from)
+        .map(|conn| {
+            if is_template {
+                SavedOrgConnection::scrubbed_from(conn)
+            } else {
+                SavedOrgConnection::from(conn)
+            }
+        })
         .collect();
     saved_orgs.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
 
     let manifest = WorkbookManifest {
         format_version: WORKBOOK_FORMAT_VERSION,
+        is_template,
         org_connections: saved_orgs,
         queries: session.list_queries(),
         datasets: dataset_manifests,
@@ -341,7 +408,7 @@ pub(crate) fn open_workbook_from_path(
 
     for ds_manifest in manifest.datasets {
         let table_name = format!("ds_{}", ds_manifest.summary.id.replace('-', "_"));
-        let should_register = match ds_manifest.parquet_path {
+        match ds_manifest.parquet_path {
             Some(rel_path) => {
                 validate_archive_parquet_path(&rel_path)?;
                 if !ds_manifest.summary.columns.is_empty() {
@@ -364,36 +431,45 @@ pub(crate) fn open_workbook_from_path(
 
                     hydrate_parquet_table(&session.conn, &table_name, &temp_parquet)?;
                 }
-                true
             }
             None => {
-                if !ds_manifest.summary.columns.is_empty() && ds_manifest.summary.row_count > 0 {
-                    return Err(CoreError::InvalidWorkbook(format!(
-                        "Dataset `{}` declares {} rows but has no Parquet entry",
-                        ds_manifest.summary.name, ds_manifest.summary.row_count
-                    )));
+                if !ds_manifest.summary.columns.is_empty() {
+                    if ds_manifest.summary.row_count > 0 {
+                        return Err(CoreError::InvalidWorkbook(format!(
+                            "Dataset `{}` declares {} rows but has no Parquet entry",
+                            ds_manifest.summary.name, ds_manifest.summary.row_count
+                        )));
+                    }
+                    create_empty_table(&session.conn, &table_name, &ds_manifest.summary.columns)?;
                 }
-                ds_manifest.summary.columns.is_empty()
             }
-        };
-
-        if should_register {
-            if !session.datasets.contains_key(&ds_manifest.summary.id) {
-                session.dataset_order.push(ds_manifest.summary.id.clone());
-            }
-            session.datasets.insert(
-                ds_manifest.summary.id.clone(),
-                StoredDataset {
-                    summary: ds_manifest.summary,
-                    duckdb_table_name: table_name,
-                },
-            );
         }
+
+        if !session.datasets.contains_key(&ds_manifest.summary.id) {
+            session.dataset_order.push(ds_manifest.summary.id.clone());
+        }
+        session.datasets.insert(
+            ds_manifest.summary.id.clone(),
+            StoredDataset {
+                summary: ds_manifest.summary,
+                duckdb_table_name: table_name,
+            },
+        );
     }
 
     // Match Org Connections by Salesforce `orgId` against locally connected `sf` CLI orgs.
-    // Failure to run `sf` CLI offline must never prevent opening a Workbook.
-    let local_orgs: Vec<DiscoveredSfOrg> = discover_sf_orgs(cli).unwrap_or_default();
+    // Templates skip auto-matching completely (all Org Connection stubs start Unauthenticated
+    // without spawning `sf org list`). Failure to run `sf` CLI offline never prevents opening.
+    let should_match_orgs = !manifest.is_template
+        && manifest
+            .org_connections
+            .iter()
+            .any(|c| !c.org_id.trim().is_empty());
+    let local_orgs: Vec<DiscoveredSfOrg> = if should_match_orgs {
+        discover_sf_orgs(cli).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let match_outcome = match_org_connections(manifest.org_connections, &local_orgs);
 
     for conn in match_outcome.connections {
@@ -407,10 +483,20 @@ pub(crate) fn open_workbook_from_path(
     }
     session.relationships = manifest.relationships;
     session.reports = manifest.reports;
-    session.current_workbook_path = Some(path.to_path_buf());
+
+    let (status, template_name) = if manifest.is_template {
+        session.current_workbook_path = None;
+        let opened_name = WorkbookFileStatus::from_path(Some(path)).name;
+        (WorkbookFileStatus::from_path(None), Some(opened_name))
+    } else {
+        session.current_workbook_path = Some(path.to_path_buf());
+        (WorkbookFileStatus::from_path(Some(path)), None)
+    };
 
     let result = WorkbookOpenResult {
-        status: WorkbookFileStatus::from_path(Some(path)),
+        status,
+        is_template: manifest.is_template,
+        template_name,
         matched_org_count: match_outcome.matched_count,
         unauthenticated_org_count: match_outcome.unauthenticated_count,
     };
@@ -460,7 +546,12 @@ fn match_org_connections(
     let mut connections = Vec::with_capacity(saved.len());
 
     for conn in saved {
-        if let Some(candidates) = by_org_id.get(conn.org_id.as_str()) {
+        let matched = if conn.org_id.trim().is_empty() {
+            None
+        } else {
+            by_org_id.get(conn.org_id.as_str())
+        };
+        if let Some(candidates) = matched {
             let best = candidates
                 .iter()
                 .copied()
