@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use duckdb::types::ValueRef;
-use duckdb::{params_from_iter, Connection};
+use duckdb::{appender_params_from_iter, Connection};
 use serde_json::{Number, Value};
 
 use crate::salesforce::DescribeField;
@@ -154,24 +154,42 @@ pub fn load_dataset_into_duckdb(
         conn.execute(&create_sql, [])?;
 
         if !dataset.rows.is_empty() {
-            let placeholders: Vec<String> = typed_cols
-                .iter()
-                .map(|(c, _)| format!("CAST(? AS {})", c.duckdb_type))
+            let load_buffer_name = format!("__soql_bi_load_buf_{}", uuid::Uuid::new_v4().simple());
+            let quoted_buffer = quote_ident(&load_buffer_name);
+            let buffer_col_defs: Vec<String> = (0..typed_cols.len())
+                .map(|i| format!("c{i} VARCHAR"))
                 .collect();
-            let insert_sql = format!(
-                "INSERT INTO {quoted_table} VALUES ({})",
-                placeholders.join(", ")
+            let create_buffer_sql = format!(
+                "CREATE TABLE {quoted_buffer} ({})",
+                buffer_col_defs.join(", ")
             );
-            let mut stmt = conn.prepare(&insert_sql)?;
+            conn.execute(&create_buffer_sql, [])?;
 
-            for row in &dataset.rows {
+            {
+                let mut appender = conn.appender(&load_buffer_name)?;
                 let mut params: Vec<Option<String>> = Vec::with_capacity(typed_cols.len());
-                for (col, duck_type) in &typed_cols {
-                    let cell = row.get(&col.name).unwrap_or(&Value::Null);
-                    params.push(format_param_for_duckdb(cell, duck_type));
+                for row in &dataset.rows {
+                    params.clear();
+                    for (col, duck_type) in &typed_cols {
+                        let cell = row.get(&col.name).unwrap_or(&Value::Null);
+                        params.push(format_param_for_duckdb(cell, duck_type));
+                    }
+                    appender.append_row(appender_params_from_iter(params.iter()))?;
                 }
-                stmt.execute(params_from_iter(params.iter()))?;
+                appender.flush()?;
             }
+
+            let cast_exprs: Vec<String> = typed_cols
+                .iter()
+                .enumerate()
+                .map(|(i, (c, _))| format!("CAST(c{i} AS {})", c.duckdb_type))
+                .collect();
+            let bulk_insert_sql = format!(
+                "INSERT INTO {quoted_table} SELECT {} FROM {quoted_buffer}",
+                cast_exprs.join(", ")
+            );
+            conn.execute(&bulk_insert_sql, [])?;
+            conn.execute(&format!("DROP TABLE {quoted_buffer}"), [])?;
         }
         Ok(())
     })();

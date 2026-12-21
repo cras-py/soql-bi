@@ -61,3 +61,7 @@ _Avoid_: Filter widget, global filter, filter tile
 **Visual**:
 An individual chart, table, matrix, or KPI card placed on a **Page** that queries the **Data Model** and participates in cross-filtering.
 _Avoid_: Widget, tile, chart
+
+**Visual Filter**:
+A persistent filter condition attached to a single **Visual** that narrows only that **Visual**'s query without affecting sibling **Visuals** or **Slicers** on the **Page**.
+_Avoid_: Local filter, chart filter, widget filter

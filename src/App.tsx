@@ -1,13 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { DataModelView } from "./components/DataModelView";
 import { DatasetPreviewTable } from "./components/DatasetPreviewTable";
-import { DerivedTablePanel } from "./components/DerivedTablePanel";
 import { DerivedTablesSidebarSection } from "./components/DerivedTablesSidebarSection";
-import { MeasureEditorModal } from "./components/MeasureEditorModal";
 import { OrgConnectionsPanel } from "./components/OrgConnectionsPanel";
 import { QueriesSidebarSection } from "./components/QueriesSidebarSection";
 import { QueryPanel } from "./components/QueryPanel";
-import { ReportView } from "./components/ReportView";
 import { OrgSchemaCache } from "./lib/orgSchemaCache";
 import { quoteSqlIdentIfNeeded } from "./lib/duckdbSqlCompletion";
 import { extractPrimarySObject } from "./lib/soqlCompletion";
@@ -73,6 +78,22 @@ import {
   type VisualInput,
   type WorkbookFileStatus,
 } from "./lib/ipc";
+
+const DerivedTablePanel = lazy(() =>
+  import("./components/DerivedTablePanel").then((m) => ({
+    default: m.DerivedTablePanel,
+  })),
+);
+const MeasureEditorModal = lazy(() =>
+  import("./components/MeasureEditorModal").then((m) => ({
+    default: m.MeasureEditorModal,
+  })),
+);
+const ReportView = lazy(() =>
+  import("./components/ReportView").then((m) => ({
+    default: m.ReportView,
+  })),
+);
 
 type HealthState =
   | { status: "loading" }
@@ -1234,45 +1255,61 @@ export function App() {
                 onDeleteMeasure={handleDeleteMeasure}
               />
             ) : (
-              <ReportView
-                reports={reports}
-                datasets={snapshot.datasets}
-                measures={measures}
-                warnings={snapshot.warnings}
-                dataVersion={dataVersion}
-                pageFiltersByKey={pageFiltersByKey}
-                onChangePageFilters={setPageFiltersByKey}
-                onCreateReport={handleCreateReport}
-                onDeleteReport={handleDeleteReport}
-                onCreatePage={handleCreatePage}
-                onDeletePage={handleDeletePage}
-                onSaveVisual={handleSaveVisual}
-                onDeleteVisual={handleDeleteVisual}
-                onReorderVisuals={handleReorderVisuals}
-                onSaveSlicer={handleSaveSlicer}
-                onDeleteSlicer={handleDeleteSlicer}
-                onClearPageSlicers={handleClearPageSlicers}
-                onNewMeasure={handleOpenNewMeasure}
-                onEditMeasure={handleOpenEditMeasure}
-              />
+              <Suspense
+                fallback={
+                  <div className="flex flex-1 items-center justify-center text-xs text-slate-400">
+                    Loading Report builder…
+                  </div>
+                }
+              >
+                <ReportView
+                  reports={reports}
+                  datasets={snapshot.datasets}
+                  measures={measures}
+                  warnings={snapshot.warnings}
+                  dataVersion={dataVersion}
+                  pageFiltersByKey={pageFiltersByKey}
+                  onChangePageFilters={setPageFiltersByKey}
+                  onCreateReport={handleCreateReport}
+                  onDeleteReport={handleDeleteReport}
+                  onCreatePage={handleCreatePage}
+                  onDeletePage={handleDeletePage}
+                  onSaveVisual={handleSaveVisual}
+                  onDeleteVisual={handleDeleteVisual}
+                  onReorderVisuals={handleReorderVisuals}
+                  onSaveSlicer={handleSaveSlicer}
+                  onDeleteSlicer={handleDeleteSlicer}
+                  onClearPageSlicers={handleClearPageSlicers}
+                  onNewMeasure={handleOpenNewMeasure}
+                  onEditMeasure={handleOpenEditMeasure}
+                />
+              </Suspense>
             )}
           </div>
         ) : (
           <main className="flex min-w-0 flex-1 flex-col gap-4 overflow-hidden p-5">
             {editorMode === "derived-table" ? (
-              <DerivedTablePanel
-                activeDerivedTableId={selectedDerivedTableId}
-                name={derivedTableName}
-                sql={derivedTableSql}
-                datasets={snapshot.datasets}
-                activeSummary={activeDerivedSummary}
-                lastDriftError={activeDerivedTable?.lastError ?? null}
-                saving={savingDerivedTable}
-                error={derivedTableError}
-                onChangeName={setDerivedTableName}
-                onChangeSql={setDerivedTableSql}
-                onSaveAndRun={() => void handleSaveDerivedTable()}
-              />
+              <Suspense
+                fallback={
+                  <div className="flex h-44 items-center justify-center rounded-xl border border-slate-800 bg-slate-900/40 text-xs text-slate-400">
+                    Loading Derived Table editor…
+                  </div>
+                }
+              >
+                <DerivedTablePanel
+                  activeDerivedTableId={selectedDerivedTableId}
+                  name={derivedTableName}
+                  sql={derivedTableSql}
+                  datasets={snapshot.datasets}
+                  activeSummary={activeDerivedSummary}
+                  lastDriftError={activeDerivedTable?.lastError ?? null}
+                  saving={savingDerivedTable}
+                  error={derivedTableError}
+                  onChangeName={setDerivedTableName}
+                  onChangeSql={setDerivedTableSql}
+                  onSaveAndRun={() => void handleSaveDerivedTable()}
+                />
+              </Suspense>
             ) : (
               <QueryPanel
                 orgConnections={orgConnections}
@@ -1319,16 +1356,20 @@ export function App() {
         )}
       </div>
 
-      <MeasureEditorModal
-        open={measureModalOpen}
-        editingMeasure={editingMeasure}
-        initialDatasetId={measureInitialDatasetId}
-        datasets={snapshot.datasets}
-        measures={measures}
-        onClose={() => setMeasureModalOpen(false)}
-        onSave={handleSaveMeasure}
-        onDelete={handleDeleteMeasure}
-      />
+      {measureModalOpen && (
+        <Suspense fallback={null}>
+          <MeasureEditorModal
+            open={measureModalOpen}
+            editingMeasure={editingMeasure}
+            initialDatasetId={measureInitialDatasetId}
+            datasets={snapshot.datasets}
+            measures={measures}
+            onClose={() => setMeasureModalOpen(false)}
+            onSave={handleSaveMeasure}
+            onDelete={handleDeleteMeasure}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

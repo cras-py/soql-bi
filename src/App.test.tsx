@@ -44,6 +44,8 @@ function mockIpc(overrides: Record<string, IpcHandler> = {}) {
   });
 }
 
+const LAZY_PANEL_TIMEOUT = { timeout: 5000 };
+
 describe("App shell, SOQL query workflow, and Data Model", () => {
   beforeEach(() => {
     invokeMock.mockReset();
@@ -480,7 +482,11 @@ describe("App shell, SOQL query workflow, and Data Model", () => {
     fireEvent.click(await screen.findByRole("button", { name: /reports \(1\)/i }));
 
     expect(
-      await screen.findByText("SUM(Amount) by StageName"),
+      await screen.findByText(
+        "SUM(Amount) by StageName",
+        {},
+        LAZY_PANEL_TIMEOUT,
+      ),
     ).toBeInTheDocument();
     expect(visualQueryCalls).toBe(1);
 
@@ -960,7 +966,11 @@ describe("App shell, SOQL query workflow, and Data Model", () => {
     });
     fireEvent.click(newBtn);
 
-    const nameInput = await screen.findByLabelText("Derived Table Name");
+    const nameInput = await screen.findByLabelText(
+      "Derived Table Name",
+      {},
+      LAZY_PANEL_TIMEOUT,
+    );
 
     // Validation error renders cleanly in an alert banner
     fireEvent.change(nameInput, { target: { value: "BrokenSQL" } });
@@ -1150,7 +1160,11 @@ describe("App shell, SOQL query workflow, and Data Model", () => {
       await screen.findByRole("button", { name: "+ New Measure" }),
     );
 
-    const nameInput = await screen.findByLabelText("Measure Name");
+    const nameInput = await screen.findByLabelText(
+      "Measure Name",
+      {},
+      LAZY_PANEL_TIMEOUT,
+    );
     fireEvent.change(nameInput, { target: { value: "Win Rate" } });
 
     // Click column quick-insert chip to populate expression
