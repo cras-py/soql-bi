@@ -1,19 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DataModelView } from "./components/DataModelView";
 import { DatasetPreviewTable } from "./components/DatasetPreviewTable";
+import { DerivedTablePanel } from "./components/DerivedTablePanel";
+import { DerivedTablesSidebarSection } from "./components/DerivedTablesSidebarSection";
 import { OrgConnectionsPanel } from "./components/OrgConnectionsPanel";
 import { QueriesSidebarSection } from "./components/QueriesSidebarSection";
 import { QueryPanel } from "./components/QueryPanel";
 import { ReportView } from "./components/ReportView";
 import { OrgSchemaCache } from "./lib/orgSchemaCache";
+import { quoteSqlIdentIfNeeded } from "./lib/duckdbSqlCompletion";
 import { extractPrimarySObject } from "./lib/soqlCompletion";
 import {
   cancelQuery,
+  createDerivedTable,
   createPage,
   createQuery,
   createRelationship,
   createReport,
   DEFAULT_MAX_ROWS,
+  deleteDerivedTable,
   deletePage,
   deleteQuery,
   deleteRelationship,
@@ -36,15 +41,18 @@ import {
   previewDataset,
   refreshAllDatasets,
   refreshDataset,
+  refreshDerivedTable,
   remapOrgConnection,
   reorderVisuals,
   saveVisual,
   saveWorkbook,
+  updateDerivedTable,
   updateQuery,
   updateRelationship,
   type CrossFilter,
   type DataModelSnapshot,
   type DatasetPreview,
+  type DerivedTableDefinition,
   type DiscoveredSfOrg,
   type EngineHealth,
   type OrgConnection,
@@ -62,12 +70,15 @@ type HealthState =
   | { status: "error"; message: string };
 
 type WorkbookView = "queries" | "data-model" | "reports";
+type EditorMode = "query" | "derived-table";
 
 const PREVIEW_PAGE_SIZE = 100;
 const DEFAULT_SOQL = "SELECT Id, Name FROM Account LIMIT 50";
+const DEFAULT_DERIVED_SQL = "SELECT *\nFROM ";
 
 const EMPTY_SNAPSHOT: DataModelSnapshot = {
   queries: [],
+  derivedTables: [],
   datasets: [],
   relationships: [],
   warnings: [],
@@ -112,10 +123,21 @@ export function App() {
   const [orgError, setOrgError] = useState<string | null>(null);
 
   const [snapshot, setSnapshot] = useState<DataModelSnapshot>(EMPTY_SNAPSHOT);
+  const [editorMode, setEditorMode] = useState<EditorMode>("query");
   const [selectedQueryId, setSelectedQueryId] = useState<string | null>(null);
   const [datasetName, setDatasetName] = useState("Accounts");
   const [soql, setSoql] = useState(DEFAULT_SOQL);
   const [maxRowsInput, setMaxRowsInput] = useState(String(DEFAULT_MAX_ROWS));
+  const [selectedDerivedTableId, setSelectedDerivedTableId] = useState<
+    string | null
+  >(null);
+  const [derivedTableName, setDerivedTableName] = useState("Derived Table 1");
+  const [derivedTableSql, setDerivedTableSql] = useState(DEFAULT_DERIVED_SQL);
+  const [savingDerivedTable, setSavingDerivedTable] = useState(false);
+  const savingDerivedTableRef = useRef(false);
+  const [derivedTableError, setDerivedTableError] = useState<string | null>(
+    null,
+  );
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<QueryProgress | null>(null);
   const [queryError, setQueryError] = useState<string | null>(null);
@@ -282,6 +304,8 @@ export function App() {
   };
 
   const handleNewQuery = () => {
+    setEditorMode("query");
+    setSelectedDerivedTableId(null);
     setSelectedQueryId(null);
     setDatasetName(`Query ${snapshot.queries.length + 1}`);
     setSoql(DEFAULT_SOQL);
@@ -289,6 +313,117 @@ export function App() {
     setPreview(null);
     setQueryError(null);
     setActiveView("queries");
+  };
+
+  const handleNewDerivedTable = () => {
+    const existingCount = snapshot.derivedTables?.length ?? 0;
+    const firstDataset = snapshot.datasets.find((d) => d.columns.length > 0);
+    const starterSql = firstDataset
+      ? `SELECT *\nFROM ${quoteSqlIdentIfNeeded(firstDataset.name)}\nLIMIT 100`
+      : DEFAULT_DERIVED_SQL;
+    setEditorMode("derived-table");
+    setSelectedQueryId(null);
+    setSelectedDerivedTableId(null);
+    setDerivedTableName(`Derived Table ${existingCount + 1}`);
+    setDerivedTableSql(starterSql);
+    setDerivedTableError(null);
+    setPreview(null);
+    setActiveView("queries");
+  };
+
+  const handleSelectDerivedTable = useCallback(
+    async (dt: DerivedTableDefinition) => {
+      setEditorMode("derived-table");
+      setSelectedQueryId(null);
+      setSelectedDerivedTableId(dt.id);
+      setDerivedTableName(dt.name);
+      setDerivedTableSql(dt.sql);
+      setDerivedTableError(null);
+      setActiveView("queries");
+
+      if (snapshot.datasets.some((d) => d.id === dt.id)) {
+        await loadPreview(dt.id, 0);
+      } else {
+        setPreview(null);
+      }
+    },
+    [snapshot.datasets, loadPreview],
+  );
+
+  const handleSaveDerivedTable = useCallback(async () => {
+    if (savingDerivedTableRef.current || savingDerivedTable || running) return;
+    savingDerivedTableRef.current = true;
+    setDerivedTableError(null);
+    setSavingDerivedTable(true);
+    try {
+      const input = { name: derivedTableName, sql: derivedTableSql };
+      const result = selectedDerivedTableId
+        ? await updateDerivedTable(selectedDerivedTableId, input)
+        : await createDerivedTable(input);
+      setSelectedDerivedTableId(result.definition.id);
+      setDerivedTableName(result.definition.name);
+      setDerivedTableSql(result.definition.sql);
+      setDataVersion((v) => v + 1);
+      await syncSnapshot();
+      await loadPreview(result.summary.id, 0);
+    } catch (err) {
+      setDerivedTableError(errorMessage(err));
+    } finally {
+      savingDerivedTableRef.current = false;
+      setSavingDerivedTable(false);
+    }
+  }, [
+    savingDerivedTable,
+    running,
+    derivedTableName,
+    derivedTableSql,
+    selectedDerivedTableId,
+    syncSnapshot,
+    loadPreview,
+  ]);
+
+  const handleRefreshDerivedTable = async (derivedTableId: string) => {
+    if (savingDerivedTableRef.current || savingDerivedTable || running) return;
+    savingDerivedTableRef.current = true;
+    setDerivedTableError(null);
+    setSavingDerivedTable(true);
+    try {
+      await refreshDerivedTable(derivedTableId);
+      setDataVersion((v) => v + 1);
+      const nextSnap = await syncSnapshot();
+      const activePreviewId =
+        preview?.dataset.id ??
+        (selectedDerivedTableId === derivedTableId ? derivedTableId : null);
+      if (
+        activePreviewId &&
+        nextSnap.datasets.some((d) => d.id === activePreviewId)
+      ) {
+        await loadPreview(activePreviewId, 0);
+      }
+    } catch (err) {
+      setDerivedTableError(errorMessage(err));
+    } finally {
+      savingDerivedTableRef.current = false;
+      setSavingDerivedTable(false);
+    }
+  };
+
+  const handleDeleteDerivedTable = async (derivedTableId: string) => {
+    setDerivedTableError(null);
+    try {
+      await deleteDerivedTable(derivedTableId);
+      if (selectedDerivedTableId === derivedTableId) {
+        setSelectedDerivedTableId(null);
+        setEditorMode("query");
+      }
+      if (preview?.dataset.id === derivedTableId) {
+        setPreview(null);
+      }
+      await syncSnapshot();
+      setDataVersion((v) => v + 1);
+    } catch (err) {
+      setDerivedTableError(errorMessage(err));
+    }
   };
 
   const handleSaveQuery = async () => {
@@ -361,11 +496,16 @@ export function App() {
 
   const handleRefreshSingle = async (queryId: string) => {
     await runTrackedOperation(async (runId) => {
-      const summary = await refreshDataset(runId, queryId);
+      await refreshDataset(runId, queryId);
       setDataVersion((v) => v + 1);
-      await syncSnapshot();
-      if (selectedQueryId === queryId || preview?.dataset.id === queryId) {
-        await loadPreview(summary.id, 0);
+      const nextSnap = await syncSnapshot();
+      const activePreviewId =
+        preview?.dataset.id ?? (selectedQueryId === queryId ? queryId : null);
+      if (
+        activePreviewId &&
+        nextSnap.datasets.some((d) => d.id === activePreviewId)
+      ) {
+        await loadPreview(activePreviewId, 0);
       }
     });
   };
@@ -375,7 +515,7 @@ export function App() {
     await runTrackedOperation(async (runId) => {
       const outcome = await refreshAllDatasets(runId);
       setDataVersion((v) => v + 1);
-      await syncSnapshot();
+      const nextSnap = await syncSnapshot();
       if (outcome.failures.length > 0) {
         setQueryError(
           outcome.failures
@@ -385,10 +525,14 @@ export function App() {
       } else {
         setTemplateBannerDismissed(true);
       }
-      const activePreviewId = preview?.dataset.id ?? selectedQueryId;
+      const activePreviewId =
+        preview?.dataset.id ??
+        (editorMode === "derived-table"
+          ? selectedDerivedTableId
+          : selectedQueryId);
       if (
         activePreviewId &&
-        outcome.refreshed.some((d) => d.id === activePreviewId)
+        nextSnap.datasets.some((d) => d.id === activePreviewId)
       ) {
         await loadPreview(activePreviewId, 0);
       }
@@ -506,7 +650,10 @@ export function App() {
       schemaCacheRef.current?.clear();
       setPageFiltersByKey({});
       setPreview(null);
+      setEditorMode("query");
       setSelectedQueryId(null);
+      setSelectedDerivedTableId(null);
+      setDerivedTableError(null);
       setQueryError(null);
       setOrgError(null);
 
@@ -563,8 +710,13 @@ export function App() {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "F5" && activeView === "queries") {
+        if (event.defaultPrevented) return;
         event.preventDefault();
-        void handleRunQuery();
+        if (editorMode === "derived-table") {
+          void handleSaveDerivedTable();
+        } else {
+          void handleRunQuery();
+        }
       } else if (
         (event.metaKey || event.ctrlKey) &&
         !event.altKey &&
@@ -583,7 +735,14 @@ export function App() {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleRunQuery, handleSaveWorkbook, handleOpenWorkbook, activeView]);
+  }, [
+    handleRunQuery,
+    handleSaveDerivedTable,
+    handleSaveWorkbook,
+    handleOpenWorkbook,
+    activeView,
+    editorMode,
+  ]);
 
   const handleCancelQuery = async () => {
     const runId = activeRunIdRef.current;
@@ -596,6 +755,8 @@ export function App() {
   };
 
   const handleSelectQuery = async (query: QueryDefinition) => {
+    setEditorMode("query");
+    setSelectedDerivedTableId(null);
     setSelectedQueryId(query.id);
     setDatasetName(query.name);
     setSoql(query.soql);
@@ -686,8 +847,15 @@ export function App() {
     await syncReports();
   };
 
-  const relationshipWarningCount = snapshot.warnings.filter(
-    (w) => w.targetKind === "relationship",
+  const derivedTables = snapshot.derivedTables ?? [];
+  const activeDerivedTable =
+    derivedTables.find((d) => d.id === selectedDerivedTableId) ?? null;
+  const activeDerivedSummary =
+    snapshot.datasets.find((d) => d.id === selectedDerivedTableId) ?? null;
+
+  const modelWarningCount = snapshot.warnings.filter(
+    (w) =>
+      w.targetKind === "relationship" || w.targetKind === "derivedTable",
   ).length;
   const visualWarningCount = snapshot.warnings.filter(
     (w) => w.targetKind === "visual",
@@ -776,9 +944,9 @@ export function App() {
               }`}
             >
               Data Model ({snapshot.relationships.length})
-              {relationshipWarningCount > 0 && (
+              {modelWarningCount > 0 && (
                 <span className="rounded-full bg-amber-400 px-1.5 text-[10px] font-bold text-slate-950">
-                  {relationshipWarningCount}
+                  {modelWarningCount}
                 </span>
               )}
             </button>
@@ -907,7 +1075,7 @@ export function App() {
           <QueriesSidebarSection
             queries={snapshot.queries}
             datasets={snapshot.datasets}
-            selectedQueryId={selectedQueryId}
+            selectedQueryId={editorMode === "query" ? selectedQueryId : null}
             warnings={snapshot.warnings}
             queryLimitWarning={snapshot.queryLimitWarning}
             busy={running}
@@ -916,6 +1084,19 @@ export function App() {
             onRefreshQuery={handleRefreshSingle}
             onRefreshAll={handleRefreshAll}
             onDeleteQuery={handleDeleteQuery}
+          />
+
+          <DerivedTablesSidebarSection
+            derivedTables={derivedTables}
+            datasets={snapshot.datasets}
+            selectedDerivedTableId={
+              editorMode === "derived-table" ? selectedDerivedTableId : null
+            }
+            busy={running || savingDerivedTable}
+            onNewDerivedTable={handleNewDerivedTable}
+            onSelectDerivedTable={(dt) => void handleSelectDerivedTable(dt)}
+            onRefreshDerivedTable={(id) => void handleRefreshDerivedTable(id)}
+            onDeleteDerivedTable={(id) => void handleDeleteDerivedTable(id)}
           />
         </aside>
 
@@ -961,6 +1142,13 @@ export function App() {
                 onCreateRelationship={handleCreateRelationship}
                 onUpdateRelationship={handleUpdateRelationship}
                 onDeleteRelationship={handleDeleteRelationship}
+                onNewDerivedTable={handleNewDerivedTable}
+                onEditDerivedTable={(id) => {
+                  const found = derivedTables.find((d) => d.id === id);
+                  if (found) {
+                    void handleSelectDerivedTable(found);
+                  }
+                }}
               />
             ) : (
               <ReportView
@@ -982,25 +1170,41 @@ export function App() {
           </div>
         ) : (
           <main className="flex min-w-0 flex-1 flex-col gap-4 overflow-hidden p-5">
-            <QueryPanel
-              orgConnections={orgConnections}
-              selectedOrgId={selectedOrgId}
-              schemaProvider={schemaProvider}
-              activeQueryId={selectedQueryId}
-              datasetName={datasetName}
-              soql={soql}
-              maxRowsInput={maxRowsInput}
-              running={running}
-              progress={progress}
-              error={queryError}
-              onSelectOrg={setSelectedOrgId}
-              onChangeDatasetName={setDatasetName}
-              onChangeSoql={setSoql}
-              onChangeMaxRows={setMaxRowsInput}
-              onSaveQuery={handleSaveQuery}
-              onRun={handleRunQuery}
-              onCancel={handleCancelQuery}
-            />
+            {editorMode === "derived-table" ? (
+              <DerivedTablePanel
+                activeDerivedTableId={selectedDerivedTableId}
+                name={derivedTableName}
+                sql={derivedTableSql}
+                datasets={snapshot.datasets}
+                activeSummary={activeDerivedSummary}
+                lastDriftError={activeDerivedTable?.lastError ?? null}
+                saving={savingDerivedTable}
+                error={derivedTableError}
+                onChangeName={setDerivedTableName}
+                onChangeSql={setDerivedTableSql}
+                onSaveAndRun={() => void handleSaveDerivedTable()}
+              />
+            ) : (
+              <QueryPanel
+                orgConnections={orgConnections}
+                selectedOrgId={selectedOrgId}
+                schemaProvider={schemaProvider}
+                activeQueryId={selectedQueryId}
+                datasetName={datasetName}
+                soql={soql}
+                maxRowsInput={maxRowsInput}
+                running={running}
+                progress={progress}
+                error={queryError}
+                onSelectOrg={setSelectedOrgId}
+                onChangeDatasetName={setDatasetName}
+                onChangeSoql={setSoql}
+                onChangeMaxRows={setMaxRowsInput}
+                onSaveQuery={handleSaveQuery}
+                onRun={handleRunQuery}
+                onCancel={handleCancelQuery}
+              />
+            )}
 
             {preview ? (
               <DatasetPreviewTable

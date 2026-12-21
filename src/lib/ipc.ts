@@ -93,6 +93,24 @@ export interface DatasetSummary {
   maxRows: number;
   rowCount: number;
   columns: DatasetColumn[];
+  isDerived?: boolean;
+}
+
+export interface DerivedTableDefinition {
+  id: string;
+  name: string;
+  sql: string;
+  lastError?: string | null;
+}
+
+export interface SaveDerivedTableInput {
+  name: string;
+  sql: string;
+}
+
+export interface DerivedTableSaveResult {
+  definition: DerivedTableDefinition;
+  summary: DatasetSummary;
 }
 
 export interface DatasetPreview {
@@ -121,7 +139,7 @@ export interface RelationshipInput {
   filterDirection: FilterDirection;
 }
 
-export type BrokenReferenceKind = "relationship" | "visual";
+export type BrokenReferenceKind = "relationship" | "visual" | "derivedTable";
 
 export interface SchemaDriftWarning {
   targetKind: BrokenReferenceKind;
@@ -146,6 +164,7 @@ export interface RefreshAllOutcome {
 
 export interface DataModelSnapshot {
   queries: QueryDefinition[];
+  derivedTables?: DerivedTableDefinition[];
   datasets: DatasetSummary[];
   relationships: Relationship[];
   warnings: SchemaDriftWarning[];
@@ -513,6 +532,36 @@ export async function updateQuery(
 
 export async function deleteQuery(queryId: string): Promise<void> {
   return invoke<void>("delete_query", { queryId });
+}
+
+export async function createDerivedTable(
+  input: SaveDerivedTableInput,
+): Promise<DerivedTableSaveResult> {
+  return invoke<DerivedTableSaveResult>("create_derived_table", { input });
+}
+
+export async function updateDerivedTable(
+  derivedTableId: string,
+  input: SaveDerivedTableInput,
+): Promise<DerivedTableSaveResult> {
+  return invoke<DerivedTableSaveResult>("update_derived_table", {
+    derivedTableId,
+    input,
+  });
+}
+
+export async function deleteDerivedTable(
+  derivedTableId: string,
+): Promise<void> {
+  return invoke<void>("delete_derived_table", { derivedTableId });
+}
+
+export async function refreshDerivedTable(
+  derivedTableId: string,
+): Promise<DerivedTableSaveResult> {
+  return invoke<DerivedTableSaveResult>("refresh_derived_table", {
+    derivedTableId,
+  });
 }
 
 export async function executeQuery(

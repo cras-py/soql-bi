@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::derived_tables::DerivedTableDefinition;
 use crate::{CoreError, DatasetSummary, QueryDefinition};
 
 pub const SOFT_QUERY_LIMIT: usize = 20;
@@ -43,6 +44,7 @@ pub struct RelationshipInput {
 pub enum BrokenReferenceKind {
     Relationship,
     Visual,
+    DerivedTable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +78,8 @@ pub struct RefreshAllOutcome {
 #[serde(rename_all = "camelCase")]
 pub struct DataModelSnapshot {
     pub queries: Vec<QueryDefinition>,
+    #[serde(default)]
+    pub derived_tables: Vec<DerivedTableDefinition>,
     pub datasets: Vec<DatasetSummary>,
     pub relationships: Vec<Relationship>,
     pub warnings: Vec<SchemaDriftWarning>,

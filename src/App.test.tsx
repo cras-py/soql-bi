@@ -832,4 +832,179 @@ describe("App shell, SOQL query workflow, and Data Model", () => {
     ).toBeInTheDocument();
     expect(pickedSavePaths).toEqual(["SharedTemplate.soqlbi"]);
   });
+
+  it("authors, previews, surfaces drift on, and deletes a DuckDB SQL Derived Table", async () => {
+    let derivedTables: Array<Record<string, unknown>> = [];
+    let datasets: Array<Record<string, unknown>> = [
+      {
+        id: "q-opp",
+        name: "Opportunities",
+        orgConnectionId: "org-1",
+        soql: "SELECT Id, Amount FROM Opportunity",
+        maxRows: 150000,
+        rowCount: 2,
+        columns: [
+          { name: "Id", duckdbType: "VARCHAR", salesforceType: "id" },
+          { name: "Amount", duckdbType: "DECIMAL(18,2)", salesforceType: "currency" },
+        ],
+      },
+    ];
+    let warnings: Array<Record<string, unknown>> = [];
+
+    mockIpc({
+      get_data_model_snapshot: () => ({
+        queries: [
+          {
+            id: "q-opp",
+            name: "Opportunities",
+            orgConnectionId: "org-1",
+            soql: "SELECT Id, Amount FROM Opportunity",
+            maxRows: 150000,
+          },
+        ],
+        derivedTables,
+        datasets,
+        relationships: [],
+        warnings,
+        queryLimitWarning: null,
+      }),
+      create_derived_table: (payload) => {
+        const input = payload?.input as { name: string; sql: string };
+        if (input.name === "BrokenSQL") {
+          throw new Error("Derived Table SQL must be a read-only SELECT or WITH query");
+        }
+        const def = {
+          id: "dt-1",
+          name: input.name,
+          sql: input.sql,
+          lastError: null as string | null,
+        };
+        const summary = {
+          id: "dt-1",
+          name: input.name,
+          orgConnectionId: "",
+          soql: "",
+          maxRows: 0,
+          rowCount: 1,
+          isDerived: true,
+          columns: [
+            { name: "TotalAmount", duckdbType: "DECIMAL(18,2)", salesforceType: null },
+          ],
+        };
+        derivedTables = [def];
+        datasets = [...datasets, summary];
+        return { definition: def, summary };
+      },
+      update_derived_table: (payload) => {
+        const input = payload?.input as { name: string; sql: string };
+        const def = {
+          id: "dt-1",
+          name: input.name,
+          sql: input.sql,
+          lastError: "Column StageName not found" as string | null,
+        };
+        const summary = {
+          id: "dt-1",
+          name: input.name,
+          orgConnectionId: "",
+          soql: "",
+          maxRows: 0,
+          rowCount: 1,
+          isDerived: true,
+          columns: [
+            { name: "TotalAmount", duckdbType: "DECIMAL(18,2)", salesforceType: null },
+          ],
+        };
+        derivedTables = [def];
+        datasets = datasets.map((d) => (d.id === "dt-1" ? summary : d));
+        warnings = [
+          {
+            targetKind: "derivedTable",
+            targetId: "dt-1",
+            datasetId: "dt-1",
+            datasetName: input.name,
+            missingColumn: "",
+            message: `Derived Table \`${input.name}\` failed to re-materialize: Column StageName not found`,
+          },
+        ];
+        return { definition: def, summary };
+      },
+      preview_dataset: (payload) => {
+        if (payload?.datasetId === "dt-1") {
+          return {
+            dataset: datasets.find((d) => d.id === "dt-1"),
+            offset: 0,
+            limit: 100,
+            rows: [["1500.00"]],
+          };
+        }
+        return {
+          dataset: datasets[0],
+          offset: 0,
+          limit: 100,
+          rows: [["0061", "1500.00"]],
+        };
+      },
+      delete_derived_table: () => {
+        derivedTables = [];
+        datasets = datasets.filter((d) => d.id !== "dt-1");
+        warnings = [];
+      },
+    });
+
+    render(<App />);
+
+    // Open new Derived Table editor from sidebar
+    const newBtn = await screen.findByRole("button", {
+      name: "New Derived Table",
+    });
+    fireEvent.click(newBtn);
+
+    const nameInput = await screen.findByLabelText("Derived Table Name");
+
+    // Validation error renders cleanly in an alert banner
+    fireEvent.change(nameInput, { target: { value: "BrokenSQL" } });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save & Materialize" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /must be a read-only SELECT or WITH query/i,
+    );
+
+    // Valid creation materializes preview and adds to sidebar
+    fireEvent.change(nameInput, { target: { value: "Won Summary" } });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save & Materialize" }),
+    );
+
+    expect(await screen.findByText("1500.00")).toBeInTheDocument();
+    expect(screen.getByText("Derived Tables (1)")).toBeInTheDocument();
+
+    // Appears in Data Model view with split badge counts, Derived badge, and Edit SQL button
+    fireEvent.click(screen.getByRole("button", { name: /Data Model/i }));
+    expect(await screen.findByText("1 Datasets")).toBeInTheDocument();
+    expect(screen.getByText("1 Derived Table")).toBeInTheDocument();
+    expect(screen.getByText("Derived")).toBeInTheDocument();
+
+    // Clicking Edit SQL opens the Derived Table editor where updates & drift banner render
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit Derived Table Won Summary" }),
+    );
+    const editNameInput = await screen.findByLabelText("Derived Table Name");
+    fireEvent.change(editNameInput, { target: { value: "Won Summary v2" } });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Update & Materialize" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /Stale after upstream refresh: Column StageName not found/i,
+    );
+
+    // Delete from sidebar removes it cleanly
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Delete Derived Table Won Summary v2",
+      }),
+    );
+    expect(await screen.findByText("Derived Tables (0)")).toBeInTheDocument();
+  });
 });

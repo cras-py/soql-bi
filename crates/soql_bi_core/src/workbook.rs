@@ -9,6 +9,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::data_model::Relationship;
+use crate::derived_tables::DerivedTableDefinition;
 use crate::duckdb_loader::{create_empty_table, quote_ident};
 use crate::reporting::Report;
 use crate::sf_cli::{discover_sf_orgs, CliRunner, DiscoveredSfOrg};
@@ -76,6 +77,8 @@ pub struct WorkbookManifest {
     pub org_connections: Vec<SavedOrgConnection>,
     #[serde(default)]
     pub queries: Vec<QueryDefinition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived_tables: Vec<DerivedTableDefinition>,
     #[serde(default)]
     pub datasets: Vec<SavedDatasetManifest>,
     #[serde(default)]
@@ -309,11 +312,23 @@ fn write_archive_to_path(
         .collect();
     saved_orgs.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
 
+    let saved_derived_tables: Vec<DerivedTableDefinition> = session
+        .list_derived_tables()
+        .into_iter()
+        .map(|mut dt| {
+            if is_template {
+                dt.last_error = None;
+            }
+            dt
+        })
+        .collect();
+
     let manifest = WorkbookManifest {
         format_version: WORKBOOK_FORMAT_VERSION,
         is_template,
         org_connections: saved_orgs,
         queries: session.list_queries(),
+        derived_tables: saved_derived_tables,
         datasets: dataset_manifests,
         relationships: session.relationships.clone(),
         reports: session.reports.clone(),
@@ -407,7 +422,12 @@ pub(crate) fn open_workbook_from_path(
     let mut session = WorkbookSession::open_in_memory()?;
 
     for ds_manifest in manifest.datasets {
-        let table_name = format!("ds_{}", ds_manifest.summary.id.replace('-', "_"));
+        let prefix = if ds_manifest.summary.is_derived {
+            "dt"
+        } else {
+            "ds"
+        };
+        let table_name = format!("{prefix}_{}", ds_manifest.summary.id.replace('-', "_"));
         match ds_manifest.parquet_path {
             Some(rel_path) => {
                 validate_archive_parquet_path(&rel_path)?;
@@ -480,6 +500,12 @@ pub(crate) fn open_workbook_from_path(
             session.query_order.push(query.id.clone());
         }
         session.queries.insert(query.id.clone(), query);
+    }
+    for dt in manifest.derived_tables {
+        if !session.derived_tables.contains_key(&dt.id) {
+            session.derived_table_order.push(dt.id.clone());
+        }
+        session.derived_tables.insert(dt.id.clone(), dt);
     }
     session.relationships = manifest.relationships;
     session.reports = manifest.reports;

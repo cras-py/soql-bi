@@ -47,17 +47,28 @@ impl DuckDbType {
             }
         }
         match upper.as_str() {
-            "BOOLEAN" => Self::Boolean,
-            "BIGINT" => Self::BigInt,
-            "DOUBLE" => Self::Double,
+            "BOOLEAN" | "BOOL" => Self::Boolean,
+            "TINYINT" | "SMALLINT" | "INTEGER" | "INT" | "INT4" | "BIGINT" | "INT8"
+            | "HUGEINT" | "UHUGEINT" | "UTINYINT" | "USMALLINT" | "UINTEGER" | "UBIGINT" => {
+                Self::BigInt
+            }
+            "FLOAT" | "FLOAT4" | "REAL" | "DOUBLE" | "FLOAT8" => Self::Double,
             "DATE" => Self::Date,
-            "TIMESTAMPTZ" => Self::TimestampTz,
+            "TIMESTAMPTZ"
+            | "TIMESTAMP"
+            | "TIMESTAMP_S"
+            | "TIMESTAMP_MS"
+            | "TIMESTAMP_NS"
+            | "TIMESTAMP WITH TIME ZONE" => Self::TimestampTz,
             _ => Self::Varchar,
         }
     }
 
     fn preview_as_varchar(&self) -> bool {
-        matches!(self, Self::Decimal { .. } | Self::Date | Self::TimestampTz)
+        matches!(
+            self,
+            Self::Varchar | Self::Decimal { .. } | Self::Date | Self::TimestampTz
+        )
     }
 
     pub fn is_numeric(&self) -> bool {

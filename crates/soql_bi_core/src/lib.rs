@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub mod data_model;
+pub mod derived_tables;
 pub mod duckdb_loader;
 pub mod join_planner;
 pub mod reporting;
@@ -20,6 +21,9 @@ pub use data_model::{
     BrokenReferenceKind, DataModelSnapshot, FilterDirection, RefreshAllOutcome, RefreshFailure,
     Relationship, RelationshipInput, SchemaDriftWarning, DEFAULT_REFRESH_CONCURRENCY,
     MAX_REFRESH_CONCURRENCY, SOFT_QUERY_LIMIT,
+};
+pub use derived_tables::{
+    DerivedTableDefinition, DerivedTableSaveResult, SaveDerivedTableInput,
 };
 pub use reporting::{
     Aggregation, ChartSeries, ChartSortBy, CrossFilter, FieldRef, GridLayout, MatrixRow,
@@ -113,6 +117,15 @@ pub enum CoreError {
 
     #[error("no destination path set for this Workbook; use Save As first")]
     NoWorkbookPath,
+
+    #[error("invalid Derived Table: {0}")]
+    InvalidDerivedTable(String),
+
+    #[error("Derived Table not found: {0}")]
+    DerivedTableNotFound(String),
+
+    #[error("{0}")]
+    DerivedTableCycle(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,6 +233,8 @@ pub struct DatasetSummary {
     pub max_rows: usize,
     pub row_count: usize,
     pub columns: Vec<DatasetColumn>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_derived: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -291,6 +306,8 @@ pub struct WorkbookSession {
     pub(crate) org_connections: HashMap<String, OrgConnection>,
     pub(crate) queries: HashMap<String, QueryDefinition>,
     pub(crate) query_order: Vec<String>,
+    pub(crate) derived_tables: HashMap<String, DerivedTableDefinition>,
+    pub(crate) derived_table_order: Vec<String>,
     pub(crate) datasets: HashMap<String, StoredDataset>,
     pub(crate) dataset_order: Vec<String>,
     pub(crate) relationships: Vec<Relationship>,
@@ -308,6 +325,8 @@ impl WorkbookSession {
             org_connections: HashMap::new(),
             queries: HashMap::new(),
             query_order: Vec::new(),
+            derived_tables: HashMap::new(),
+            derived_table_order: Vec::new(),
             datasets: HashMap::new(),
             dataset_order: Vec::new(),
             relationships: Vec::new(),
@@ -440,6 +459,21 @@ impl WorkbookSession {
 
     // --- Query management ---
 
+    fn has_table_name_conflict(&self, name: &str, exclude_id: Option<&str>) -> bool {
+        let query_conflict = self
+            .queries
+            .values()
+            .any(|q| Some(q.id.as_str()) != exclude_id && q.name.eq_ignore_ascii_case(name));
+        let derived_conflict = self
+            .derived_tables
+            .values()
+            .any(|dt| Some(dt.id.as_str()) != exclude_id && dt.name.eq_ignore_ascii_case(name));
+        let dataset_conflict = self.datasets.values().any(|d| {
+            Some(d.summary.id.as_str()) != exclude_id && d.summary.name.eq_ignore_ascii_case(name)
+        });
+        query_conflict || derived_conflict || dataset_conflict
+    }
+
     fn validate_query_input(
         &self,
         input: &SaveQueryInput,
@@ -454,13 +488,9 @@ impl WorkbookSession {
                 input.org_connection_id.clone(),
             ));
         }
-        if self
-            .queries
-            .values()
-            .any(|q| Some(q.id.as_str()) != editing_id && q.name.eq_ignore_ascii_case(&name))
-        {
+        if self.has_table_name_conflict(&name, editing_id) {
             return Err(CoreError::InvalidSoql(format!(
-                "a Query named `{name}` already exists"
+                "a Dataset or Derived Table named `{name}` already exists"
             )));
         }
 
@@ -498,6 +528,12 @@ impl WorkbookSession {
         }
         let (name, soql, max_rows) = self.validate_query_input(&input, Some(query_id))?;
 
+        let renamed = self
+            .queries
+            .get(query_id)
+            .map(|q| !q.name.eq_ignore_ascii_case(&name))
+            .unwrap_or(false);
+
         let updated = QueryDefinition {
             id: query_id.to_string(),
             name: name.clone(),
@@ -512,6 +548,10 @@ impl WorkbookSession {
             ds.summary.org_connection_id = input.org_connection_id;
             ds.summary.soql = soql;
             ds.summary.max_rows = max_rows;
+        }
+
+        if renamed {
+            self.re_materialize_derived_tables(None);
         }
 
         Ok(updated)
@@ -532,6 +572,7 @@ impl WorkbookSession {
             let _ = self.conn.execute(&drop_sql, []);
         }
 
+        self.re_materialize_derived_tables(None);
         Ok(())
     }
 
@@ -617,7 +658,7 @@ impl WorkbookSession {
         for fetched in batch.fetched {
             let qid = fetched.query_id.clone().unwrap_or_default();
             let dname = fetched.dataset_name.clone();
-            match self.store_fetched_dataset(fetched) {
+            match self.store_fetched_dataset_inner(fetched) {
                 Ok(summary) => refreshed.push(summary),
                 Err(err) => failures.push(RefreshFailure {
                     query_id: qid,
@@ -626,6 +667,8 @@ impl WorkbookSession {
                 }),
             }
         }
+
+        self.re_materialize_derived_tables(None);
 
         let warnings = self.schema_drift_warnings();
         Ok(RefreshAllOutcome {
@@ -639,6 +682,27 @@ impl WorkbookSession {
         &mut self,
         fetched: FetchedQueryData,
     ) -> Result<DatasetSummary, CoreError> {
+        let summary = self.store_fetched_dataset_inner(fetched)?;
+        self.re_materialize_derived_tables(None);
+        Ok(summary)
+    }
+
+    fn store_fetched_dataset_inner(
+        &mut self,
+        fetched: FetchedQueryData,
+    ) -> Result<DatasetSummary, CoreError> {
+        // Prevent colliding with an existing Derived Table name.
+        if self
+            .derived_tables
+            .values()
+            .any(|dt| dt.name.eq_ignore_ascii_case(&fetched.dataset_name))
+        {
+            return Err(CoreError::InvalidSoql(format!(
+                "a Derived Table named `{}` already exists",
+                fetched.dataset_name
+            )));
+        }
+
         // Prevent renaming an existing Query via Run Query to collide with another Query's name.
         if let Some(ref qid) = fetched.query_id {
             if self
@@ -666,7 +730,10 @@ impl WorkbookSession {
             .or_else(|| {
                 self.datasets
                     .values()
-                    .find(|d| d.summary.name.eq_ignore_ascii_case(&fetched.dataset_name))
+                    .find(|d| {
+                        !d.summary.is_derived
+                            && d.summary.name.eq_ignore_ascii_case(&fetched.dataset_name)
+                    })
                     .map(|d| d.summary.id.clone())
             });
 
@@ -714,6 +781,7 @@ impl WorkbookSession {
             max_rows: fetched.max_rows,
             row_count: loaded.row_count,
             columns: loaded.columns,
+            is_derived: false,
         };
 
         if !self.datasets.contains_key(&dataset_id) {
@@ -728,6 +796,263 @@ impl WorkbookSession {
         );
 
         Ok(summary)
+    }
+
+    // --- Derived Tables ---
+
+    pub fn list_derived_tables(&self) -> Vec<DerivedTableDefinition> {
+        self.derived_table_order
+            .iter()
+            .filter_map(|id| self.derived_tables.get(id).cloned())
+            .collect()
+    }
+
+    fn visible_tables_excluding(&self, excluded_id: &str) -> Vec<(String, String)> {
+        self.dataset_order
+            .iter()
+            .filter(|id| id.as_str() != excluded_id)
+            .filter_map(|id| {
+                let stored = self.datasets.get(id)?;
+                if stored.summary.columns.is_empty() {
+                    return None;
+                }
+                Some((
+                    stored.summary.name.clone(),
+                    stored.duckdb_table_name.clone(),
+                ))
+            })
+            .collect()
+    }
+
+    fn validate_derived_table_input(
+        &self,
+        input: &SaveDerivedTableInput,
+        editing_id: Option<&str>,
+    ) -> Result<(String, String), CoreError> {
+        let name = input.name.trim().to_string();
+        if name.is_empty() {
+            return Err(CoreError::InvalidDerivedTable(
+                "Derived Table name cannot be empty".into(),
+            ));
+        }
+        if self.has_table_name_conflict(&name, editing_id) {
+            return Err(CoreError::InvalidDerivedTable(format!(
+                "a Dataset or Derived Table named `{name}` already exists"
+            )));
+        }
+        let normalized_sql = derived_tables::validate_derived_table_sql(&input.sql)?;
+        Ok((name, normalized_sql))
+    }
+
+    fn materialize_and_store_derived_table(
+        &mut self,
+        def: &DerivedTableDefinition,
+    ) -> Result<DatasetSummary, CoreError> {
+        let table_name = self
+            .datasets
+            .get(&def.id)
+            .map(|d| d.duckdb_table_name.clone())
+            .unwrap_or_else(|| format!("dt_{}", def.id.replace('-', "_")));
+        let visible_owned = self.visible_tables_excluding(&def.id);
+        let visible_refs: Vec<(&str, &str)> = visible_owned
+            .iter()
+            .map(|(n, t)| (n.as_str(), t.as_str()))
+            .collect();
+        let (row_count, columns) = derived_tables::materialize_derived_table(
+            &self.conn,
+            &table_name,
+            &def.sql,
+            &visible_refs,
+        )?;
+
+        let summary = DatasetSummary {
+            id: def.id.clone(),
+            name: def.name.clone(),
+            org_connection_id: String::new(),
+            soql: String::new(),
+            max_rows: 0,
+            row_count,
+            columns,
+            is_derived: true,
+        };
+        if !self.datasets.contains_key(&def.id) {
+            self.dataset_order.push(def.id.clone());
+        }
+        self.datasets.insert(
+            def.id.clone(),
+            StoredDataset {
+                summary: summary.clone(),
+                duckdb_table_name: table_name,
+            },
+        );
+        Ok(summary)
+    }
+
+    pub fn create_derived_table(
+        &mut self,
+        input: SaveDerivedTableInput,
+    ) -> Result<DerivedTableSaveResult, CoreError> {
+        let (name, normalized_sql) = self.validate_derived_table_input(&input, None)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let candidate = DerivedTableDefinition {
+            id: id.clone(),
+            name,
+            sql: normalized_sql,
+            last_error: None,
+        };
+
+        let mut all_candidates = self.list_derived_tables();
+        all_candidates.push(candidate.clone());
+        derived_tables::topological_sort_derived_tables(&all_candidates)?;
+
+        let summary = self.materialize_and_store_derived_table(&candidate)?;
+
+        self.derived_table_order.push(id.clone());
+        self.derived_tables.insert(id, candidate.clone());
+
+        Ok(DerivedTableSaveResult {
+            definition: candidate,
+            summary,
+        })
+    }
+
+    pub fn update_derived_table(
+        &mut self,
+        derived_table_id: &str,
+        input: SaveDerivedTableInput,
+    ) -> Result<DerivedTableSaveResult, CoreError> {
+        if !self.derived_tables.contains_key(derived_table_id) {
+            return Err(CoreError::DerivedTableNotFound(derived_table_id.to_string()));
+        }
+        let (name, normalized_sql) =
+            self.validate_derived_table_input(&input, Some(derived_table_id))?;
+        let candidate = DerivedTableDefinition {
+            id: derived_table_id.to_string(),
+            name,
+            sql: normalized_sql,
+            last_error: None,
+        };
+
+        let all_candidates: Vec<DerivedTableDefinition> = self
+            .list_derived_tables()
+            .into_iter()
+            .map(|dt| {
+                if dt.id == derived_table_id {
+                    candidate.clone()
+                } else {
+                    dt
+                }
+            })
+            .collect();
+        derived_tables::topological_sort_derived_tables(&all_candidates)?;
+
+        let summary = self.materialize_and_store_derived_table(&candidate)?;
+        self.derived_tables
+            .insert(derived_table_id.to_string(), candidate.clone());
+
+        // Re-materialize any downstream Derived Tables without double-materializing this one.
+        self.re_materialize_derived_tables(Some(derived_table_id));
+
+        Ok(DerivedTableSaveResult {
+            definition: candidate,
+            summary,
+        })
+    }
+
+    pub fn delete_derived_table(&mut self, derived_table_id: &str) -> Result<(), CoreError> {
+        if self.derived_tables.remove(derived_table_id).is_none() {
+            return Err(CoreError::DerivedTableNotFound(derived_table_id.to_string()));
+        }
+        self.derived_table_order.retain(|id| id != derived_table_id);
+
+        if let Some(stored) = self.datasets.remove(derived_table_id) {
+            self.dataset_order.retain(|id| id != derived_table_id);
+            let drop_sql = format!(
+                "DROP TABLE IF EXISTS {}",
+                duckdb_loader::quote_ident(&stored.duckdb_table_name)
+            );
+            let _ = self.conn.execute(&drop_sql, []);
+        }
+
+        self.re_materialize_derived_tables(None);
+        Ok(())
+    }
+
+    pub fn refresh_derived_table(
+        &mut self,
+        derived_table_id: &str,
+    ) -> Result<DerivedTableSaveResult, CoreError> {
+        let def = self
+            .derived_tables
+            .get(derived_table_id)
+            .cloned()
+            .ok_or_else(|| CoreError::DerivedTableNotFound(derived_table_id.to_string()))?;
+        self.update_derived_table(
+            derived_table_id,
+            SaveDerivedTableInput {
+                name: def.name,
+                sql: def.sql,
+            },
+        )
+    }
+
+    /// Non-destructively re-materializes Derived Tables in topological dependency order.
+    /// Any SQL failure records `last_error` on the Derived Table and transitively flags
+    /// downstream Derived Tables as stale while preserving definitions and previous rows.
+    fn re_materialize_derived_tables(&mut self, already_fresh_id: Option<&str>) {
+        let all_defs = self.list_derived_tables();
+        if all_defs.is_empty() {
+            return;
+        }
+        let ordered_ids = match derived_tables::topological_sort_derived_tables(&all_defs) {
+            Ok(ids) => ids,
+            Err(err) => {
+                for dt in self.derived_tables.values_mut() {
+                    dt.last_error = Some(err.to_string());
+                }
+                return;
+            }
+        };
+
+        let mut failed_names: HashMap<String, String> = HashMap::new();
+
+        for dt_id in ordered_ids {
+            if already_fresh_id == Some(dt_id.as_str()) {
+                continue;
+            }
+            let Some(def) = self.derived_tables.get(&dt_id).cloned() else {
+                continue;
+            };
+
+            let failed_upstream = derived_tables::extract_referenced_table_names(&def.sql)
+                .into_iter()
+                .find_map(|ref_name| failed_names.get(&ref_name.to_lowercase()).cloned());
+
+            if let Some(upstream_name) = failed_upstream {
+                let err_msg = format!(
+                    "upstream Derived Table `{upstream_name}` failed to refresh; data is stale"
+                );
+                if let Some(stored_def) = self.derived_tables.get_mut(&dt_id) {
+                    stored_def.last_error = Some(err_msg);
+                }
+                failed_names.insert(def.name.to_lowercase(), def.name);
+                continue;
+            }
+
+            match self.materialize_and_store_derived_table(&def) {
+                Ok(_) => {
+                    if let Some(stored_def) = self.derived_tables.get_mut(&dt_id) {
+                        stored_def.last_error = None;
+                    }
+                }
+                Err(err) => {
+                    if let Some(stored_def) = self.derived_tables.get_mut(&dt_id) {
+                        stored_def.last_error = Some(err.to_string());
+                    }
+                    failed_names.insert(def.name.to_lowercase(), def.name);
+                }
+            }
+        }
     }
 
     pub fn list_datasets(&self) -> Vec<DatasetSummary> {
@@ -844,6 +1169,9 @@ impl WorkbookSession {
         warnings.extend(reporting::compute_visual_schema_drift_warnings(
             &self.reports,
             &ds_map,
+        ));
+        warnings.extend(derived_tables::compute_derived_table_drift_warnings(
+            &self.list_derived_tables(),
         ));
         warnings
     }
@@ -1057,6 +1385,7 @@ impl WorkbookSession {
     pub fn data_model_snapshot(&self) -> DataModelSnapshot {
         DataModelSnapshot {
             queries: self.list_queries(),
+            derived_tables: self.list_derived_tables(),
             datasets: self.list_datasets(),
             relationships: self.list_relationships(),
             warnings: self.schema_drift_warnings(),
