@@ -12,6 +12,7 @@ use crate::join_planner::{
 use crate::measures::{compile_measure_expression, Measure};
 use crate::{CoreError, DatasetColumn, DatasetSummary};
 
+use super::date_bucketing::sql_date_bucket_expr;
 use super::types::{Aggregation, FieldRef, NumberFormat, SortDirection, ValueField};
 
 /// Shared execution context passed to every Visual query executor.
@@ -249,12 +250,20 @@ pub(super) fn partition_by_grain<'a, T>(
         .collect()
 }
 
-pub(super) fn sql_category_expr(
+/// Builds a DuckDB category SQL expression for a `FieldRef`, applying ICU-free calendar
+/// date-hierarchy bucketing when `field.date_granularity` is set on a `DATE` or `TIMESTAMPTZ` column.
+pub(super) fn sql_field_category_expr(
     plan: &JoinPlan,
-    dataset_id: &str,
-    col_name: &str,
+    field: &FieldRef,
+    col: &DatasetColumn,
 ) -> Result<String, CoreError> {
-    let qualified = plan.qualified_column(dataset_id, col_name)?;
+    let qualified = plan.qualified_column(&field.dataset_id, &col.name)?;
+    if let Some(granularity) = field.date_granularity {
+        let col_type = DuckDbType::from_sql(&col.duckdb_type);
+        if let Some(bucketed) = sql_date_bucket_expr(&qualified, &col_type, granularity) {
+            return Ok(bucketed);
+        }
+    }
     Ok(format!("COALESCE(CAST({qualified} AS VARCHAR), '(Blank)')"))
 }
 
@@ -307,6 +316,21 @@ pub(super) fn format_field_label(
         format!("{}.{}", ds.name, col.name)
     } else {
         col.name.clone()
+    }
+}
+
+pub(super) fn format_field_ref_label(
+    ds: &DatasetSummary,
+    col: &DatasetColumn,
+    field: &FieldRef,
+    multi_dataset: bool,
+) -> String {
+    let base = format_field_label(ds, col, multi_dataset);
+    match field.date_granularity {
+        Some(granularity) if DuckDbType::from_sql(&col.duckdb_type).is_date() => {
+            format!("{base} ({})", granularity.label())
+        }
+        _ => base,
     }
 }
 

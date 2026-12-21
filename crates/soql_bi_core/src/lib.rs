@@ -28,10 +28,11 @@ pub use derived_tables::{DerivedTableDefinition, DerivedTableSaveResult, SaveDer
 pub use join_planner::{FilterPredicate, FilterSpec};
 pub use measures::{Measure, MeasureValidationResult, SaveMeasureInput};
 pub use reporting::{
-    Aggregation, CategoricalSlicerOption, ChartSeries, ChartSortBy, CrossFilter, FieldRef,
-    GridLayout, MatrixRow, MatrixValueSpec, NumberFormat, Page, PageSlicer, Report, ScatterPoint,
-    ScatterSeries, SlicerInput, SlicerMode, SlicerOptions, SlicerSelection, SortDirection,
-    ValueField, Visual, VisualConfig, VisualData, VisualInput, VisualTableColumn,
+    date_bucket_to_iso_range, Aggregation, CategoricalSlicerOption, ChartSeries, ChartSortBy,
+    CrossFilter, DateGranularity, FieldRef, GridLayout, MatrixRow, MatrixValueSpec, NumberFormat,
+    Page, PageSlicer, Report, ScatterPoint, ScatterSeries, SlicerInput, SlicerMode, SlicerOptions,
+    SlicerSelection, SortDirection, ValueField, Visual, VisualConfig, VisualData, VisualInput,
+    VisualTableColumn,
 };
 pub use sf_cli::{discover_sf_orgs, CliRunner, DiscoveredSfOrg, SystemSfCliRunner};
 pub use workbook::{

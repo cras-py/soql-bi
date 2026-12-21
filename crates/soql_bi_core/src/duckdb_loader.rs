@@ -72,6 +72,10 @@ impl DuckDbType {
     pub fn is_numeric(&self) -> bool {
         matches!(self, Self::BigInt | Self::Double | Self::Decimal { .. })
     }
+
+    pub fn is_date(&self) -> bool {
+        matches!(self, Self::Date | Self::TimestampTz)
+    }
 }
 
 #[derive(Debug, Clone)]

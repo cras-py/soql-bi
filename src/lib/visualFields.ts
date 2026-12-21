@@ -4,6 +4,7 @@ import type {
   ChartSortBy,
   DatasetColumn,
   DatasetSummary,
+  DateGranularity,
   DistributionVisualFields,
   FieldRef,
   GridLayout,
@@ -221,7 +222,7 @@ function makeCartesianDescriptor<K extends CartesianVisualKind>(
       }),
     defaultActiveWell: (cfg) => (cfg.dimension ? "values" : "dimension"),
     isCrossFilterValid: (cfg, filterField) =>
-      fieldRefMatches(cfg.dimension, filterField),
+      fieldRefMatchesWithGranularity(cfg.dimension, filterField),
     assignWell: (cfg, well, target) => {
       if (well === "dimension") {
         const shouldSortCategory =
@@ -310,7 +311,7 @@ function makeDistributionDescriptor<
       }),
     defaultActiveWell: (cfg) => (cfg.dimension ? "valueField" : "dimension"),
     isCrossFilterValid: (cfg, filterField) =>
-      fieldRefMatches(cfg.dimension, filterField),
+      fieldRefMatchesWithGranularity(cfg.dimension, filterField),
     assignWell: (cfg, well, target) => {
       const isNum = isNumericDuckDbType(target.column.duckdbType);
       if (well === "valueField") {
@@ -431,7 +432,7 @@ export const VISUAL_KIND_DESCRIPTORS: VisualKindRegistry = {
       return c.columnValues.length === 0 ? "columnValues" : "lineValues";
     },
     isCrossFilterValid: (c, filterField) =>
-      fieldRefMatches(c.dimension, filterField),
+      fieldRefMatchesWithGranularity(c.dimension, filterField),
     assignWell: (c, well, target) => {
       if (well === "dimension") {
         return {
@@ -622,7 +623,7 @@ export const VISUAL_KIND_DESCRIPTORS: VisualKindRegistry = {
     }),
     defaultActiveWell: (cfg) => (cfg.dimension ? "valueField" : "dimension"),
     isCrossFilterValid: (cfg, filterField) =>
-      fieldRefMatches(cfg.dimension, filterField),
+      fieldRefMatchesWithGranularity(cfg.dimension, filterField),
     assignWell: (cfg, well, target) => {
       const isNum = isNumericDuckDbType(target.column.duckdbType);
       if (well === "legend") {
@@ -678,7 +679,7 @@ export const VISUAL_KIND_DESCRIPTORS: VisualKindRegistry = {
       return "sizeField";
     },
     isCrossFilterValid: (s, filterField) =>
-      fieldRefMatches(s.detail ?? s.legend, filterField),
+      fieldRefMatchesWithGranularity(s.detail ?? s.legend, filterField),
     assignWell: (s, well, target) => {
       const defaultAgg = defaultAggregationForType(target.column.duckdbType);
       if (well === "detail") {
@@ -858,8 +859,8 @@ export const VISUAL_KIND_DESCRIPTORS: VisualKindRegistry = {
       return "matrixColumns";
     },
     isCrossFilterValid: (m, filterField) =>
-      m.rows.some((r) => fieldRefMatches(r, filterField)) ||
-      m.columns.some((c) => fieldRefMatches(c, filterField)),
+      m.rows.some((r) => fieldRefMatchesWithGranularity(r, filterField)) ||
+      m.columns.some((c) => fieldRefMatchesWithGranularity(c, filterField)),
     assignWell: (m, well, target) => {
       if (well === "rows") {
         return {
@@ -939,7 +940,7 @@ export const VISUAL_KIND_DESCRIPTORS: VisualKindRegistry = {
     }),
     defaultActiveWell: (c) => (c.dimension ? "valueField" : "dimension"),
     isCrossFilterValid: (c, filterField) =>
-      fieldRefMatches(c.dimension, filterField),
+      fieldRefMatchesWithGranularity(c.dimension, filterField),
     assignWell: (c, well, target) => {
       const barWell: BarWell =
         well === "valueField" ? "valueField" : "dimension";
@@ -1060,13 +1061,48 @@ export function isNumericDuckDbType(duckdbType: string): boolean {
 
 export function isDateDuckDbType(duckdbType: string): boolean {
   const upper = duckdbType.toUpperCase();
-  return upper === "DATE" || upper === "TIMESTAMPTZ";
+  return upper === "DATE" || upper.startsWith("TIMESTAMP");
 }
 
 export function defaultAggregationForType(
   duckdbType: string | null | undefined,
 ): Aggregation {
   return duckdbType && isNumericDuckDbType(duckdbType) ? "sum" : "count";
+}
+
+export const DATE_GRANULARITIES: Array<{
+  value: DateGranularity | null;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: null, label: "Raw", shortLabel: "Raw" },
+  { value: "year", label: "Year", shortLabel: "Yr" },
+  { value: "quarter", label: "Quarter", shortLabel: "Qtr" },
+  { value: "month", label: "Month", shortLabel: "Mo" },
+  { value: "week", label: "Week", shortLabel: "Wk" },
+  { value: "day", label: "Day", shortLabel: "Day" },
+];
+
+export function dateGranularityLabel(
+  granularity: DateGranularity | null | undefined,
+): string | null {
+  if (!granularity) return null;
+  const found = DATE_GRANULARITIES.find((g) => g.value === granularity);
+  return found ? found.label : null;
+}
+
+export function withDateGranularity(
+  ref: FieldRef,
+  granularity: DateGranularity | null,
+): FieldRef {
+  if (!granularity) {
+    return { datasetId: ref.datasetId, column: ref.column };
+  }
+  return {
+    datasetId: ref.datasetId,
+    column: ref.column,
+    dateGranularity: granularity,
+  };
 }
 
 export function fieldRefMatches(
@@ -1078,6 +1114,33 @@ export function fieldRefMatches(
     a.datasetId === b.datasetId &&
     a.column.toLowerCase() === b.column.toLowerCase()
   );
+}
+
+export function fieldRefMatchesWithGranularity(
+  a: FieldRef | null | undefined,
+  b: FieldRef | null | undefined,
+): boolean {
+  return (
+    fieldRefMatches(a, b) &&
+    (a?.dateGranularity ?? null) === (b?.dateGranularity ?? null)
+  );
+}
+
+export function isResolvedDateField(meta: ResolvedFieldMeta): boolean {
+  return (
+    !meta.missing &&
+    meta.duckdbType != null &&
+    isDateDuckDbType(meta.duckdbType)
+  );
+}
+
+export function resolvedDateGranularityLabel(
+  meta: ResolvedFieldMeta,
+  ref: FieldRef,
+): string | null {
+  return isResolvedDateField(meta)
+    ? dateGranularityLabel(ref.dateGranularity)
+    : null;
 }
 
 export interface ResolvedFieldMeta {

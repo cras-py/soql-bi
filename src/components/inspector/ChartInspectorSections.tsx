@@ -37,6 +37,10 @@ export function BarChartInspectorSection({
         onActivate={() => onSelectWell("dimension")}
         datasets={datasets}
         fieldRef={config.dimension}
+        allowDateGranularity
+        onChangeFieldRef={(dimension) =>
+          onUpdateConfig({ ...config, dimension })
+        }
         onRemove={() => onUpdateConfig({ ...config, dimension: null })}
       />
 
@@ -106,6 +110,10 @@ export function CartesianInspectorSection({
         onActivate={() => onSelectWell("dimension")}
         datasets={datasets}
         fieldRef={config.dimension}
+        allowDateGranularity
+        onChangeFieldRef={(dimension) =>
+          onUpdateConfig({ ...config, dimension })
+        }
         onRemove={() => onUpdateConfig({ ...config, dimension: null })}
       />
 
@@ -116,6 +124,8 @@ export function CartesianInspectorSection({
         onActivate={() => onSelectWell("legend")}
         datasets={datasets}
         fieldRef={config.legend}
+        allowDateGranularity
+        onChangeFieldRef={(legend) => onUpdateConfig({ ...config, legend })}
         onRemove={() => onUpdateConfig({ ...config, legend: null })}
       />
 
@@ -168,6 +178,10 @@ export function ComboInspectorSection({
         onActivate={() => onSelectWell("dimension")}
         datasets={datasets}
         fieldRef={config.dimension}
+        allowDateGranularity
+        onChangeFieldRef={(dimension) =>
+          onUpdateConfig({ ...config, dimension })
+        }
         onRemove={() => onUpdateConfig({ ...config, dimension: null })}
       />
 
@@ -178,6 +192,8 @@ export function ComboInspectorSection({
         onActivate={() => onSelectWell("legend")}
         datasets={datasets}
         fieldRef={config.legend}
+        allowDateGranularity
+        onChangeFieldRef={(legend) => onUpdateConfig({ ...config, legend })}
         onRemove={() => onUpdateConfig({ ...config, legend: null })}
       />
 
@@ -243,6 +259,10 @@ export function DistributionInspectorSection({
         onActivate={() => onSelectWell("dimension")}
         datasets={datasets}
         fieldRef={config.dimension}
+        allowDateGranularity
+        onChangeFieldRef={(dimension) =>
+          onUpdateConfig({ ...config, dimension })
+        }
         onRemove={() => onUpdateConfig({ ...config, dimension: null })}
       />
 
@@ -254,6 +274,8 @@ export function DistributionInspectorSection({
           onActivate={() => onSelectWell("legend")}
           datasets={datasets}
           fieldRef={config.legend}
+          allowDateGranularity
+          onChangeFieldRef={(legend) => onUpdateConfig({ ...config, legend })}
           onRemove={() => onUpdateConfig({ ...config, legend: null })}
         />
       )}
@@ -409,6 +431,8 @@ export function ScatterInspectorSection({
         onActivate={() => onSelectWell("detail")}
         datasets={datasets}
         fieldRef={config.detail}
+        allowDateGranularity
+        onChangeFieldRef={(detail) => onUpdateConfig({ ...config, detail })}
         onRemove={() => onUpdateConfig({ ...config, detail: null })}
       />
 
@@ -419,6 +443,8 @@ export function ScatterInspectorSection({
         onActivate={() => onSelectWell("legend")}
         datasets={datasets}
         fieldRef={config.legend}
+        allowDateGranularity
+        onChangeFieldRef={(legend) => onUpdateConfig({ ...config, legend })}
         onRemove={() => onUpdateConfig({ ...config, legend: null })}
       />
 

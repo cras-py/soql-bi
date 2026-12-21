@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::data_model::{FilterDirection, Relationship};
 use crate::duckdb_loader::{quote_ident, select_expr_for_qualified_column, DuckDbType};
+use crate::reporting::date_bucketing::{date_bucket_to_iso_range, is_iso_date_only, next_iso_day};
 use crate::reporting::{CrossFilter, FieldRef, PageSlicer, SlicerSelection};
 use crate::{CoreError, DatasetColumn, DatasetSummary};
 
@@ -282,12 +283,25 @@ pub struct FilterSpec {
 
 impl FilterSpec {
     pub fn from_cross_filter(filter: &CrossFilter) -> Self {
-        let predicate = match &filter.value {
-            Some(v) => FilterPredicate::Categorical {
+        let predicate = match (&filter.field.date_granularity, &filter.value) {
+            (Some(granularity), Some(bucket)) => {
+                if let Some((start, end)) = date_bucket_to_iso_range(*granularity, bucket) {
+                    FilterPredicate::DateRange {
+                        start: Some(start),
+                        end: Some(end),
+                    }
+                } else {
+                    FilterPredicate::Categorical {
+                        values: vec![bucket.clone()],
+                        include_null: false,
+                    }
+                }
+            }
+            (_, Some(v)) => FilterPredicate::Categorical {
                 values: vec![v.clone()],
                 include_null: false,
             },
-            None => FilterPredicate::Categorical {
+            (_, None) => FilterPredicate::Categorical {
                 values: vec![],
                 include_null: true,
             },
@@ -731,53 +745,6 @@ fn compile_filter_subtree(
         child_preds.join(" AND ")
     );
     Some((sql, child_params))
-}
-
-fn is_iso_date_only(raw: &str) -> bool {
-    let b = raw.as_bytes();
-    b.len() == 10
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b[0..4].iter().all(u8::is_ascii_digit)
-        && b[5..7].iter().all(u8::is_ascii_digit)
-        && b[8..10].iter().all(u8::is_ascii_digit)
-}
-
-fn next_iso_day(iso_date: &str) -> Option<String> {
-    if !is_iso_date_only(iso_date) {
-        return None;
-    }
-    let mut year: u32 = iso_date[0..4].parse().ok()?;
-    let mut month: u32 = iso_date[5..7].parse().ok()?;
-    let mut day: u32 = iso_date[8..10].parse().ok()?;
-    let is_leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
-    let max_day = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if is_leap {
-                29
-            } else {
-                28
-            }
-        }
-        _ => return None,
-    };
-    if day < 1 || day > max_day {
-        return None;
-    }
-    if day < max_day {
-        day += 1;
-    } else {
-        day = 1;
-        if month < 12 {
-            month += 1;
-        } else {
-            month = 1;
-            year += 1;
-        }
-    }
-    Some(format!("{year:04}-{month:02}-{day:02}"))
 }
 
 fn build_predicate_sql(

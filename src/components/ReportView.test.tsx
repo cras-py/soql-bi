@@ -3,7 +3,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import * as echarts from "echarts/core";
 import { ReportView } from "./ReportView";
-import type { CrossFilter, DatasetSummary, Report, Visual } from "../lib/ipc";
+import type {
+  CrossFilter,
+  DatasetSummary,
+  Report,
+  Visual,
+  VisualInput,
+} from "../lib/ipc";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -1065,5 +1071,239 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
     expect(
       await screen.findByRole("region", { name: "Active cross-filters" }),
     ).toHaveTextContent(/Accounts\.Name = Acme Corp/i);
+  });
+
+  it("lets users select DateGranularity on date wells, persists it, and cross-filters siblings with bucketed date chips", async () => {
+    const dateDatasets: DatasetSummary[] = [
+      {
+        id: "ds-opp",
+        name: "Opportunities",
+        orgConnectionId: "org-1",
+        soql: "SELECT Id, StageName, Amount, CloseDate FROM Opportunity",
+        maxRows: 1000,
+        rowCount: 3,
+        columns: [
+          { name: "Id", duckdbType: "VARCHAR", salesforceType: "id" },
+          { name: "StageName", duckdbType: "VARCHAR", salesforceType: "picklist" },
+          {
+            name: "Amount",
+            duckdbType: "DECIMAL(18,2)",
+            salesforceType: "currency",
+          },
+          { name: "CloseDate", duckdbType: "DATE", salesforceType: "date" },
+        ],
+      },
+    ];
+
+    const queryCalls: Array<{ visualId: string; filters: CrossFilter[] }> = [];
+    invokeMock.mockImplementation(async (cmd, args) => {
+      if (cmd !== "query_visual") throw new Error(`unexpected: ${cmd}`);
+      const { visualId, filters } = args as {
+        visualId: string;
+        filters: CrossFilter[];
+      };
+      queryCalls.push({ visualId, filters });
+      if (visualId === "vis-col") {
+        return {
+          kind: "seriesChart",
+          dimensionLabel: "CloseDate (Quarter)",
+          legendLabel: null,
+          valueLabels: ["SUM(Amount)"],
+          secondaryValueLabels: [],
+          categories: ["2025-Q1", "2025-Q2"],
+          series: [
+            {
+              name: "SUM(Amount)",
+              legendValue: null,
+              renderAs: "bar",
+              yAxisIndex: 0,
+              values: [650, 600],
+            },
+          ],
+          appliedFilterCount: 0,
+        };
+      }
+      return {
+        kind: "table",
+        columns: [
+          {
+            datasetId: "ds-opp",
+            datasetName: "Opportunities",
+            column: "Id",
+            label: "Id",
+            duckdbType: "VARCHAR",
+            salesforceType: "id",
+          },
+        ],
+        rows: [["O2"]],
+        totalRows: 1,
+        offset: 0,
+        limit: 50,
+        appliedFilterCount: filters.length,
+      };
+    });
+
+    let currentReports: Report[] = [
+      {
+        id: "rep-date",
+        name: "Date Report",
+        pages: [
+          {
+            id: "page-date",
+            name: "Page 1",
+            visuals: [
+              {
+                id: "vis-col",
+                title: "Pipeline by CloseDate",
+                layout: { colSpan: 6, rowSpan: 1 },
+                config: {
+                  kind: "clusteredColumn",
+                  dimension: { datasetId: "ds-opp", column: "CloseDate" },
+                  legend: { datasetId: "ds-opp", column: "StageName" },
+                  values: [
+                    {
+                      field: { datasetId: "ds-opp", column: "Amount" },
+                      aggregation: "sum",
+                    },
+                  ],
+                  sortBy: "category",
+                  sortDirection: "asc",
+                  limit: 25,
+                },
+              },
+              {
+                id: "vis-tbl",
+                title: "Opp Details",
+                layout: { colSpan: 6, rowSpan: 1 },
+                config: {
+                  kind: "table",
+                  columns: [{ datasetId: "ds-opp", column: "Id" }],
+                  sortBy: null,
+                  sortDirection: "desc",
+                  pageSize: 50,
+                  showTotals: false,
+                },
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    const onSaveVisual = vi.fn(
+      async (_repId: string, _pageId: string, input: VisualInput) => {
+        const updated: Visual = {
+          id: input.id ?? "vis-new",
+          title: input.title,
+          layout: input.layout ?? { colSpan: 6, rowSpan: 1 },
+          config: input.config,
+        };
+        currentReports = currentReports.map((r) => ({
+          ...r,
+          pages: r.pages.map((p) => ({
+            ...p,
+            visuals: p.visuals.map((v) => (v.id === updated.id ? updated : v)),
+          })),
+        }));
+        return updated;
+      },
+    );
+
+    const { container, rerender } = render(
+      <ReportView
+        reports={currentReports}
+        datasets={dateDatasets}
+        dataVersion={1}
+        onCreateReport={vi.fn()}
+        onDeleteReport={vi.fn()}
+        onCreatePage={vi.fn()}
+        onDeletePage={vi.fn()}
+        onSaveVisual={onSaveVisual}
+        onDeleteVisual={vi.fn()}
+        onReorderVisuals={vi.fn()}
+      />,
+    );
+
+    // Date grouping pills render for CloseDate (DATE) but NOT for StageName (VARCHAR)
+    const dateGroup = await screen.findByRole("group", {
+      name: "Date grouping for Opportunities.CloseDate",
+    });
+    expect(dateGroup).toBeInTheDocument();
+    expect(
+      screen.queryByRole("group", {
+        name: "Date grouping for Opportunities.StageName",
+      }),
+    ).toBeNull();
+
+    // Selecting Qtr persists dateGranularity: "quarter"
+    fireEvent.click(within(dateGroup).getByRole("button", { name: "Qtr" }));
+    await waitFor(() =>
+      expect(onSaveVisual).toHaveBeenCalledWith(
+        "rep-date",
+        "page-date",
+        expect.objectContaining({
+          id: "vis-col",
+          config: expect.objectContaining({
+            dimension: {
+              datasetId: "ds-opp",
+              column: "CloseDate",
+              dateGranularity: "quarter",
+            },
+          }),
+        }),
+      ),
+    );
+
+    rerender(
+      <ReportView
+        reports={currentReports}
+        datasets={dateDatasets}
+        dataVersion={1}
+        onCreateReport={vi.fn()}
+        onDeleteReport={vi.fn()}
+        onCreatePage={vi.fn()}
+        onDeletePage={vi.fn()}
+        onSaveVisual={onSaveVisual}
+        onDeleteVisual={vi.fn()}
+        onReorderVisuals={vi.fn()}
+      />,
+    );
+
+    // Clicking bucketed bar 2025-Q1 shows labeled cross-filter chip and forwards dateGranularity to sibling query
+    const chartHost = container.querySelector(
+      '[data-echarts-host="true"]',
+    ) as HTMLElement;
+    expect(chartHost).not.toBeNull();
+    const chartInstance = echarts.getInstanceByDom(chartHost);
+    expect(chartInstance).toBeDefined();
+    (
+      chartInstance as unknown as {
+        trigger: (event: string, payload: Record<string, unknown>) => void;
+      }
+    ).trigger("click", { name: "2025-Q1", dataIndex: 0 });
+
+    const filterRegion = await screen.findByRole("region", {
+      name: "Active cross-filters",
+    });
+    expect(filterRegion).toHaveTextContent(
+      /Opportunities\.CloseDate \(Quarter\) = 2025-Q1/i,
+    );
+
+    await waitFor(() => {
+      const latestTbl = [...queryCalls]
+        .reverse()
+        .find((c) => c.visualId === "vis-tbl");
+      expect(latestTbl?.filters).toEqual([
+        {
+          sourceVisualId: "vis-col",
+          field: {
+            datasetId: "ds-opp",
+            column: "CloseDate",
+            dateGranularity: "quarter",
+          },
+          value: "2025-Q1",
+        },
+      ]);
+    });
   });
 });

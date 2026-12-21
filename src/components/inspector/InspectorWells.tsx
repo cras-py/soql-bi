@@ -3,6 +3,7 @@ import type {
   Aggregation,
   ChartSortBy,
   DatasetSummary,
+  DateGranularity,
   FieldRef,
   GridLayout,
   Measure,
@@ -12,12 +13,17 @@ import type {
   VisualConfig,
 } from "../../lib/ipc";
 import {
+  DATE_GRANULARITIES,
   isMeasureValueField,
   isNumericDuckDbType,
+  isResolvedDateField,
   moveListItem,
+  resolvedDateGranularityLabel,
   resolveFieldMeta,
   resolveMeasureMeta,
+  withDateGranularity,
   type ActiveWell,
+  type ResolvedFieldMeta,
 } from "../../lib/visualFields";
 
 export interface InspectorSectionProps<T extends VisualConfig> {
@@ -54,6 +60,51 @@ const WIDTH_OPTIONS = [
   { span: 12, label: "Full" },
 ];
 
+export function DateGranularityPills({
+  meta,
+  fieldRef,
+  onChange,
+}: {
+  meta: ResolvedFieldMeta;
+  fieldRef: FieldRef;
+  onChange: (granularity: DateGranularity | null) => void;
+}) {
+  if (!isResolvedDateField(meta)) {
+    return null;
+  }
+  const current = fieldRef.dateGranularity ?? null;
+  return (
+    <div
+      role="group"
+      aria-label={`Date grouping for ${meta.datasetName}.${meta.columnName}`}
+      className="mt-1.5 grid grid-cols-6 gap-0.5"
+    >
+      {DATE_GRANULARITIES.map((opt) => {
+        const active = current === opt.value;
+        return (
+          <button
+            key={opt.label}
+            type="button"
+            title={`Group by ${opt.label}`}
+            aria-pressed={active}
+            onClick={(e) => {
+              e.stopPropagation();
+              onChange(opt.value);
+            }}
+            className={`rounded py-0.5 text-[9px] font-semibold transition ${
+              active
+                ? "bg-sky-600 text-white"
+                : "bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+            }`}
+          >
+            {opt.shortLabel}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function SingleFieldWell({
   label,
   placeholder,
@@ -66,6 +117,8 @@ export function SingleFieldWell({
   measureId = null,
   prefix,
   onRemove,
+  allowDateGranularity = false,
+  onChangeFieldRef,
   children,
 }: {
   label: string;
@@ -79,8 +132,13 @@ export function SingleFieldWell({
   measureId?: string | null;
   prefix?: string;
   onRemove: () => void;
+  allowDateGranularity?: boolean;
+  onChangeFieldRef?: (next: FieldRef) => void;
   children?: ReactNode;
 }) {
+  const resolvedMeta =
+    !measureId && fieldRef ? resolveFieldMeta(datasets, fieldRef) : null;
+
   return (
     <div
       onClick={onActivate}
@@ -104,13 +162,25 @@ export function SingleFieldWell({
           measureId={measureId}
           onRemove={onRemove}
         />
-      ) : fieldRef ? (
-        <FieldChip
-          datasets={datasets}
-          fieldRef={fieldRef}
-          prefix={prefix}
-          onRemove={onRemove}
-        />
+      ) : fieldRef && resolvedMeta ? (
+        <>
+          <FieldChip
+            meta={resolvedMeta}
+            fieldRef={fieldRef}
+            prefix={prefix}
+            showDateGranularity={allowDateGranularity}
+            onRemove={onRemove}
+          />
+          {allowDateGranularity && onChangeFieldRef && (
+            <DateGranularityPills
+              meta={resolvedMeta}
+              fieldRef={fieldRef}
+              onChange={(gran) =>
+                onChangeFieldRef(withDateGranularity(fieldRef, gran))
+              }
+            />
+          )}
+        </>
       ) : (
         <p className="mt-1.5 text-[11px] italic text-slate-500">
           {placeholder}
@@ -128,6 +198,7 @@ export function MultiFieldWell({
   onActivate,
   datasets,
   fields,
+  allowDateGranularity = false,
   onChange,
 }: {
   label: string;
@@ -136,6 +207,7 @@ export function MultiFieldWell({
   onActivate: () => void;
   datasets: DatasetSummary[];
   fields: FieldRef[];
+  allowDateGranularity?: boolean;
   onChange: (next: FieldRef[]) => void;
 }) {
   return (
@@ -161,58 +233,81 @@ export function MultiFieldWell({
         <ul className="mt-1.5 space-y-1">
           {fields.map((ref, idx) => {
             const meta = resolveFieldMeta(datasets, ref);
+            const granLabel = allowDateGranularity
+              ? resolvedDateGranularityLabel(meta, ref)
+              : null;
             return (
               <li
                 key={`${ref.datasetId}-${ref.column}-${idx}`}
-                className={`flex items-center justify-between gap-1 rounded-md border px-2 py-1 text-[11px] ${
+                className={`rounded-md border px-2 py-1 text-[11px] ${
                   meta.missing
                     ? "border-amber-500/60 bg-amber-500/15 text-amber-200"
                     : "border-sky-500/40 bg-sky-500/15 text-sky-100"
                 }`}
               >
-                <span className="min-w-0 truncate">
-                  <span className="text-slate-300">{meta.datasetName}.</span>
-                  <span className="font-mono font-medium">
-                    {meta.columnName}
+                <div className="flex items-center justify-between gap-1">
+                  <span className="min-w-0 truncate">
+                    <span className="text-slate-300">{meta.datasetName}.</span>
+                    <span className="font-mono font-medium">
+                      {meta.columnName}
+                    </span>
+                    {granLabel && (
+                      <span className="ml-1 text-[10px] text-sky-300">
+                        ({granLabel})
+                      </span>
+                    )}
                   </span>
-                </span>
-                <div className="flex shrink-0 items-center gap-0.5">
-                  <button
-                    type="button"
-                    disabled={idx === 0}
-                    aria-label={`Move ${meta.datasetName}.${meta.columnName} up`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onChange(moveListItem(fields, idx, -1));
-                    }}
-                    className="rounded px-1 text-[10px] text-slate-300 hover:text-white disabled:opacity-30"
-                  >
-                    ↑
-                  </button>
-                  <button
-                    type="button"
-                    disabled={idx === fields.length - 1}
-                    aria-label={`Move ${meta.datasetName}.${meta.columnName} down`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onChange(moveListItem(fields, idx, 1));
-                    }}
-                    className="rounded px-1 text-[10px] text-slate-300 hover:text-white disabled:opacity-30"
-                  >
-                    ↓
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Clear ${meta.datasetName}.${meta.columnName}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onChange(fields.filter((_, i) => i !== idx));
-                    }}
-                    className="rounded px-1 text-slate-300 hover:text-rose-300"
-                  >
-                    ×
-                  </button>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      aria-label={`Move ${meta.datasetName}.${meta.columnName} up`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onChange(moveListItem(fields, idx, -1));
+                      }}
+                      className="rounded px-1 text-[10px] text-slate-300 hover:text-white disabled:opacity-30"
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === fields.length - 1}
+                      aria-label={`Move ${meta.datasetName}.${meta.columnName} down`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onChange(moveListItem(fields, idx, 1));
+                      }}
+                      className="rounded px-1 text-[10px] text-slate-300 hover:text-white disabled:opacity-30"
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Clear ${meta.datasetName}.${meta.columnName}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onChange(fields.filter((_, i) => i !== idx));
+                      }}
+                      className="rounded px-1 text-slate-300 hover:text-rose-300"
+                    >
+                      ×
+                    </button>
+                  </div>
                 </div>
+                {allowDateGranularity && (
+                  <DateGranularityPills
+                    meta={meta}
+                    fieldRef={ref}
+                    onChange={(gran) =>
+                      onChange(
+                        fields.map((item, i) =>
+                          i === idx ? withDateGranularity(item, gran) : item,
+                        ),
+                      )
+                    }
+                  />
+                )}
               </li>
             );
           })}
@@ -786,17 +881,21 @@ function MeasureChip({
 }
 
 function FieldChip({
-  datasets,
+  meta,
   fieldRef,
   prefix,
+  showDateGranularity = false,
   onRemove,
 }: {
-  datasets: DatasetSummary[];
+  meta: ResolvedFieldMeta;
   fieldRef: FieldRef;
   prefix?: string;
+  showDateGranularity?: boolean;
   onRemove: () => void;
 }) {
-  const meta = resolveFieldMeta(datasets, fieldRef);
+  const granLabel = showDateGranularity
+    ? resolvedDateGranularityLabel(meta, fieldRef)
+    : null;
   return (
     <div
       className={`mt-1.5 flex items-center justify-between gap-1.5 rounded-md border px-2 py-1 text-[11px] ${
@@ -811,6 +910,9 @@ function FieldChip({
         )}
         <span className="text-slate-300">{meta.datasetName}.</span>
         <span className="font-mono font-medium">{meta.columnName}</span>
+        {granLabel && (
+          <span className="ml-1 text-[10px] text-sky-300">({granLabel})</span>
+        )}
         {meta.missing && <span className="ml-1 text-[10px]">(missing)</span>}
       </span>
       <button

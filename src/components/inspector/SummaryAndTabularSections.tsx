@@ -208,6 +208,7 @@ export function MatrixInspectorSection({
         onActivate={() => onSelectWell("rows")}
         datasets={datasets}
         fields={config.rows}
+        allowDateGranularity
         onChange={(rows) => onUpdateConfig({ ...config, rows })}
       />
 
@@ -218,6 +219,7 @@ export function MatrixInspectorSection({
         onActivate={() => onSelectWell("matrixColumns")}
         datasets={datasets}
         fields={config.columns}
+        allowDateGranularity
         onChange={(columns) => onUpdateConfig({ ...config, columns })}
       />
 

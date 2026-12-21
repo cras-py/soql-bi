@@ -219,9 +219,12 @@ export interface SObjectSchema {
   fields: SObjectFieldSummary[];
 }
 
+export type DateGranularity = "year" | "quarter" | "month" | "week" | "day";
+
 export interface FieldRef {
   datasetId: string;
   column: string;
+  dateGranularity?: DateGranularity | null;
 }
 
 export interface CrossFilter {

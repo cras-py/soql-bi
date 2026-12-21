@@ -5,9 +5,14 @@ import {
   assignMeasureToVisualWell,
   convertVisualKind,
   createDefaultVisualConfig,
+  dateGranularityLabel,
+  fieldRefMatches,
+  fieldRefMatchesWithGranularity,
   formatMeasureNumber,
   GALLERY_VISUAL_KINDS,
   isCrossFilterValidForVisual,
+  isDateDuckDbType,
+  withDateGranularity,
 } from "./visualFields";
 
 const DATASETS: DatasetSummary[] = [
@@ -392,5 +397,45 @@ describe("visualFields conversions and bindings", () => {
       valueField: { datasetId: "ds-opp", column: "Amount" },
       measureId: null,
     });
+  });
+
+  it("manages DateGranularity on FieldRef and invalidates cross-filters when granularity changes", () => {
+    const raw = { datasetId: "ds-opp", column: "CloseDate" };
+    const quarter = withDateGranularity(raw, "quarter");
+    const month = withDateGranularity(quarter, "month");
+    const backToRaw = withDateGranularity(month, null);
+
+    expect(quarter).toEqual({
+      datasetId: "ds-opp",
+      column: "CloseDate",
+      dateGranularity: "quarter",
+    });
+    expect(backToRaw).toEqual({ datasetId: "ds-opp", column: "CloseDate" });
+    expect("dateGranularity" in backToRaw).toBe(false);
+    expect(dateGranularityLabel("quarter")).toBe("Quarter");
+    expect(dateGranularityLabel(null)).toBeNull();
+
+    expect(fieldRefMatches(quarter, month)).toBe(true);
+    expect(fieldRefMatchesWithGranularity(quarter, month)).toBe(false);
+    expect(fieldRefMatchesWithGranularity(raw, backToRaw)).toBe(true);
+    expect(isDateDuckDbType("DATE")).toBe(true);
+    expect(isDateDuckDbType("TIMESTAMPTZ")).toBe(true);
+    expect(isDateDuckDbType("TIMESTAMP WITH TIME ZONE")).toBe(true);
+    expect(isDateDuckDbType("VARCHAR")).toBe(false);
+
+    const cfg: VisualConfig = {
+      kind: "clusteredColumn",
+      dimension: quarter,
+      legend: null,
+      values: [
+        { field: { datasetId: "ds-opp", column: "Amount" }, aggregation: "sum" },
+      ],
+      sortBy: "category",
+      sortDirection: "asc",
+      limit: 25,
+    };
+    expect(isCrossFilterValidForVisual(cfg, quarter)).toBe(true);
+    expect(isCrossFilterValidForVisual(cfg, month)).toBe(false);
+    expect(isCrossFilterValidForVisual(cfg, raw)).toBe(false);
   });
 });

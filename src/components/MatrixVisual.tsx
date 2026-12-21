@@ -1,5 +1,8 @@
 import type { FieldRef, MatrixRow, MatrixValueSpec } from "../lib/ipc";
-import { fieldRefMatches, formatMeasureNumber } from "../lib/visualFields";
+import {
+  fieldRefMatchesWithGranularity,
+  formatMeasureNumber,
+} from "../lib/visualFields";
 
 interface MatrixVisualProps {
   rowFields: FieldRef[];
@@ -64,7 +67,7 @@ export function MatrixVisual({
     if (!activeSelection || !field) return false;
     const normalized = rawKey === "(Blank)" ? null : rawKey;
     return (
-      fieldRefMatches(activeSelection.field, field) &&
+      fieldRefMatchesWithGranularity(activeSelection.field, field) &&
       activeSelection.value === normalized
     );
   };

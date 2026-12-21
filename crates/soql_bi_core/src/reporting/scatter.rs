@@ -5,8 +5,9 @@ use duckdb::params_from_iter;
 use crate::CoreError;
 
 use super::query::{
-    cmp_category_str, cmp_opt_f64_nulls_last, format_field_label, partition_by_grain,
-    sql_category_expr, validate_numeric_column, QueryContext, ResolvedValueSpec,
+    cmp_category_str, cmp_opt_f64_nulls_last, format_field_label, format_field_ref_label,
+    partition_by_grain, sql_field_category_expr, validate_numeric_column, QueryContext,
+    ResolvedValueSpec,
 };
 use super::types::{
     FieldRef, ScatterPoint, ScatterSeries, SortDirection, ValueField, VisualData, MAX_LEGEND_SERIES,
@@ -65,9 +66,9 @@ pub(super) fn execute_scatter_visual(
         }
         let multi_dataset = distinct_datasets.len() > 1;
 
-        let detail_label = Some(format_field_label(dds, dcol, multi_dataset));
-        let legend_label =
-            resolved_legend.map(|(_, (lds, lcol))| format_field_label(lds, lcol, multi_dataset));
+        let detail_label = Some(format_field_ref_label(dds, dcol, dref, multi_dataset));
+        let legend_label = resolved_legend
+            .map(|(lref, (lds, lcol))| format_field_ref_label(lds, lcol, lref, multi_dataset));
         let x_label = x_spec.label(multi_dataset);
         let y_label = y_spec.label(multi_dataset);
         let size_label = size_spec.as_ref().map(|s| s.label(multi_dataset));
@@ -107,14 +108,14 @@ pub(super) fn execute_scatter_visual(
             let from_sql = &planned.from_sql;
             let filter_clause = &planned.filter_clause;
 
-            let d_expr = sql_category_expr(&planned.plan, &dref.dataset_id, &dcol.name)?;
+            let d_expr = sql_field_category_expr(&planned.plan, dref, dcol)?;
             let mut agg_exprs = Vec::with_capacity(positions.len());
             for &pos in &positions {
                 agg_exprs.push(slot_measures[pos].1.sql_double_expr(ctx, &planned.plan)?);
             }
 
             if let Some((lref, (_, lcol))) = resolved_legend {
-                let l_expr = sql_category_expr(&planned.plan, &lref.dataset_id, &lcol.name)?;
+                let l_expr = sql_field_category_expr(&planned.plan, lref, lcol)?;
                 let sql = format!(
                     "SELECT {d_expr}, {l_expr}, {} FROM {from_sql}{} GROUP BY 1, 2",
                     agg_exprs.join(", "),
@@ -232,8 +233,8 @@ pub(super) fn execute_scatter_visual(
     }
     let multi_dataset = distinct_datasets.len() > 1;
     let detail_label = None;
-    let legend_label =
-        resolved_legend.map(|(_, (lds, lcol))| format_field_label(lds, lcol, multi_dataset));
+    let legend_label = resolved_legend
+        .map(|(lref, (lds, lcol))| format_field_ref_label(lds, lcol, lref, multi_dataset));
 
     // Row-level scatter mode (no Detail grouping): plot individual numeric rows.
     validate_numeric_column(x_col, "Scatter X-Axis")?;
@@ -274,7 +275,7 @@ pub(super) fn execute_scatter_visual(
         None => "CAST(NULL AS DOUBLE)".to_string(),
     };
     let legend_expr = match resolved_legend {
-        Some((lref, (_, lcol))) => sql_category_expr(&planned.plan, &lref.dataset_id, &lcol.name)?,
+        Some((lref, (_, lcol))) => sql_field_category_expr(&planned.plan, lref, lcol)?,
         None => "CAST(NULL AS VARCHAR)".to_string(),
     };
 

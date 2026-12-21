@@ -1,3 +1,4 @@
+pub(crate) mod date_bucketing;
 mod kpi;
 mod matrix;
 mod query;
@@ -16,15 +17,16 @@ use crate::join_planner::{DatasetTableRef, FilterSpec};
 use crate::measures::Measure;
 use crate::{BrokenReferenceKind, CoreError, DatasetSummary, SchemaDriftWarning};
 
+pub use date_bucketing::date_bucket_to_iso_range;
 pub use slicer::{
     compute_slicer_schema_drift_warnings, execute_slicer_options_query, validate_slicer_input,
     DEFAULT_SLICER_OPTIONS_LIMIT,
 };
 pub use types::{
-    Aggregation, CategoricalSlicerOption, ChartSeries, ChartSortBy, CrossFilter, FieldRef,
-    GridLayout, MatrixRow, MatrixValueSpec, NumberFormat, Page, PageSlicer, Report, ScatterPoint,
-    ScatterSeries, SlicerInput, SlicerMode, SlicerOptions, SlicerSelection, SortDirection,
-    ValueField, Visual, VisualConfig, VisualData, VisualInput, VisualTableColumn,
+    Aggregation, CategoricalSlicerOption, ChartSeries, ChartSortBy, CrossFilter, DateGranularity,
+    FieldRef, GridLayout, MatrixRow, MatrixValueSpec, NumberFormat, Page, PageSlicer, Report,
+    ScatterPoint, ScatterSeries, SlicerInput, SlicerMode, SlicerOptions, SlicerSelection,
+    SortDirection, ValueField, Visual, VisualConfig, VisualData, VisualInput, VisualTableColumn,
     DEFAULT_BAR_CHART_LIMIT, DEFAULT_MATRIX_COL_LIMIT, DEFAULT_MATRIX_ROW_LIMIT,
     DEFAULT_SCATTER_LIMIT, DEFAULT_TABLE_PAGE_SIZE,
 };

@@ -24,10 +24,11 @@ import {
   convertVisualKind,
   createDefaultVisualConfig,
   defaultActiveWellForConfig,
-  fieldRefMatches,
+  fieldRefMatchesWithGranularity,
   getVisualKindMeta,
   isCrossFilterValidForVisual,
   isNumericDuckDbType,
+  resolvedDateGranularityLabel,
   resolveFieldMeta,
   toggleTableColumn,
   toggleTableSort,
@@ -152,7 +153,7 @@ export function ReportView({
       );
       const isExactSame =
         existing !== undefined &&
-        fieldRefMatches(existing.field, nextFilter.field) &&
+        fieldRefMatchesWithGranularity(existing.field, nextFilter.field) &&
         existing.value === nextFilter.value;
       const updated = isExactSame
         ? current.filter((f) => f.sourceVisualId !== nextFilter.sourceVisualId)
@@ -662,8 +663,15 @@ export function ReportView({
                   </span>
                   {activePageFilters.map((filter) => {
                     const meta = resolveFieldMeta(datasets, filter.field);
+                    const granLabel = resolvedDateGranularityLabel(
+                      meta,
+                      filter.field,
+                    );
+                    const fieldDisplay = granLabel
+                      ? `${meta.columnName} (${granLabel})`
+                      : meta.columnName;
                     const valLabel = filter.value ?? "(Blank)";
-                    const pillLabel = `${meta.datasetName}.${meta.columnName} = ${valLabel}`;
+                    const pillLabel = `${meta.datasetName}.${fieldDisplay} = ${valLabel}`;
                     return (
                       <span
                         key={filter.sourceVisualId}
@@ -673,7 +681,7 @@ export function ReportView({
                           <span className="text-sky-300">
                             {meta.datasetName}.
                           </span>
-                          <span className="font-mono">{meta.columnName}</span>
+                          <span className="font-mono">{fieldDisplay}</span>
                           {" = "}
                           <span className="font-semibold">{valLabel}</span>
                         </span>

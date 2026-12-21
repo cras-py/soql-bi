@@ -5,8 +5,8 @@ use duckdb::params_from_iter;
 use crate::CoreError;
 
 use super::query::{
-    cmp_category_str, cmp_opt_f64_nulls_last, format_field_label, partition_by_grain,
-    sanitize_opt_f64, sql_category_expr, QueryContext, ResolvedValueSpec,
+    cmp_category_str, cmp_opt_f64_nulls_last, format_field_ref_label, partition_by_grain,
+    sanitize_opt_f64, sql_field_category_expr, QueryContext, ResolvedValueSpec,
 };
 use super::types::{
     Aggregation, ChartSeries, ChartSortBy, FieldRef, SortDirection, ValueField, VisualData,
@@ -75,7 +75,7 @@ pub(super) fn execute_bar_chart_visual(
 
     // The grain Dataset is the value/Measure's Dataset so aggregating never double-counts.
     let planned = ctx.plan(&[grain_id, dim_ref.dataset_id.as_str()], Some(grain_id))?;
-    let dim_expr = sql_category_expr(&planned.plan, &dim_ref.dataset_id, &dim_col.name)?;
+    let dim_expr = sql_field_category_expr(&planned.plan, dim_ref, dim_col)?;
     let agg_expr = spec.sql_double_expr(ctx, &planned.plan)?;
 
     let sql = format!(
@@ -100,7 +100,7 @@ pub(super) fn execute_bar_chart_visual(
     }
 
     let cross_dataset = dim_ref.dataset_id != grain_id;
-    let dimension_label = format_field_label(dim_ds, dim_col, cross_dataset);
+    let dimension_label = format_field_ref_label(dim_ds, dim_col, dim_ref, cross_dataset);
     let value_label = spec.label(cross_dataset);
 
     Ok(VisualData::BarChart {
@@ -169,9 +169,9 @@ pub(super) fn execute_series_chart_visual(
     }
 
     let multi_dataset = distinct_datasets.len() > 1;
-    let dimension_label = format_field_label(dim_ds, dim_col, multi_dataset);
-    let legend_label =
-        resolved_legend.map(|(_, (lds, lcol))| format_field_label(lds, lcol, multi_dataset));
+    let dimension_label = format_field_ref_label(dim_ds, dim_col, dim_ref, multi_dataset);
+    let legend_label = resolved_legend
+        .map(|(lref, (lds, lcol))| format_field_ref_label(lds, lcol, lref, multi_dataset));
 
     let has_primary = !resolved_primary.is_empty();
     let mut measures: Vec<MeasurePlanEntry<'_>> =
@@ -240,11 +240,11 @@ pub(super) fn execute_series_chart_visual(
         let planned = ctx.plan_for_grain(grain_id, &extra_ds, &mut applied_filter_indices)?;
         let from_sql = &planned.from_sql;
         let filter_clause = &planned.filter_clause;
-        let dim_expr = sql_category_expr(&planned.plan, &dim_ref.dataset_id, &dim_col.name)?;
+        let dim_expr = sql_field_category_expr(&planned.plan, dim_ref, dim_col)?;
 
         if !split_indices.is_empty() {
             let (lref, (_, lcol)) = resolved_legend.unwrap();
-            let leg_expr = sql_category_expr(&planned.plan, &lref.dataset_id, &lcol.name)?;
+            let leg_expr = sql_field_category_expr(&planned.plan, lref, lcol)?;
             let mut agg_exprs = Vec::with_capacity(split_indices.len());
             for &mi in &split_indices {
                 agg_exprs.push(measures[mi].spec.sql_double_expr(ctx, &planned.plan)?);

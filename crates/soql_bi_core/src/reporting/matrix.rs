@@ -5,8 +5,8 @@ use duckdb::params_from_iter;
 use crate::CoreError;
 
 use super::query::{
-    cmp_key_tuple, cmp_opt_f64_nulls_last, format_field_label, partition_by_grain,
-    sanitize_opt_f64, sql_category_expr, PlannedQuery, QueryContext,
+    cmp_key_tuple, cmp_opt_f64_nulls_last, format_field_ref_label, partition_by_grain,
+    sanitize_opt_f64, sql_field_category_expr, PlannedQuery, QueryContext,
 };
 use super::types::{
     FieldRef, MatrixRow, MatrixValueSpec, NumberFormat, SortDirection, ValueField, VisualData,
@@ -62,11 +62,11 @@ pub(super) fn execute_matrix_visual(
     let multi_dataset = distinct_datasets.len() > 1;
     let row_labels: Vec<String> = resolved_rows
         .iter()
-        .map(|(_, ds, col)| format_field_label(ds, col, multi_dataset))
+        .map(|(r, ds, col)| format_field_ref_label(ds, col, r, multi_dataset))
         .collect();
     let column_labels: Vec<String> = resolved_cols
         .iter()
-        .map(|(_, ds, col)| format_field_label(ds, col, multi_dataset))
+        .map(|(c, ds, col)| format_field_ref_label(ds, col, c, multi_dataset))
         .collect();
     let value_specs: Vec<MatrixValueSpec> = resolved_vals
         .iter()
@@ -111,11 +111,11 @@ pub(super) fn execute_matrix_visual(
 
         let mut row_exprs = Vec::with_capacity(n_rows);
         for (r, _, col) in &resolved_rows {
-            row_exprs.push(sql_category_expr(&planned.plan, &r.dataset_id, &col.name)?);
+            row_exprs.push(sql_field_category_expr(&planned.plan, r, col)?);
         }
         let mut col_exprs = Vec::with_capacity(n_cols);
         for (c, _, col) in &resolved_cols {
-            col_exprs.push(sql_category_expr(&planned.plan, &c.dataset_id, &col.name)?);
+            col_exprs.push(sql_field_category_expr(&planned.plan, c, col)?);
         }
         let mut agg_exprs = Vec::with_capacity(val_indices.len());
         for &vi in &val_indices {

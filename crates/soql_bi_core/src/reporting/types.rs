@@ -8,11 +8,35 @@ pub const DEFAULT_MATRIX_ROW_LIMIT: usize = 100;
 pub const DEFAULT_MATRIX_COL_LIMIT: usize = 25;
 pub(super) const MAX_LEGEND_SERIES: usize = 25;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DateGranularity {
+    Year,
+    Quarter,
+    Month,
+    Week,
+    Day,
+}
+
+impl DateGranularity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Year => "Year",
+            Self::Quarter => "Quarter",
+            Self::Month => "Month",
+            Self::Week => "Week",
+            Self::Day => "Day",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FieldRef {
     pub dataset_id: String,
     pub column: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date_granularity: Option<DateGranularity>,
 }
 
 impl FieldRef {
@@ -20,7 +44,13 @@ impl FieldRef {
         Self {
             dataset_id: dataset_id.into(),
             column: column.into(),
+            date_granularity: None,
         }
+    }
+
+    pub fn with_granularity(mut self, granularity: DateGranularity) -> Self {
+        self.date_granularity = Some(granularity);
+        self
     }
 
     pub fn matches(&self, other: &Self) -> bool {
