@@ -51,8 +51,12 @@ A multi-page interactive analysis inside a **Workbook** backed by its **Data Mod
 _Avoid_: Dashboard, view
 
 **Page**:
-A single canvas within a **Report** containing **Visuals** and shared slicers.
+A single canvas within a **Report** containing **Visuals** and shared **Slicers**.
 _Avoid_: Sheet, tab, screen
+
+**Slicer**:
+A persistent filter control on a **Page** that filters all **Visuals** and cascades across related **Slicers** on that **Page** through **Data Model** **Relationships**.
+_Avoid_: Filter widget, global filter, filter tile
 
 **Visual**:
 An individual chart, table, matrix, or KPI card placed on a **Page** that queries the **Data Model** and participates in cross-filtering.
