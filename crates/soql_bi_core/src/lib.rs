@@ -24,9 +24,7 @@ pub use data_model::{
     Relationship, RelationshipInput, SchemaDriftWarning, DEFAULT_REFRESH_CONCURRENCY,
     MAX_REFRESH_CONCURRENCY, SOFT_QUERY_LIMIT,
 };
-pub use derived_tables::{
-    DerivedTableDefinition, DerivedTableSaveResult, SaveDerivedTableInput,
-};
+pub use derived_tables::{DerivedTableDefinition, DerivedTableSaveResult, SaveDerivedTableInput};
 pub use join_planner::{FilterPredicate, FilterSpec};
 pub use measures::{Measure, MeasureValidationResult, SaveMeasureInput};
 pub use reporting::{
@@ -946,7 +944,9 @@ impl WorkbookSession {
         input: SaveDerivedTableInput,
     ) -> Result<DerivedTableSaveResult, CoreError> {
         if !self.derived_tables.contains_key(derived_table_id) {
-            return Err(CoreError::DerivedTableNotFound(derived_table_id.to_string()));
+            return Err(CoreError::DerivedTableNotFound(
+                derived_table_id.to_string(),
+            ));
         }
         let (name, normalized_sql) =
             self.validate_derived_table_input(&input, Some(derived_table_id))?;
@@ -985,7 +985,9 @@ impl WorkbookSession {
 
     pub fn delete_derived_table(&mut self, derived_table_id: &str) -> Result<(), CoreError> {
         if self.derived_tables.remove(derived_table_id).is_none() {
-            return Err(CoreError::DerivedTableNotFound(derived_table_id.to_string()));
+            return Err(CoreError::DerivedTableNotFound(
+                derived_table_id.to_string(),
+            ));
         }
         self.derived_table_order.retain(|id| id != derived_table_id);
 
@@ -1303,7 +1305,8 @@ impl WorkbookSession {
             return Err(CoreError::MeasureNotFound(measure_id.to_string()));
         };
         let (measure, _) = self.validate_measure_candidate(&input, Some(measure_id), false)?;
-        self.measures.insert(measure_id.to_string(), measure.clone());
+        self.measures
+            .insert(measure_id.to_string(), measure.clone());
 
         // Keep same-table `{{Old Name}}` references synchronized when renaming a Measure on the same home table.
         if existing.dataset_id == measure.dataset_id

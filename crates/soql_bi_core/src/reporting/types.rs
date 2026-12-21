@@ -538,7 +538,10 @@ impl VisualConfig {
             } => VisualConfigView::BarChart {
                 dimension: dimension.as_ref(),
                 value_field: value_field.as_ref(),
-                measure_id: measure_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                measure_id: measure_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
                 aggregation: *aggregation,
                 sort_direction: *sort_direction,
                 limit: *limit,
@@ -634,7 +637,10 @@ impl VisualConfig {
                 suffix,
             } => VisualConfigView::KpiCard {
                 value_field: value_field.as_ref(),
-                measure_id: measure_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                measure_id: measure_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
                 aggregation: *aggregation,
                 format: *format,
                 decimals: *decimals,
@@ -668,7 +674,10 @@ impl VisualConfig {
                 dimension: dimension.as_ref(),
                 legend: None,
                 value_field: value_field.as_ref(),
-                measure_id: measure_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                measure_id: measure_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
                 aggregation: *aggregation,
                 sort_direction: *sort_direction,
                 limit: *limit,
@@ -686,7 +695,10 @@ impl VisualConfig {
                 dimension: dimension.as_ref(),
                 legend: legend.as_ref(),
                 value_field: value_field.as_ref(),
-                measure_id: measure_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                measure_id: measure_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
                 aggregation: *aggregation,
                 sort_direction: *sort_direction,
                 limit: *limit,

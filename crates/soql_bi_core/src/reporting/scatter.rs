@@ -9,8 +9,7 @@ use super::query::{
     sql_category_expr, validate_numeric_column, QueryContext, ResolvedValueSpec,
 };
 use super::types::{
-    FieldRef, ScatterPoint, ScatterSeries, SortDirection, ValueField, VisualData,
-    MAX_LEGEND_SERIES,
+    FieldRef, ScatterPoint, ScatterSeries, SortDirection, ValueField, VisualData, MAX_LEGEND_SERIES,
 };
 
 pub(super) fn execute_scatter_visual(
@@ -76,7 +75,9 @@ pub(super) fn execute_scatter_visual(
         let x_decimals = x_spec.decimals();
         let y_format = y_spec.number_format();
         let y_decimals = y_spec.decimals();
-        let size_format = size_spec.as_ref().and_then(ResolvedValueSpec::number_format);
+        let size_format = size_spec
+            .as_ref()
+            .and_then(ResolvedValueSpec::number_format);
         let size_decimals = size_spec.as_ref().and_then(ResolvedValueSpec::decimals);
 
         let x_is_count = x_spec.is_count_aggregation();
@@ -87,14 +88,12 @@ pub(super) fn execute_scatter_visual(
             .unwrap_or(false);
 
         // 0 = X, 1 = Y, 2 = Size
-        let mut slot_measures: Vec<(usize, ResolvedValueSpec<'_>)> =
-            vec![(0, x_spec), (1, y_spec)];
+        let mut slot_measures: Vec<(usize, ResolvedValueSpec<'_>)> = vec![(0, x_spec), (1, y_spec)];
         if let Some(s) = size_spec {
             slot_measures.push((2, s));
         }
 
-        let grain_groups =
-            partition_by_grain(&slot_measures, |(_, spec)| spec.grain_dataset_id());
+        let grain_groups = partition_by_grain(&slot_measures, |(_, spec)| spec.grain_dataset_id());
 
         let mut point_map: HashMap<(String, Option<String>), [Option<f64>; 3]> = HashMap::new();
         let mut applied_filter_indices: HashSet<usize> = HashSet::new();
@@ -259,12 +258,18 @@ pub(super) fn execute_scatter_visual(
     let from_sql = &planned.from_sql;
     let filter_clause = &planned.filter_clause;
 
-    let x_expr = planned.plan.qualified_column(&x_vf.field.dataset_id, &x_col.name)?;
-    let y_expr = planned.plan.qualified_column(&y_vf.field.dataset_id, &y_col.name)?;
+    let x_expr = planned
+        .plan
+        .qualified_column(&x_vf.field.dataset_id, &x_col.name)?;
+    let y_expr = planned
+        .plan
+        .qualified_column(&y_vf.field.dataset_id, &y_col.name)?;
     let size_expr = match resolved_size {
         Some((svf, (_, scol))) => format!(
             "CAST({} AS DOUBLE)",
-            planned.plan.qualified_column(&svf.field.dataset_id, &scol.name)?
+            planned
+                .plan
+                .qualified_column(&svf.field.dataset_id, &scol.name)?
         ),
         None => "CAST(NULL AS DOUBLE)".to_string(),
     };

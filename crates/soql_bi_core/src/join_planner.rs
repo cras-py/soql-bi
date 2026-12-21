@@ -477,15 +477,13 @@ pub fn build_filter_clause_from_specs(
                         applied_count += 1;
                         applied_indices.push(filter_idx);
                         continue;
-                    } else if let Some((val_pred, mut val_params)) =
-                        build_forward_values_predicate(
-                            filter.field.dataset_id.as_str(),
-                            filter_col,
-                            values,
-                            &hops,
-                            datasets,
-                        )
-                    {
+                    } else if let Some((val_pred, mut val_params)) = build_forward_values_predicate(
+                        filter.field.dataset_id.as_str(),
+                        filter_col,
+                        values,
+                        &hops,
+                        datasets,
+                    ) {
                         root_predicates.push(format!("({val_pred} OR {blank_pred})"));
                         root_params.append(&mut val_params);
                         applied_count += 1;
@@ -752,7 +750,7 @@ fn next_iso_day(iso_date: &str) -> Option<String> {
     let mut year: u32 = iso_date[0..4].parse().ok()?;
     let mut month: u32 = iso_date[5..7].parse().ok()?;
     let mut day: u32 = iso_date[8..10].parse().ok()?;
-    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    let is_leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
     let max_day = match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -801,13 +799,19 @@ fn build_predicate_sql(
                 None
             } else {
                 let (lhs, placeholder) = match col_type {
-                    DuckDbType::BigInt => (col_expr.to_string(), "TRY_CAST(? AS BIGINT)".to_string()),
-                    DuckDbType::Double => (col_expr.to_string(), "TRY_CAST(? AS DOUBLE)".to_string()),
+                    DuckDbType::BigInt => {
+                        (col_expr.to_string(), "TRY_CAST(? AS BIGINT)".to_string())
+                    }
+                    DuckDbType::Double => {
+                        (col_expr.to_string(), "TRY_CAST(? AS DOUBLE)".to_string())
+                    }
                     DuckDbType::Decimal { precision, scale } => (
                         col_expr.to_string(),
                         format!("TRY_CAST(? AS DECIMAL({precision},{scale}))"),
                     ),
-                    DuckDbType::Boolean => (col_expr.to_string(), "TRY_CAST(? AS BOOLEAN)".to_string()),
+                    DuckDbType::Boolean => {
+                        (col_expr.to_string(), "TRY_CAST(? AS BOOLEAN)".to_string())
+                    }
                     DuckDbType::Varchar | DuckDbType::Date | DuckDbType::TimestampTz => {
                         (format!("CAST({col_expr} AS VARCHAR)"), "?".to_string())
                     }
@@ -840,11 +844,15 @@ fn build_predicate_sql(
             let mut clauses = Vec::new();
             let mut params = Vec::new();
             if let Some(lo) = min_val {
-                clauses.push(format!("CAST({col_expr} AS DOUBLE) >= TRY_CAST(? AS DOUBLE)"));
+                clauses.push(format!(
+                    "CAST({col_expr} AS DOUBLE) >= TRY_CAST(? AS DOUBLE)"
+                ));
                 params.push(lo.to_string());
             }
             if let Some(hi) = max_val {
-                clauses.push(format!("CAST({col_expr} AS DOUBLE) <= TRY_CAST(? AS DOUBLE)"));
+                clauses.push(format!(
+                    "CAST({col_expr} AS DOUBLE) <= TRY_CAST(? AS DOUBLE)"
+                ));
                 params.push(hi.to_string());
             }
             let sql = if clauses.len() == 1 {

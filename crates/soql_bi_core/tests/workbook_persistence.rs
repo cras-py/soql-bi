@@ -942,8 +942,8 @@ fn exports_and_opens_no_data_soqlbit_template_with_scrubbed_orgs_and_empty_typed
         .unwrap();
         zip.finish().unwrap();
     }
-    let (v1_session, v1_open) =
-        WorkbookSession::open_workbook(&v1_path, &cli).expect("open v1 workbook without isTemplate");
+    let (v1_session, v1_open) = WorkbookSession::open_workbook(&v1_path, &cli)
+        .expect("open v1 workbook without isTemplate");
     assert!(!v1_open.is_template);
     assert!(v1_open.template_name.is_none());
     assert!(v1_open.status.path.is_some());

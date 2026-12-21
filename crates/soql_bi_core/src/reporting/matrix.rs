@@ -87,9 +87,12 @@ pub(super) fn execute_matrix_visual(
     // Partition values by grain Dataset so cross-fact Matrix queries never double-count.
     let grain_groups = partition_by_grain(&resolved_vals, |(_, spec)| spec.grain_dataset_id());
 
-    let mut cells_map: HashMap<(Vec<String>, Vec<String>), Vec<Option<f64>>> = HashMap::new();
-    let mut row_totals_map: HashMap<Vec<String>, Vec<Option<f64>>> = HashMap::new();
-    let mut col_totals_map: HashMap<Vec<String>, Vec<Option<f64>>> = HashMap::new();
+    type MatrixCellKey = (Vec<String>, Vec<String>);
+    type MatrixCellValues = Vec<Option<f64>>;
+
+    let mut cells_map: HashMap<MatrixCellKey, MatrixCellValues> = HashMap::new();
+    let mut row_totals_map: HashMap<Vec<String>, MatrixCellValues> = HashMap::new();
+    let mut col_totals_map: HashMap<Vec<String>, MatrixCellValues> = HashMap::new();
     let mut grand_totals: Vec<Option<f64>> = vec![None; n_vals];
     let mut applied_filter_indices: HashSet<usize> = HashSet::new();
 
@@ -338,9 +341,7 @@ fn query_axis_totals(
         for i in 0..n_keys {
             key.push(row.get::<_, String>(i)?);
         }
-        let entry = totals_map
-            .entry(key)
-            .or_insert_with(|| vec![None; n_vals]);
+        let entry = totals_map.entry(key).or_insert_with(|| vec![None; n_vals]);
         for (pos, &vi) in val_indices.iter().enumerate() {
             entry[vi] = sanitize_opt_f64(row.get(n_keys + pos)?);
         }

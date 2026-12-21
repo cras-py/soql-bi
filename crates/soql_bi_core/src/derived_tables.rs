@@ -75,8 +75,18 @@ const FROM_CLAUSE_TERMINATORS: &[&str] = &[
 ];
 
 const JOIN_MODIFIERS: &[&str] = &[
-    "INNER", "LEFT", "RIGHT", "FULL", "OUTER", "CROSS", "NATURAL", "SEMI", "ANTI", "ASOF",
-    "POSITIONAL", "LATERAL",
+    "INNER",
+    "LEFT",
+    "RIGHT",
+    "FULL",
+    "OUTER",
+    "CROSS",
+    "NATURAL",
+    "SEMI",
+    "ANTI",
+    "ASOF",
+    "POSITIONAL",
+    "LATERAL",
 ];
 
 fn token_ident_str(kind: &SqlTokenKind) -> Option<&str> {
@@ -145,8 +155,10 @@ pub fn validate_derived_table_sql(raw_sql: &str) -> Result<String, CoreError> {
                     )));
                 }
                 let lower = word.to_ascii_lowercase();
-                let next_is_lparen =
-                    matches!(tokens.get(idx + 1).map(|t| &t.kind), Some(SqlTokenKind::LParen));
+                let next_is_lparen = matches!(
+                    tokens.get(idx + 1).map(|t| &t.kind),
+                    Some(SqlTokenKind::LParen)
+                );
                 if next_is_lparen && DISALLOWED_FUNCTIONS.contains(&lower.as_str()) {
                     return Err(CoreError::InvalidDerivedTable(format!(
                         "function `{word}()` is not allowed in Derived Table SQL (query local Datasets and Derived Tables instead)"
@@ -162,8 +174,10 @@ pub fn validate_derived_table_sql(raw_sql: &str) -> Result<String, CoreError> {
             }
             SqlTokenKind::QuotedIdent(ident) => {
                 let lower = ident.to_ascii_lowercase();
-                let next_is_lparen =
-                    matches!(tokens.get(idx + 1).map(|t| &t.kind), Some(SqlTokenKind::LParen));
+                let next_is_lparen = matches!(
+                    tokens.get(idx + 1).map(|t| &t.kind),
+                    Some(SqlTokenKind::LParen)
+                );
                 if next_is_lparen && DISALLOWED_FUNCTIONS.contains(&lower.as_str()) {
                     return Err(CoreError::InvalidDerivedTable(format!(
                         "function `\"{ident}\"()` is not allowed in Derived Table SQL (query local Datasets and Derived Tables instead)"
@@ -226,10 +240,7 @@ pub fn extract_referenced_table_names(sql: &str) -> HashSet<String> {
             {
                 idx += 1;
             }
-            loop {
-                let Some(cte_name) = tokens.get(idx).and_then(|t| token_ident_str(&t.kind)) else {
-                    break;
-                };
+            while let Some(cte_name) = tokens.get(idx).and_then(|t| token_ident_str(&t.kind)) {
                 if cte_name.eq_ignore_ascii_case("SELECT") {
                     break;
                 }
@@ -342,7 +353,10 @@ fn parse_table_source(tokens: &[SqlToken], start: usize) -> Option<(String, usiz
     }
     let first = token_ident_str(&tokens.get(i)?.kind)?;
     // Skip table-valued functions like `range(10)`
-    if matches!(tokens.get(i + 1).map(|t| &t.kind), Some(SqlTokenKind::LParen)) {
+    if matches!(
+        tokens.get(i + 1).map(|t| &t.kind),
+        Some(SqlTokenKind::LParen)
+    ) {
         return None;
     }
     // Optional schema qualifier `main."Table"`
@@ -603,9 +617,8 @@ pub fn materialize_derived_table(
             quote_ident(user_name),
             quote_ident(physical_table)
         );
-        conn.execute(&create_view, []).map_err(|err| {
-            CoreError::InvalidDerivedTable(format!("bind `{user_name}`: {err}"))
-        })?;
+        conn.execute(&create_view, [])
+            .map_err(|err| CoreError::InvalidDerivedTable(format!("bind `{user_name}`: {err}")))?;
         guard.view_names.push(user_name.to_string());
     }
 
@@ -636,10 +649,11 @@ pub fn materialize_derived_table(
     drop(describe_rows);
     drop(describe_stmt);
 
-    let row_count_i64: i64 =
-        conn.query_row(&format!("SELECT COUNT(*) FROM main.{quoted_swap}"), [], |r| {
-            r.get(0)
-        })?;
+    let row_count_i64: i64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM main.{quoted_swap}"),
+        [],
+        |r| r.get(0),
+    )?;
     let row_count = usize::try_from(row_count_i64).unwrap_or(0);
 
     let quoted_target = quote_ident(target_table_name);

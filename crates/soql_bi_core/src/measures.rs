@@ -59,40 +59,9 @@ const DISALLOWED_MEASURE_KEYWORDS: &[&str] = &[
 /// Contextual words like `DATE`, `YEAR`, `MONTH`, `DAY`, `TEXT`, `FIRST`, `LAST` are handled
 /// contextually so unquoted columns with those names still get alias-qualified.
 const SQL_CLAUSE_KEYWORDS: &[&str] = &[
-    "TRUE",
-    "FALSE",
-    "NULL",
-    "CASE",
-    "WHEN",
-    "THEN",
-    "ELSE",
-    "END",
-    "AND",
-    "OR",
-    "NOT",
-    "IS",
-    "IN",
-    "LIKE",
-    "ILIKE",
-    "SIMILAR",
-    "TO",
-    "BETWEEN",
-    "CAST",
-    "TRY_CAST",
-    "AS",
-    "DISTINCT",
-    "ALL",
-    "FILTER",
-    "WHERE",
-    "FROM",
-    "FOR",
-    "LEADING",
-    "TRAILING",
-    "BOTH",
-    "ASC",
-    "DESC",
-    "NULLS",
-    "INF",
+    "TRUE", "FALSE", "NULL", "CASE", "WHEN", "THEN", "ELSE", "END", "AND", "OR", "NOT", "IS", "IN",
+    "LIKE", "ILIKE", "SIMILAR", "TO", "BETWEEN", "CAST", "TRY_CAST", "AS", "DISTINCT", "ALL",
+    "FILTER", "WHERE", "FROM", "FOR", "LEADING", "TRAILING", "BOTH", "ASC", "DESC", "NULLS", "INF",
     "NAN",
 ];
 
@@ -185,7 +154,8 @@ fn expand_inner(
     let mut i = 0;
 
     while i < len {
-        if let Some(span) = scan_sql_comment_or_literal(expr, i).map_err(CoreError::InvalidMeasure)?
+        if let Some(span) =
+            scan_sql_comment_or_literal(expr, i).map_err(CoreError::InvalidMeasure)?
         {
             let end = match span {
                 SkippedSpan::Comment { end }
@@ -424,8 +394,10 @@ pub fn compile_measure_expression(
                     ));
                 }
 
-                let next_is_lparen =
-                    matches!(tokens.get(idx + 1).map(|t| &t.kind), Some(SqlTokenKind::LParen));
+                let next_is_lparen = matches!(
+                    tokens.get(idx + 1).map(|t| &t.kind),
+                    Some(SqlTokenKind::LParen)
+                );
                 let lower = word.to_lowercase();
                 if next_is_lparen && DISALLOWED_FUNCTIONS.contains(&lower.as_str()) {
                     return Err(CoreError::InvalidMeasure(format!(
@@ -474,8 +446,10 @@ pub fn compile_measure_expression(
             }
             SqlTokenKind::QuotedIdent(ident) => {
                 let lower = ident.to_lowercase();
-                let next_is_lparen =
-                    matches!(tokens.get(idx + 1).map(|t| &t.kind), Some(SqlTokenKind::LParen));
+                let next_is_lparen = matches!(
+                    tokens.get(idx + 1).map(|t| &t.kind),
+                    Some(SqlTokenKind::LParen)
+                );
                 if next_is_lparen && DISALLOWED_FUNCTIONS.contains(&lower.as_str()) {
                     return Err(CoreError::InvalidMeasure(format!(
                         "function `\"{ident}\"()` is not allowed in Measure expressions"

@@ -9,10 +9,10 @@ use std::thread;
 
 use serde_json::{json, Value};
 use soql_bi_core::{
-    BrokenReferenceKind, ChartSortBy, CliRunner, CoreError, CrossFilter, DiscoveredSfOrg,
-    FieldRef, FilterDirection, GridLayout, NumberFormat, RelationshipInput,
-    SaveDerivedTableInput, SaveMeasureInput, SaveQueryInput, SortDirection, ValueField,
-    VisualConfig, VisualData, VisualInput, WorkbookManifest, WorkbookSession,
+    BrokenReferenceKind, ChartSortBy, CliRunner, CoreError, CrossFilter, DiscoveredSfOrg, FieldRef,
+    FilterDirection, GridLayout, NumberFormat, RelationshipInput, SaveDerivedTableInput,
+    SaveMeasureInput, SaveQueryInput, SortDirection, ValueField, VisualConfig, VisualData,
+    VisualInput, WorkbookManifest, WorkbookSession,
 };
 use zip::ZipArchive;
 
@@ -446,7 +446,9 @@ fn validates_measure_sql_composition_and_rejects_cycles_and_unsafe_expressions()
             decimals: Some(0),
         })
         .expect("same Measure name on a different home table must succeed");
-    fx.session.delete_measure(&m_same_name_other_table.id).unwrap();
+    fx.session
+        .delete_measure(&m_same_name_other_table.id)
+        .unwrap();
 
     let m_case_open = fx
         .session
@@ -470,7 +472,9 @@ fn validates_measure_sql_composition_and_rejects_cycles_and_unsafe_expressions()
             decimals: Some(2),
         })
         .expect_err("cross-table measure reference must fail");
-    assert!(matches!(cross_err, CoreError::InvalidMeasure(ref msg) if msg.contains("different home Dataset")));
+    assert!(
+        matches!(cross_err, CoreError::InvalidMeasure(ref msg) if msg.contains("different home Dataset"))
+    );
 
     // 3. Same-table composition with trailing `-- comment` inside composed Measure & `{{Ref}}` in comments
     let m_commented = fx
@@ -617,7 +621,8 @@ fn evaluates_measures_across_visuals_multi_grain_cross_filters_drift_and_persist
         .create_measure(SaveMeasureInput {
             name: "Won Amount".into(),
             dataset_id: fx.opp_id.clone(),
-            expression: r#"SUM(CASE WHEN "StageName" = 'Closed Won' THEN "Amount" ELSE 0 END)"#.into(),
+            expression: r#"SUM(CASE WHEN "StageName" = 'Closed Won' THEN "Amount" ELSE 0 END)"#
+                .into(),
             number_format: NumberFormat::Currency,
             decimals: Some(0),
         })
@@ -648,7 +653,9 @@ fn evaluates_measures_across_visuals_multi_grain_cross_filters_drift_and_persist
         .session
         .create_derived_table(SaveDerivedTableInput {
             name: "Large Deals".into(),
-            sql: r#"SELECT "Id", "AccountId", "Amount" FROM "Opportunities" WHERE "Amount" >= 1000"#.into(),
+            sql:
+                r#"SELECT "Id", "AccountId", "Amount" FROM "Opportunities" WHERE "Amount" >= 1000"#
+                    .into(),
         })
         .unwrap();
     let m_large_avg = fx
@@ -1151,7 +1158,9 @@ fn evaluates_measures_across_visuals_multi_grain_cross_filters_drift_and_persist
         WorkbookSession::open_workbook(&tpl_path, &OfflineCli).unwrap();
     assert!(open_res.is_template);
     assert_eq!(opened_tpl.list_measures().len(), 5);
-    opened_tpl.remap_org_connection(&fx.conn_id, fx.org.clone()).unwrap();
+    opened_tpl
+        .remap_org_connection(&fx.conn_id, fx.org.clone())
+        .unwrap();
     opened_tpl
         .refresh_all_datasets(&fx.cli, 2, Arc::new(AtomicBool::new(false)), |_| {})
         .unwrap();
@@ -1194,9 +1203,10 @@ fn evaluates_measures_across_visuals_multi_grain_cross_filters_drift_and_persist
         .session
         .refresh_all_datasets(&fx.cli, 2, Arc::new(AtomicBool::new(false)), |_| {})
         .unwrap();
-    assert!(drift_outcome.warnings.iter().any(|w| {
-        w.target_kind == BrokenReferenceKind::Measure && w.target_id == m_won.id
-    }));
+    assert!(drift_outcome
+        .warnings
+        .iter()
+        .any(|w| { w.target_kind == BrokenReferenceKind::Measure && w.target_id == m_won.id }));
     assert!(drift_outcome.warnings.iter().any(|w| {
         w.target_kind == BrokenReferenceKind::Measure && w.target_id == m_win_rate.id
     }));

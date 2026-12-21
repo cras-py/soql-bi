@@ -48,10 +48,8 @@ impl DuckDbType {
         }
         match upper.as_str() {
             "BOOLEAN" | "BOOL" => Self::Boolean,
-            "TINYINT" | "SMALLINT" | "INTEGER" | "INT" | "INT4" | "BIGINT" | "INT8"
-            | "HUGEINT" | "UHUGEINT" | "UTINYINT" | "USMALLINT" | "UINTEGER" | "UBIGINT" => {
-                Self::BigInt
-            }
+            "TINYINT" | "SMALLINT" | "INTEGER" | "INT" | "INT4" | "BIGINT" | "INT8" | "HUGEINT"
+            | "UHUGEINT" | "UTINYINT" | "USMALLINT" | "UINTEGER" | "UBIGINT" => Self::BigInt,
             "FLOAT" | "FLOAT4" | "REAL" | "DOUBLE" | "FLOAT8" => Self::Double,
             "DATE" => Self::Date,
             "TIMESTAMPTZ"

@@ -1861,7 +1861,10 @@ fn executes_expanded_visualizations_multi_measure_legend_combo_kpi_scatter_matri
             assert_eq!(series.len(), 2);
             assert_eq!(series[0].render_as, "bar");
             assert_eq!(series[0].y_axis_index, 0);
-            assert_eq!(series[0].values, vec![Some(3500.0), Some(800.0), Some(300.0)]);
+            assert_eq!(
+                series[0].values,
+                vec![Some(3500.0), Some(800.0), Some(300.0)]
+            );
             assert_eq!(series[1].render_as, "line");
             assert_eq!(series[1].y_axis_index, 1);
             assert_eq!(series[1].values, vec![Some(2.0), Some(1.0), None]);
@@ -2045,7 +2048,7 @@ fn executes_expanded_visualizations_multi_measure_legend_combo_kpi_scatter_matri
             assert_eq!(rows[0].row_keys, vec!["Technology"]);
             assert_eq!(rows[0].cells[0], vec![Some(3000.0), Some(100.0)]); // Closed Won
             assert_eq!(rows[0].cells[1], vec![Some(800.0), Some(50.0)]); // Proposal (60 & 40 -> avg 50)
-            // Exact weighted AVG across all 4 Technology opps = (100+100+60+40)/4 = 75.0
+                                                                         // Exact weighted AVG across all 4 Technology opps = (100+100+60+40)/4 = 75.0
             assert_eq!(rows[0].row_totals, vec![Some(3800.0), Some(75.0)]);
             // Column totals
             assert_eq!(column_totals[0], vec![Some(3800.0), Some(100.0)]);

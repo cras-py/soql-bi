@@ -176,7 +176,8 @@ struct Fixture {
 
 fn build_fixture() -> Fixture {
     let acc_soql = "SELECT Id, Name, Industry FROM Account";
-    let opp_soql = "SELECT Id, AccountId, StageName, Amount, CloseDate, CreatedDate FROM Opportunity";
+    let opp_soql =
+        "SELECT Id, AccountId, StageName, Amount, CloseDate, CreatedDate FROM Opportunity";
 
     let mut routes = HashMap::new();
     routes.insert(
@@ -672,8 +673,15 @@ fn filters_visuals_with_categorical_numeric_and_date_slicers_across_relationship
         .unwrap();
 
     // Baseline unfiltered total: 100 + 250 + 500 + 50 + 300 + 75 = 1275
-    let query_kpi = |session: &WorkbookSession, page_id: &str, vid: &str, cf: &[CrossFilter]| -> (Option<f64>, usize) {
-        match session.query_visual(&fx.report_id, page_id, vid, cf, 0).unwrap() {
+    let query_kpi = |session: &WorkbookSession,
+                     page_id: &str,
+                     vid: &str,
+                     cf: &[CrossFilter]|
+     -> (Option<f64>, usize) {
+        match session
+            .query_visual(&fx.report_id, page_id, vid, cf, 0)
+            .unwrap()
+        {
             VisualData::KpiCard {
                 value,
                 applied_filter_count,
@@ -682,7 +690,10 @@ fn filters_visuals_with_categorical_numeric_and_date_slicers_across_relationship
             other => panic!("expected KpiCard, got {other:?}"),
         }
     };
-    assert_eq!(query_kpi(&fx.session, &fx.page1_id, &kpi_p1.id, &[]), (Some(1275.0), 0));
+    assert_eq!(
+        query_kpi(&fx.session, &fx.page1_id, &kpi_p1.id, &[]),
+        (Some(1275.0), 0)
+    );
 
     // 1. Categorical multi-select on parent Accounts.Industry -> propagates to Opportunities
     // Technology (100+250=350) + Finance (500) = 850
@@ -703,9 +714,15 @@ fn filters_visuals_with_categorical_numeric_and_date_slicers_across_relationship
             },
         )
         .unwrap();
-    assert_eq!(query_kpi(&fx.session, &fx.page1_id, &kpi_p1.id, &[]), (Some(850.0), 1));
+    assert_eq!(
+        query_kpi(&fx.session, &fx.page1_id, &kpi_p1.id, &[]),
+        (Some(850.0), 1)
+    );
     // Page 2 is completely unaffected!
-    assert_eq!(query_kpi(&fx.session, &fx.page2_id, &kpi_p2.id, &[]), (Some(1275.0), 0));
+    assert_eq!(
+        query_kpi(&fx.session, &fx.page2_id, &kpi_p2.id, &[]),
+        (Some(1275.0), 0)
+    );
 
     // Multi-grain Combo visual obeys Industry slicer across both Opportunities and Derived Table AccountTargets
     match fx
@@ -752,7 +769,10 @@ fn filters_visuals_with_categorical_numeric_and_date_slicers_across_relationship
             },
         )
         .unwrap();
-    assert_eq!(query_kpi(&fx.session, &fx.page1_id, &kpi_p1.id, &[]), (Some(725.0), 1));
+    assert_eq!(
+        query_kpi(&fx.session, &fx.page1_id, &kpi_p1.id, &[]),
+        (Some(725.0), 1)
+    );
 
     // AND-combined with ephemeral click CrossFilter on StageName = "Closed Won" -> only O1 (100)
     let cf = vec![CrossFilter {
@@ -760,7 +780,10 @@ fn filters_visuals_with_categorical_numeric_and_date_slicers_across_relationship
         field: FieldRef::new(&fx.opps_id, "StageName"),
         value: Some("Closed Won".into()),
     }];
-    assert_eq!(query_kpi(&fx.session, &fx.page1_id, &kpi_p1.id, &cf), (Some(100.0), 2));
+    assert_eq!(
+        query_kpi(&fx.session, &fx.page1_id, &kpi_p1.id, &cf),
+        (Some(100.0), 2)
+    );
 
     // Clear Industry slicer before testing Numeric & Date ranges independently
     fx.session
@@ -786,7 +809,10 @@ fn filters_visuals_with_categorical_numeric_and_date_slicers_across_relationship
         )
         .unwrap();
     // Inclusive [100, 300] matches O1 (100), O2 (250), O5 (300) = 650
-    assert_eq!(query_kpi(&fx.session, &fx.page1_id, &kpi_p1.id, &[]), (Some(650.0), 1));
+    assert_eq!(
+        query_kpi(&fx.session, &fx.page1_id, &kpi_p1.id, &[]),
+        (Some(650.0), 1)
+    );
 
     // Open-ended min-only >= 250 -> O2 (250), O3 (500), O5 (300) = 1050
     fx.session
@@ -805,7 +831,10 @@ fn filters_visuals_with_categorical_numeric_and_date_slicers_across_relationship
             },
         )
         .unwrap();
-    assert_eq!(query_kpi(&fx.session, &fx.page1_id, &kpi_p1.id, &[]), (Some(1050.0), 1));
+    assert_eq!(
+        query_kpi(&fx.session, &fx.page1_id, &kpi_p1.id, &[]),
+        (Some(1050.0), 1)
+    );
 
     // 4. Bidirectional Slicer on Derived Table AccountTargets.Target >= 600
     // Propagates AccountTargets -> Accounts (bidirectional) -> Opportunities (single)!
@@ -828,7 +857,10 @@ fn filters_visuals_with_categorical_numeric_and_date_slicers_across_relationship
             },
         )
         .unwrap();
-    assert_eq!(query_kpi(&fx.session, &fx.page1_id, &kpi_p1.id, &[]), (Some(750.0), 2));
+    assert_eq!(
+        query_kpi(&fx.session, &fx.page1_id, &kpi_p1.id, &[]),
+        (Some(750.0), 2)
+    );
 
     fx.session
         .delete_slicer(&fx.report_id, &fx.page1_id, &amt_slicer.id)
@@ -856,7 +888,10 @@ fn filters_visuals_with_categorical_numeric_and_date_slicers_across_relationship
         )
         .unwrap();
     // Matches O2 (02-20: 250), O3 (03-15: 500), O5 (02-28: 300), O6 (03-01: 75) = 1125
-    assert_eq!(query_kpi(&fx.session, &fx.page1_id, &kpi_p1.id, &[]), (Some(1125.0), 1));
+    assert_eq!(
+        query_kpi(&fx.session, &fx.page1_id, &kpi_p1.id, &[]),
+        (Some(1125.0), 1)
+    );
     fx.session
         .delete_slicer(&fx.report_id, &fx.page1_id, &close_date_slicer.id)
         .unwrap();
@@ -881,7 +916,10 @@ fn filters_visuals_with_categorical_numeric_and_date_slicers_across_relationship
         )
         .unwrap();
     // Matches O6 (03-01T12:00: 75) and O3 (03-15T18:30: 500) = 575
-    assert_eq!(query_kpi(&fx.session, &fx.page1_id, &kpi_p1.id, &[]), (Some(575.0), 1));
+    assert_eq!(
+        query_kpi(&fx.session, &fx.page1_id, &kpi_p1.id, &[]),
+        (Some(575.0), 1)
+    );
     // Also verify query_slicer_options works cleanly on TIMESTAMPTZ columns
     match fx
         .session
@@ -1132,7 +1170,11 @@ fn cascades_sibling_slicers_ignores_cross_filters_handles_drift_and_persists_wit
         })
         .to_string(),
     );
-    let acc_org_id = fx.session.get_query(&fx.accounts_id).unwrap().org_connection_id;
+    let acc_org_id = fx
+        .session
+        .get_query(&fx.accounts_id)
+        .unwrap()
+        .org_connection_id;
     fx.session
         .update_query(
             &fx.accounts_id,
@@ -1205,8 +1247,12 @@ fn cascades_sibling_slicers_ignores_cross_filters_handles_drift_and_persists_wit
             ]
         });
         zip.start_file("workbook.json", opts).unwrap();
-        zip.write_all(serde_json::to_string_pretty(&v1_manifest).unwrap().as_bytes())
-            .unwrap();
+        zip.write_all(
+            serde_json::to_string_pretty(&v1_manifest)
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
         zip.finish().unwrap();
     }
 

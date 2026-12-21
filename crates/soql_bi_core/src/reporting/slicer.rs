@@ -65,106 +65,109 @@ pub fn validate_slicer_input(
 
     let normalized_selection = match &input.selection {
         None => None,
-        Some(sel) => {
-            match (input.mode, sel) {
-                (SlicerMode::Categorical, SlicerSelection::Categorical { values, include_null }) => {
-                    let mut deduped = Vec::with_capacity(values.len());
-                    for v in values {
-                        if !deduped.contains(v) {
-                            deduped.push(v.clone());
-                        }
-                    }
-                    if deduped.is_empty() && !include_null {
-                        None
-                    } else {
-                        Some(SlicerSelection::Categorical {
-                            values: deduped,
-                            include_null: *include_null,
-                        })
+        Some(sel) => match (input.mode, sel) {
+            (
+                SlicerMode::Categorical,
+                SlicerSelection::Categorical {
+                    values,
+                    include_null,
+                },
+            ) => {
+                let mut deduped = Vec::with_capacity(values.len());
+                for v in values {
+                    if !deduped.contains(v) {
+                        deduped.push(v.clone());
                     }
                 }
-                (SlicerMode::NumericRange, SlicerSelection::NumericRange { min, max }) => {
-                    if let Some(lo) = min {
-                        if !lo.is_finite() {
-                            return Err(CoreError::InvalidSlicer(
-                                "Numeric Range Slicer minimum must be a finite number".into(),
-                            ));
-                        }
-                    }
-                    if let Some(hi) = max {
-                        if !hi.is_finite() {
-                            return Err(CoreError::InvalidSlicer(
-                                "Numeric Range Slicer maximum must be a finite number".into(),
-                            ));
-                        }
-                    }
-                    if let (Some(lo), Some(hi)) = (min, max) {
-                        if lo > hi {
-                            return Err(CoreError::InvalidSlicer(
-                                "Numeric Range Slicer minimum cannot exceed maximum".into(),
-                            ));
-                        }
-                    }
-                    if min.is_none() && max.is_none() {
-                        None
-                    } else {
-                        Some(SlicerSelection::NumericRange {
-                            min: *min,
-                            max: *max,
-                        })
-                    }
-                }
-                (SlicerMode::DateRange, SlicerSelection::DateRange { start, end }) => {
-                    let clean_start = start
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string);
-                    let clean_end = end
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string);
-                    if let Some(ref s) = clean_start {
-                        if !is_valid_iso_date_or_timestamp(s) {
-                            return Err(CoreError::InvalidSlicer(format!(
-                                "Date Range Slicer start `{s}` must be an ISO date (YYYY-MM-DD) or ISO timestamp"
-                            )));
-                        }
-                    }
-                    if let Some(ref e) = clean_end {
-                        if !is_valid_iso_date_or_timestamp(e) {
-                            return Err(CoreError::InvalidSlicer(format!(
-                                "Date Range Slicer end `{e}` must be an ISO date (YYYY-MM-DD) or ISO timestamp"
-                            )));
-                        }
-                    }
-                    if let (Some(ref s), Some(ref e)) = (&clean_start, &clean_end) {
-                        let s_day = &s[..10];
-                        let e_day = &e[..10];
-                        if s_day > e_day || (s_day == e_day && s.len() > 10 && e.len() > 10 && s > e)
-                        {
-                            return Err(CoreError::InvalidSlicer(
-                                "Date Range Slicer start date cannot be after end date".into(),
-                            ));
-                        }
-                    }
-                    if clean_start.is_none() && clean_end.is_none() {
-                        None
-                    } else {
-                        Some(SlicerSelection::DateRange {
-                            start: clean_start,
-                            end: clean_end,
-                        })
-                    }
-                }
-                _ => {
-                    return Err(CoreError::InvalidSlicer(
-                        "Slicer selection kind does not match Slicer mode".into(),
-                    ));
+                if deduped.is_empty() && !include_null {
+                    None
+                } else {
+                    Some(SlicerSelection::Categorical {
+                        values: deduped,
+                        include_null: *include_null,
+                    })
                 }
             }
-        }
+            (SlicerMode::NumericRange, SlicerSelection::NumericRange { min, max }) => {
+                if let Some(lo) = min {
+                    if !lo.is_finite() {
+                        return Err(CoreError::InvalidSlicer(
+                            "Numeric Range Slicer minimum must be a finite number".into(),
+                        ));
+                    }
+                }
+                if let Some(hi) = max {
+                    if !hi.is_finite() {
+                        return Err(CoreError::InvalidSlicer(
+                            "Numeric Range Slicer maximum must be a finite number".into(),
+                        ));
+                    }
+                }
+                if let (Some(lo), Some(hi)) = (min, max) {
+                    if lo > hi {
+                        return Err(CoreError::InvalidSlicer(
+                            "Numeric Range Slicer minimum cannot exceed maximum".into(),
+                        ));
+                    }
+                }
+                if min.is_none() && max.is_none() {
+                    None
+                } else {
+                    Some(SlicerSelection::NumericRange {
+                        min: *min,
+                        max: *max,
+                    })
+                }
+            }
+            (SlicerMode::DateRange, SlicerSelection::DateRange { start, end }) => {
+                let clean_start = start
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let clean_end = end
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                if let Some(ref s) = clean_start {
+                    if !is_valid_iso_date_or_timestamp(s) {
+                        return Err(CoreError::InvalidSlicer(format!(
+                                "Date Range Slicer start `{s}` must be an ISO date (YYYY-MM-DD) or ISO timestamp"
+                            )));
+                    }
+                }
+                if let Some(ref e) = clean_end {
+                    if !is_valid_iso_date_or_timestamp(e) {
+                        return Err(CoreError::InvalidSlicer(format!(
+                                "Date Range Slicer end `{e}` must be an ISO date (YYYY-MM-DD) or ISO timestamp"
+                            )));
+                    }
+                }
+                if let (Some(ref s), Some(ref e)) = (&clean_start, &clean_end) {
+                    let s_day = &s[..10];
+                    let e_day = &e[..10];
+                    if s_day > e_day || (s_day == e_day && s.len() > 10 && e.len() > 10 && s > e) {
+                        return Err(CoreError::InvalidSlicer(
+                            "Date Range Slicer start date cannot be after end date".into(),
+                        ));
+                    }
+                }
+                if clean_start.is_none() && clean_end.is_none() {
+                    None
+                } else {
+                    Some(SlicerSelection::DateRange {
+                        start: clean_start,
+                        end: clean_end,
+                    })
+                }
+            }
+            _ => {
+                return Err(CoreError::InvalidSlicer(
+                    "Slicer selection kind does not match Slicer mode".into(),
+                ));
+            }
+        },
     };
 
     Ok((title, normalized_selection))
@@ -220,7 +223,10 @@ pub fn execute_slicer_options_query(
             let clean_search = search.map(str::trim).filter(|s| !s.is_empty());
 
             // Count NULL rows under sibling Slicers (show `(Blank)` when nulls exist and match search if any).
-            let null_where = append_where(&filter_clause.where_sql, &format!("{qualified_col} IS NULL"));
+            let null_where = append_where(
+                &filter_clause.where_sql,
+                &format!("{qualified_col} IS NULL"),
+            );
             let null_sql = format!("SELECT COUNT(*) FROM {from_sql}{null_where}");
             let null_count_i64: i64 = conn.query_row(
                 &null_sql,
@@ -229,8 +235,10 @@ pub fn execute_slicer_options_query(
             )?;
             let null_count = usize::try_from(null_count_i64).unwrap_or(0);
 
-            let mut non_null_where =
-                append_where(&filter_clause.where_sql, &format!("{qualified_col} IS NOT NULL"));
+            let mut non_null_where = append_where(
+                &filter_clause.where_sql,
+                &format!("{qualified_col} IS NOT NULL"),
+            );
             let mut query_params = filter_clause.params.clone();
             if let Some(q) = clean_search {
                 non_null_where = append_where(
@@ -284,11 +292,10 @@ pub fn execute_slicer_options_query(
                  FROM {from_sql}{}",
                 filter_clause.where_sql
             );
-            let (min_val, max_val): (Option<f64>, Option<f64>) = conn.query_row(
-                &sql,
-                params_from_iter(filter_clause.params.iter()),
-                |row| Ok((sanitize_opt_f64(row.get(0)?), sanitize_opt_f64(row.get(1)?))),
-            )?;
+            let (min_val, max_val): (Option<f64>, Option<f64>) =
+                conn.query_row(&sql, params_from_iter(filter_clause.params.iter()), |row| {
+                    Ok((sanitize_opt_f64(row.get(0)?), sanitize_opt_f64(row.get(1)?)))
+                })?;
             Ok(SlicerOptions::NumericRange {
                 min: min_val,
                 max: max_val,
@@ -314,11 +321,10 @@ pub fn execute_slicer_options_query(
                 "SELECT {min_expr}, {max_expr} FROM {from_sql}{}",
                 filter_clause.where_sql
             );
-            let (min_val, max_val): (Option<String>, Option<String>) = conn.query_row(
-                &sql,
-                params_from_iter(filter_clause.params.iter()),
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
+            let (min_val, max_val): (Option<String>, Option<String>) =
+                conn.query_row(&sql, params_from_iter(filter_clause.params.iter()), |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?;
             Ok(SlicerOptions::DateRange {
                 min: min_val,
                 max: max_val,
@@ -352,11 +358,17 @@ fn is_valid_iso_date_or_timestamp(raw: &str) -> bool {
         Ok(y) => y,
         Err(_) => return false,
     };
-    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    let is_leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
     let max_day = match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
-        2 => if is_leap { 29 } else { 28 },
+        2 => {
+            if is_leap {
+                29
+            } else {
+                28
+            }
+        }
         _ => return false,
     };
     if day < 1 || day > max_day {

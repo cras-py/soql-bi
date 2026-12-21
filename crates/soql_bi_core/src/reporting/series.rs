@@ -170,8 +170,8 @@ pub(super) fn execute_series_chart_visual(
 
     let multi_dataset = distinct_datasets.len() > 1;
     let dimension_label = format_field_label(dim_ds, dim_col, multi_dataset);
-    let legend_label = resolved_legend
-        .map(|(_, (lds, lcol))| format_field_label(lds, lcol, multi_dataset));
+    let legend_label =
+        resolved_legend.map(|(_, (lds, lcol))| format_field_label(lds, lcol, multi_dataset));
 
     let has_primary = !resolved_primary.is_empty();
     let mut measures: Vec<MeasurePlanEntry<'_>> =

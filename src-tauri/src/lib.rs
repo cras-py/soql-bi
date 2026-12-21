@@ -507,13 +507,7 @@ fn query_slicer_options(
 ) -> Result<SlicerOptions, String> {
     state
         .lock_session()?
-        .query_slicer_options(
-            &report_id,
-            &page_id,
-            &slicer_id,
-            search.as_deref(),
-            limit,
-        )
+        .query_slicer_options(&report_id, &page_id, &slicer_id, search.as_deref(), limit)
         .map_err(|err| err.to_string())
 }
 

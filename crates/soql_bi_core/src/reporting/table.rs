@@ -124,7 +124,9 @@ pub(super) fn execute_table_visual(
             let dt = DuckDbType::from_sql(&col.duckdb_type);
             if dt.is_numeric() {
                 has_any_numeric = true;
-                let qualified = planned.plan.qualified_column(&field.dataset_id, &col.name)?;
+                let qualified = planned
+                    .plan
+                    .qualified_column(&field.dataset_id, &col.name)?;
                 match dt {
                     DuckDbType::Decimal { .. } => {
                         total_exprs.push(format!("CAST(SUM({qualified}) AS VARCHAR)"));

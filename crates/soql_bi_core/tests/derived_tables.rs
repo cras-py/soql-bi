@@ -9,10 +9,9 @@ use std::thread;
 
 use serde_json::{json, Value};
 use soql_bi_core::{
-    Aggregation, BrokenReferenceKind, CliRunner, CoreError, CrossFilter, DiscoveredSfOrg,
-    FieldRef, FilterDirection, GridLayout, RelationshipInput, SaveDerivedTableInput,
-    SaveQueryInput, SortDirection, VisualConfig, VisualData, VisualInput, WorkbookManifest,
-    WorkbookSession,
+    Aggregation, BrokenReferenceKind, CliRunner, CoreError, CrossFilter, DiscoveredSfOrg, FieldRef,
+    FilterDirection, GridLayout, RelationshipInput, SaveDerivedTableInput, SaveQueryInput,
+    SortDirection, VisualConfig, VisualData, VisualInput, WorkbookManifest, WorkbookSession,
 };
 use zip::ZipArchive;
 
@@ -136,7 +135,15 @@ fn temp_file(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("soql-bi-dt-test-{}-{name}", uuid::Uuid::new_v4()))
 }
 
-fn setup_session() -> (WorkbookSession, MockServer, MockCli, DiscoveredSfOrg, String, String, String) {
+fn setup_session() -> (
+    WorkbookSession,
+    MockServer,
+    MockCli,
+    DiscoveredSfOrg,
+    String,
+    String,
+    String,
+) {
     let acc_soql = "SELECT Id, Name, Industry FROM Account";
     let opp_soql = "SELECT Id, Name, AccountId, Amount, StageName FROM Opportunity";
 
@@ -516,7 +523,9 @@ fn topologically_refreshes_derived_tables_handles_drift_and_persists_in_workbook
 
     // Save .soqlbi Workbook -> reopen offline -> Derived Tables & Parquet caches work identically!
     let wb_path = temp_file("with_derived.soqlbi");
-    session.save_workbook(Some(&wb_path)).expect("save workbook");
+    session
+        .save_workbook(Some(&wb_path))
+        .expect("save workbook");
 
     struct OfflineCli;
     impl CliRunner for OfflineCli {
@@ -659,7 +668,10 @@ fn topologically_refreshes_derived_tables_handles_drift_and_persists_in_workbook
             .unwrap();
         let manifest: WorkbookManifest = serde_json::from_str(&raw).unwrap();
         assert!(
-            manifest.derived_tables.iter().all(|d| d.last_error.is_none()),
+            manifest
+                .derived_tables
+                .iter()
+                .all(|d| d.last_error.is_none()),
             "Template export must scrub last_error from Derived Tables"
         );
     }
@@ -766,7 +778,9 @@ fn handles_sql_edge_cases_updates_out_of_order_topo_refresh_dt_relationships_and
         })
         .expect("relationship between two Derived Tables");
 
-    let report = session.create_report("DT-to-DT Report".to_string()).unwrap();
+    let report = session
+        .create_report("DT-to-DT Report".to_string())
+        .unwrap();
     let page_id = report.pages[0].id.clone();
     let visual = session
         .save_visual(
@@ -835,8 +849,12 @@ fn handles_sql_edge_cases_updates_out_of_order_topo_refresh_dt_relationships_and
             "relationships": [],
             "reports": []
         });
-        zip.write_all(serde_json::to_string_pretty(&raw_v1_manifest).unwrap().as_bytes())
-            .unwrap();
+        zip.write_all(
+            serde_json::to_string_pretty(&raw_v1_manifest)
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
         zip.finish().unwrap();
     }
 
