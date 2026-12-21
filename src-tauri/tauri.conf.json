@@ -26,6 +26,9 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "Business",
+    "shortDescription": "Local desktop BI for Salesforce SOQL extracts",
+    "longDescription": "Run read-only Salesforce SOQL Queries, model Datasets with Relationships, Derived Tables, and Measures in embedded DuckDB, and build interactive multi-page Reports.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
