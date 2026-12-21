@@ -1,0 +1,676 @@
+import { useEffect, useState, type ReactNode } from "react";
+import type {
+  Aggregation,
+  ChartSortBy,
+  DatasetSummary,
+  FieldRef,
+  GridLayout,
+  NumberFormat,
+  SortDirection,
+  ValueField,
+  VisualConfig,
+} from "../../lib/ipc";
+import {
+  isNumericDuckDbType,
+  moveListItem,
+  resolveFieldMeta,
+  type ActiveWell,
+} from "../../lib/visualFields";
+
+export interface InspectorSectionProps<T extends VisualConfig> {
+  visualId: string;
+  config: T;
+  datasets: DatasetSummary[];
+  activeWell: ActiveWell;
+  onSelectWell: (well: ActiveWell) => void;
+  onUpdateConfig: (config: VisualConfig) => void;
+}
+
+export const AGGREGATIONS: Array<{ value: Aggregation; label: string }> = [
+  { value: "sum", label: "SUM" },
+  { value: "count", label: "CNT" },
+  { value: "avg", label: "AVG" },
+  { value: "min", label: "MIN" },
+  { value: "max", label: "MAX" },
+];
+
+export const NUMBER_FORMATS: Array<{ value: NumberFormat; label: string }> = [
+  { value: "auto", label: "Auto" },
+  { value: "number", label: "Number" },
+  { value: "currency", label: "Currency" },
+  { value: "percent", label: "Percent" },
+  { value: "compact", label: "Compact" },
+];
+
+const WIDTH_OPTIONS = [
+  { span: 4, label: "1/3" },
+  { span: 6, label: "1/2" },
+  { span: 8, label: "2/3" },
+  { span: 12, label: "Full" },
+];
+
+export function SingleFieldWell({
+  label,
+  placeholder,
+  active,
+  onActivate,
+  datasets,
+  fieldRef,
+  prefix,
+  onRemove,
+  children,
+}: {
+  label: string;
+  placeholder: string;
+  active: boolean;
+  onActivate: () => void;
+  datasets: DatasetSummary[];
+  fieldRef: FieldRef | null;
+  prefix?: string;
+  onRemove: () => void;
+  children?: ReactNode;
+}) {
+  return (
+    <div
+      onClick={onActivate}
+      className={`cursor-pointer rounded-lg border p-2.5 transition ${
+        active
+          ? "border-sky-500/70 bg-sky-500/5"
+          : "border-slate-800 bg-slate-950/60 hover:border-slate-700"
+      }`}
+    >
+      <div className="flex items-center justify-between">
+        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+          {label}
+        </span>
+        {active && <span className="text-[10px] text-sky-400">Target</span>}
+      </div>
+      {fieldRef ? (
+        <FieldChip
+          datasets={datasets}
+          fieldRef={fieldRef}
+          prefix={prefix}
+          onRemove={onRemove}
+        />
+      ) : (
+        <p className="mt-1.5 text-[11px] italic text-slate-500">
+          {placeholder}
+        </p>
+      )}
+      {children}
+    </div>
+  );
+}
+
+export function MultiFieldWell({
+  label,
+  placeholder,
+  active,
+  onActivate,
+  datasets,
+  fields,
+  onChange,
+}: {
+  label: string;
+  placeholder: string;
+  active: boolean;
+  onActivate: () => void;
+  datasets: DatasetSummary[];
+  fields: FieldRef[];
+  onChange: (next: FieldRef[]) => void;
+}) {
+  return (
+    <div
+      onClick={onActivate}
+      className={`cursor-pointer rounded-lg border p-2.5 transition ${
+        active
+          ? "border-sky-500/70 bg-sky-500/5"
+          : "border-slate-800 bg-slate-950/60 hover:border-slate-700"
+      }`}
+    >
+      <div className="flex items-center justify-between">
+        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+          {label} ({fields.length})
+        </span>
+        {active && <span className="text-[10px] text-sky-400">Target</span>}
+      </div>
+      {fields.length === 0 ? (
+        <p className="mt-1.5 text-[11px] italic text-slate-500">
+          {placeholder}
+        </p>
+      ) : (
+        <ul className="mt-1.5 space-y-1">
+          {fields.map((ref, idx) => {
+            const meta = resolveFieldMeta(datasets, ref);
+            return (
+              <li
+                key={`${ref.datasetId}-${ref.column}-${idx}`}
+                className={`flex items-center justify-between gap-1 rounded-md border px-2 py-1 text-[11px] ${
+                  meta.missing
+                    ? "border-amber-500/60 bg-amber-500/15 text-amber-200"
+                    : "border-sky-500/40 bg-sky-500/15 text-sky-100"
+                }`}
+              >
+                <span className="min-w-0 truncate">
+                  <span className="text-slate-300">{meta.datasetName}.</span>
+                  <span className="font-mono font-medium">
+                    {meta.columnName}
+                  </span>
+                </span>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <button
+                    type="button"
+                    disabled={idx === 0}
+                    aria-label={`Move ${meta.datasetName}.${meta.columnName} up`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onChange(moveListItem(fields, idx, -1));
+                    }}
+                    className="rounded px-1 text-[10px] text-slate-300 hover:text-white disabled:opacity-30"
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idx === fields.length - 1}
+                    aria-label={`Move ${meta.datasetName}.${meta.columnName} down`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onChange(moveListItem(fields, idx, 1));
+                    }}
+                    className="rounded px-1 text-[10px] text-slate-300 hover:text-white disabled:opacity-30"
+                  >
+                    ↓
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Clear ${meta.datasetName}.${meta.columnName}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onChange(fields.filter((_, i) => i !== idx));
+                    }}
+                    className="rounded px-1 text-slate-300 hover:text-rose-300"
+                  >
+                    ×
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+export function MultiValueWell({
+  label,
+  placeholder,
+  active,
+  onActivate,
+  datasets,
+  values,
+  onChange,
+}: {
+  label: string;
+  placeholder: string;
+  active: boolean;
+  onActivate: () => void;
+  datasets: DatasetSummary[];
+  values: ValueField[];
+  onChange: (next: ValueField[]) => void;
+}) {
+  return (
+    <div
+      onClick={onActivate}
+      className={`cursor-pointer rounded-lg border p-2.5 transition ${
+        active
+          ? "border-sky-500/70 bg-sky-500/5"
+          : "border-slate-800 bg-slate-950/60 hover:border-slate-700"
+      }`}
+    >
+      <div className="flex items-center justify-between">
+        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+          {label} ({values.length})
+        </span>
+        {active && <span className="text-[10px] text-sky-400">Target</span>}
+      </div>
+      {values.length === 0 ? (
+        <p className="mt-1.5 text-[11px] italic text-slate-500">
+          {placeholder}
+        </p>
+      ) : (
+        <ul className="mt-1.5 space-y-1.5">
+          {values.map((vf, idx) => {
+            const meta = resolveFieldMeta(datasets, vf.field);
+            const nonNumeric =
+              meta.duckdbType != null && !isNumericDuckDbType(meta.duckdbType);
+            return (
+              <li
+                key={`${vf.field.datasetId}-${vf.field.column}-${idx}`}
+                className={`space-y-1 rounded-md border p-1.5 text-[11px] ${
+                  meta.missing
+                    ? "border-amber-500/60 bg-amber-500/15 text-amber-200"
+                    : "border-sky-500/40 bg-sky-500/15 text-sky-100"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="min-w-0 truncate">
+                    <span className="mr-1 font-semibold text-sky-300">
+                      {vf.aggregation.toUpperCase()}
+                    </span>
+                    <span className="text-slate-300">{meta.datasetName}.</span>
+                    <span className="font-mono font-medium">
+                      {meta.columnName}
+                    </span>
+                    {meta.missing && (
+                      <span className="ml-1 text-[10px]">(missing)</span>
+                    )}
+                  </span>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      aria-label={`Move ${meta.datasetName}.${meta.columnName} up`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onChange(moveListItem(values, idx, -1));
+                      }}
+                      className="rounded px-1 text-[10px] text-slate-300 hover:text-white disabled:opacity-30"
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === values.length - 1}
+                      aria-label={`Move ${meta.datasetName}.${meta.columnName} down`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onChange(moveListItem(values, idx, 1));
+                      }}
+                      className="rounded px-1 text-[10px] text-slate-300 hover:text-white disabled:opacity-30"
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${meta.datasetName}.${meta.columnName} value`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onChange(values.filter((_, i) => i !== idx));
+                      }}
+                      className="rounded px-1 text-slate-300 hover:text-rose-300"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-5 gap-1">
+                  {AGGREGATIONS.map((agg) => {
+                    const disabled = nonNumeric && agg.value !== "count";
+                    const isActive = vf.aggregation === agg.value;
+                    return (
+                      <button
+                        key={agg.value}
+                        type="button"
+                        disabled={disabled}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const next = values.map((item, i) =>
+                            i === idx
+                              ? { ...item, aggregation: agg.value }
+                              : item,
+                          );
+                          onChange(next);
+                        }}
+                        className={`rounded py-0.5 text-[9px] font-semibold transition ${
+                          isActive
+                            ? "bg-sky-600 text-white"
+                            : "bg-slate-950/70 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-30"
+                        }`}
+                      >
+                        {agg.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+export function AggregationPills({
+  datasets,
+  fieldRef,
+  value,
+  onChange,
+}: {
+  datasets: DatasetSummary[];
+  fieldRef: FieldRef | null;
+  value: Aggregation;
+  onChange: (agg: Aggregation) => void;
+}) {
+  const valueMeta = fieldRef ? resolveFieldMeta(datasets, fieldRef) : null;
+  const nonNumeric =
+    valueMeta?.duckdbType != null && !isNumericDuckDbType(valueMeta.duckdbType);
+
+  return (
+    <div
+      role="group"
+      aria-label="Aggregation"
+      className="mt-2 grid grid-cols-5 gap-1"
+    >
+      {AGGREGATIONS.map((agg) => {
+        const disabled = nonNumeric && agg.value !== "count";
+        const active = value === agg.value;
+        return (
+          <button
+            key={agg.value}
+            type="button"
+            disabled={disabled}
+            title={
+              disabled ? `${agg.label} requires a numeric field` : agg.label
+            }
+            onClick={(e) => {
+              e.stopPropagation();
+              onChange(agg.value);
+            }}
+            className={`rounded py-1 text-[10px] font-semibold transition ${
+              active
+                ? "bg-sky-600 text-white"
+                : "bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-30"
+            }`}
+          >
+            {agg.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function SortByToggle({
+  sortBy,
+  onChange,
+}: {
+  sortBy: ChartSortBy;
+  onChange: (next: ChartSortBy) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+        Sort By
+      </span>
+      <div
+        role="group"
+        aria-label="Chart Sort By"
+        className="grid grid-cols-2 gap-1 rounded-md border border-slate-800 bg-slate-950 p-0.5"
+      >
+        <button
+          type="button"
+          onClick={() => onChange("value")}
+          className={`rounded py-1 text-[10px] font-medium ${
+            sortBy === "value"
+              ? "bg-sky-600 text-white"
+              : "text-slate-400 hover:text-slate-200"
+          }`}
+        >
+          Value
+        </button>
+        <button
+          type="button"
+          onClick={() => onChange("category")}
+          className={`rounded py-1 text-[10px] font-medium ${
+            sortBy === "category"
+              ? "bg-sky-600 text-white"
+              : "text-slate-400 hover:text-slate-200"
+          }`}
+        >
+          Axis
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function NumericDraftInput({
+  label,
+  ariaLabel,
+  value,
+  min,
+  max,
+  fallback,
+  resetKey,
+  onCommit,
+  inputClassName = "rounded-md border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-100",
+}: {
+  label: string;
+  ariaLabel: string;
+  value: number;
+  min: number;
+  max: number;
+  fallback: number;
+  resetKey: string;
+  onCommit: (next: number) => void;
+  inputClassName?: string;
+}) {
+  const [draft, setDraft] = useState(String(value));
+
+  useEffect(() => {
+    setDraft(String(value));
+  }, [resetKey, value]);
+
+  const commit = () => {
+    const parsed = Math.min(
+      max,
+      Math.max(min, Number.parseInt(draft, 10) || fallback),
+    );
+    setDraft(String(parsed));
+    if (parsed !== value) {
+      onCommit(parsed);
+    }
+  };
+
+  return (
+    <label className="flex flex-col gap-1">
+      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+        {label}
+      </span>
+      <input
+        aria-label={ariaLabel}
+        type="number"
+        min={min}
+        max={max}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            commit();
+          }
+        }}
+        className={inputClassName}
+      />
+    </label>
+  );
+}
+
+export function SortDirectionToggle({
+  label,
+  ariaLabel,
+  value,
+  onChange,
+}: {
+  label: string;
+  ariaLabel: string;
+  value: SortDirection;
+  onChange: (dir: SortDirection) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+        {label}
+      </span>
+      <div
+        role="group"
+        aria-label={ariaLabel}
+        className="grid grid-cols-2 gap-1 rounded-md border border-slate-800 bg-slate-950 p-0.5"
+      >
+        <button
+          type="button"
+          onClick={() => onChange("desc")}
+          className={`rounded py-1 text-[10px] font-medium ${
+            value === "desc"
+              ? "bg-sky-600 text-white"
+              : "text-slate-400 hover:text-slate-200"
+          }`}
+        >
+          High
+        </button>
+        <button
+          type="button"
+          onClick={() => onChange("asc")}
+          className={`rounded py-1 text-[10px] font-medium ${
+            value === "asc"
+              ? "bg-sky-600 text-white"
+              : "text-slate-400 hover:text-slate-200"
+          }`}
+        >
+          Low
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function SortAndLimitControls({
+  visualId,
+  sortDirection,
+  limit,
+  onSortDirectionChange,
+  onLimitChange,
+}: {
+  visualId: string;
+  sortDirection: SortDirection;
+  limit: number;
+  onSortDirectionChange: (dir: SortDirection) => void;
+  onLimitChange: (limit: number) => void;
+}) {
+  return (
+    <div className="grid grid-cols-2 gap-2">
+      <SortDirectionToggle
+        label="Sort"
+        ariaLabel="Chart Sort Direction"
+        value={sortDirection}
+        onChange={onSortDirectionChange}
+      />
+
+      <NumericDraftInput
+        label="Top N"
+        ariaLabel="Top N Groups"
+        value={limit}
+        min={1}
+        max={200}
+        fallback={25}
+        resetKey={visualId}
+        onCommit={onLimitChange}
+      />
+    </div>
+  );
+}
+
+export function LayoutControls({
+  layout,
+  onChange,
+}: {
+  layout: GridLayout;
+  onChange: (layout: GridLayout) => void;
+}) {
+  return (
+    <div className="space-y-2 border-t border-slate-800 pt-3">
+      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+        Visual Layout
+      </span>
+      <div className="grid grid-cols-4 gap-1">
+        {WIDTH_OPTIONS.map((opt) => (
+          <button
+            key={opt.span}
+            type="button"
+            onClick={() => onChange({ ...layout, colSpan: opt.span })}
+            className={`rounded py-1 text-[10px] font-medium ${
+              layout.colSpan === opt.span
+                ? "bg-sky-600 text-white"
+                : "border border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-100"
+            }`}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+      <div className="grid grid-cols-2 gap-1">
+        {[1, 2].map((rows) => (
+          <button
+            key={rows}
+            type="button"
+            onClick={() => onChange({ ...layout, rowSpan: rows })}
+            className={`rounded py-1 text-[10px] font-medium ${
+              layout.rowSpan === rows
+                ? "bg-sky-600 text-white"
+                : "border border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-100"
+            }`}
+          >
+            Height {rows}×
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function FieldChip({
+  datasets,
+  fieldRef,
+  prefix,
+  onRemove,
+}: {
+  datasets: DatasetSummary[];
+  fieldRef: FieldRef;
+  prefix?: string;
+  onRemove: () => void;
+}) {
+  const meta = resolveFieldMeta(datasets, fieldRef);
+  return (
+    <div
+      className={`mt-1.5 flex items-center justify-between gap-1.5 rounded-md border px-2 py-1 text-[11px] ${
+        meta.missing
+          ? "border-amber-500/60 bg-amber-500/15 text-amber-200"
+          : "border-sky-500/40 bg-sky-500/15 text-sky-100"
+      }`}
+    >
+      <span className="min-w-0 truncate">
+        {prefix && (
+          <span className="mr-1 font-semibold text-sky-300">{prefix}</span>
+        )}
+        <span className="text-slate-300">{meta.datasetName}.</span>
+        <span className="font-mono font-medium">{meta.columnName}</span>
+        {meta.missing && <span className="ml-1 text-[10px]">(missing)</span>}
+      </span>
+      <button
+        type="button"
+        aria-label={`Clear ${meta.datasetName}.${meta.columnName}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onRemove();
+        }}
+        className="shrink-0 rounded px-1 text-slate-300 hover:bg-slate-800 hover:text-rose-300"
+      >
+        ×
+      </button>
+    </div>
+  );
+}

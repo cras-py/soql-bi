@@ -1,0 +1,962 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const DEFAULT_TABLE_PAGE_SIZE: usize = 50;
+pub const DEFAULT_BAR_CHART_LIMIT: usize = 25;
+pub const DEFAULT_SCATTER_LIMIT: usize = 200;
+pub const DEFAULT_MATRIX_ROW_LIMIT: usize = 100;
+pub const DEFAULT_MATRIX_COL_LIMIT: usize = 25;
+pub(super) const MAX_LEGEND_SERIES: usize = 25;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldRef {
+    pub dataset_id: String,
+    pub column: String,
+}
+
+impl FieldRef {
+    pub fn new(dataset_id: impl Into<String>, column: impl Into<String>) -> Self {
+        Self {
+            dataset_id: dataset_id.into(),
+            column: column.into(),
+        }
+    }
+
+    pub fn matches(&self, other: &Self) -> bool {
+        self.dataset_id == other.dataset_id && self.column.eq_ignore_ascii_case(&other.column)
+    }
+
+    pub fn is_non_empty(&self) -> bool {
+        !self.dataset_id.trim().is_empty() && !self.column.trim().is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Aggregation {
+    #[default]
+    Sum,
+    Count,
+    Avg,
+    Min,
+    Max,
+}
+
+impl Aggregation {
+    pub fn sql_fn(self) -> &'static str {
+        match self {
+            Self::Sum => "SUM",
+            Self::Count => "COUNT",
+            Self::Avg => "AVG",
+            Self::Min => "MIN",
+            Self::Max => "MAX",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ValueField {
+    pub field: FieldRef,
+    #[serde(default)]
+    pub aggregation: Aggregation,
+}
+
+impl ValueField {
+    pub fn new(field: FieldRef, aggregation: Aggregation) -> Self {
+        Self { field, aggregation }
+    }
+
+    pub fn is_non_empty(&self) -> bool {
+        self.field.is_non_empty()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SortDirection {
+    Asc,
+    #[default]
+    Desc,
+}
+
+impl SortDirection {
+    pub fn sql_keyword(self) -> &'static str {
+        match self {
+            Self::Asc => "ASC",
+            Self::Desc => "DESC",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChartSortBy {
+    #[default]
+    Value,
+    Category,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NumberFormat {
+    #[default]
+    Auto,
+    Number,
+    Currency,
+    Percent,
+    Compact,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GridLayout {
+    /// Width in a 12-column snap grid (clamped to 3..=12).
+    pub col_span: u8,
+    /// Height in grid rows (clamped to 1..=2).
+    pub row_span: u8,
+}
+
+impl Default for GridLayout {
+    fn default() -> Self {
+        Self {
+            col_span: 6,
+            row_span: 1,
+        }
+    }
+}
+
+impl GridLayout {
+    pub fn normalized(self) -> Self {
+        Self {
+            col_span: self.col_span.clamp(3, 12),
+            row_span: self.row_span.clamp(1, 2),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum VisualConfig {
+    #[serde(rename_all = "camelCase")]
+    Table {
+        #[serde(default)]
+        columns: Vec<FieldRef>,
+        #[serde(default)]
+        sort_by: Option<FieldRef>,
+        #[serde(default)]
+        sort_direction: SortDirection,
+        #[serde(default = "default_table_page_size")]
+        page_size: usize,
+        #[serde(default)]
+        show_totals: bool,
+    },
+    /// Legacy single-measure bar chart kept for backwards compatibility with v1 Workbooks.
+    #[serde(rename_all = "camelCase")]
+    BarChart {
+        #[serde(default)]
+        dimension: Option<FieldRef>,
+        #[serde(default)]
+        value_field: Option<FieldRef>,
+        #[serde(default)]
+        aggregation: Aggregation,
+        #[serde(default)]
+        sort_direction: SortDirection,
+        #[serde(default = "default_bar_chart_limit")]
+        limit: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    ClusteredColumn {
+        #[serde(default)]
+        dimension: Option<FieldRef>,
+        #[serde(default)]
+        legend: Option<FieldRef>,
+        #[serde(default)]
+        values: Vec<ValueField>,
+        #[serde(default)]
+        sort_by: ChartSortBy,
+        #[serde(default)]
+        sort_direction: SortDirection,
+        #[serde(default = "default_bar_chart_limit")]
+        limit: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    StackedColumn {
+        #[serde(default)]
+        dimension: Option<FieldRef>,
+        #[serde(default)]
+        legend: Option<FieldRef>,
+        #[serde(default)]
+        values: Vec<ValueField>,
+        #[serde(default)]
+        sort_by: ChartSortBy,
+        #[serde(default)]
+        sort_direction: SortDirection,
+        #[serde(default = "default_bar_chart_limit")]
+        limit: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    ClusteredBar {
+        #[serde(default)]
+        dimension: Option<FieldRef>,
+        #[serde(default)]
+        legend: Option<FieldRef>,
+        #[serde(default)]
+        values: Vec<ValueField>,
+        #[serde(default)]
+        sort_by: ChartSortBy,
+        #[serde(default)]
+        sort_direction: SortDirection,
+        #[serde(default = "default_bar_chart_limit")]
+        limit: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    StackedBar {
+        #[serde(default)]
+        dimension: Option<FieldRef>,
+        #[serde(default)]
+        legend: Option<FieldRef>,
+        #[serde(default)]
+        values: Vec<ValueField>,
+        #[serde(default)]
+        sort_by: ChartSortBy,
+        #[serde(default)]
+        sort_direction: SortDirection,
+        #[serde(default = "default_bar_chart_limit")]
+        limit: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    Line {
+        #[serde(default)]
+        dimension: Option<FieldRef>,
+        #[serde(default)]
+        legend: Option<FieldRef>,
+        #[serde(default)]
+        values: Vec<ValueField>,
+        #[serde(default)]
+        sort_by: ChartSortBy,
+        #[serde(default)]
+        sort_direction: SortDirection,
+        #[serde(default = "default_bar_chart_limit")]
+        limit: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    Area {
+        #[serde(default)]
+        dimension: Option<FieldRef>,
+        #[serde(default)]
+        legend: Option<FieldRef>,
+        #[serde(default)]
+        values: Vec<ValueField>,
+        #[serde(default)]
+        sort_by: ChartSortBy,
+        #[serde(default)]
+        sort_direction: SortDirection,
+        #[serde(default = "default_bar_chart_limit")]
+        limit: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    Combo {
+        #[serde(default)]
+        dimension: Option<FieldRef>,
+        #[serde(default)]
+        legend: Option<FieldRef>,
+        #[serde(default)]
+        column_values: Vec<ValueField>,
+        #[serde(default)]
+        line_values: Vec<ValueField>,
+        #[serde(default)]
+        sort_by: ChartSortBy,
+        #[serde(default)]
+        sort_direction: SortDirection,
+        #[serde(default = "default_bar_chart_limit")]
+        limit: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    KpiCard {
+        #[serde(default)]
+        value_field: Option<FieldRef>,
+        #[serde(default)]
+        aggregation: Aggregation,
+        #[serde(default)]
+        format: NumberFormat,
+        #[serde(default)]
+        decimals: Option<u8>,
+        #[serde(default)]
+        prefix: Option<String>,
+        #[serde(default)]
+        suffix: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Pie {
+        #[serde(default)]
+        dimension: Option<FieldRef>,
+        #[serde(default)]
+        value_field: Option<FieldRef>,
+        #[serde(default)]
+        aggregation: Aggregation,
+        #[serde(default)]
+        sort_direction: SortDirection,
+        #[serde(default = "default_bar_chart_limit")]
+        limit: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    Donut {
+        #[serde(default)]
+        dimension: Option<FieldRef>,
+        #[serde(default)]
+        value_field: Option<FieldRef>,
+        #[serde(default)]
+        aggregation: Aggregation,
+        #[serde(default)]
+        sort_direction: SortDirection,
+        #[serde(default = "default_bar_chart_limit")]
+        limit: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    Funnel {
+        #[serde(default)]
+        dimension: Option<FieldRef>,
+        #[serde(default)]
+        value_field: Option<FieldRef>,
+        #[serde(default)]
+        aggregation: Aggregation,
+        #[serde(default)]
+        sort_direction: SortDirection,
+        #[serde(default = "default_bar_chart_limit")]
+        limit: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    Treemap {
+        #[serde(default)]
+        dimension: Option<FieldRef>,
+        #[serde(default)]
+        legend: Option<FieldRef>,
+        #[serde(default)]
+        value_field: Option<FieldRef>,
+        #[serde(default)]
+        aggregation: Aggregation,
+        #[serde(default)]
+        sort_direction: SortDirection,
+        #[serde(default = "default_bar_chart_limit")]
+        limit: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    Scatter {
+        #[serde(default)]
+        detail: Option<FieldRef>,
+        #[serde(default)]
+        legend: Option<FieldRef>,
+        #[serde(default)]
+        x_field: Option<ValueField>,
+        #[serde(default)]
+        y_field: Option<ValueField>,
+        #[serde(default)]
+        size_field: Option<ValueField>,
+        #[serde(default = "default_scatter_limit")]
+        limit: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    Matrix {
+        #[serde(default)]
+        rows: Vec<FieldRef>,
+        #[serde(default)]
+        columns: Vec<FieldRef>,
+        #[serde(default)]
+        values: Vec<ValueField>,
+        #[serde(default)]
+        sort_direction: SortDirection,
+        #[serde(default = "default_matrix_row_limit")]
+        row_limit: usize,
+        #[serde(default = "default_matrix_col_limit")]
+        column_limit: usize,
+        #[serde(default = "default_true")]
+        show_row_totals: bool,
+        #[serde(default = "default_true")]
+        show_column_totals: bool,
+    },
+}
+
+fn default_table_page_size() -> usize {
+    DEFAULT_TABLE_PAGE_SIZE
+}
+
+fn default_bar_chart_limit() -> usize {
+    DEFAULT_BAR_CHART_LIMIT
+}
+
+fn default_scatter_limit() -> usize {
+    DEFAULT_SCATTER_LIMIT
+}
+
+fn default_matrix_row_limit() -> usize {
+    DEFAULT_MATRIX_ROW_LIMIT
+}
+
+fn default_matrix_col_limit() -> usize {
+    DEFAULT_MATRIX_COL_LIMIT
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Exhaustive borrowed view over `VisualConfig`, collapsing the 6 cartesian variants and
+/// 4 distribution variants into single arms without changing the v1 enum struct-variant
+/// wire schema or needing `unreachable!()` catch-all arms.
+pub(super) enum VisualConfigView<'a> {
+    Table {
+        columns: &'a [FieldRef],
+        sort_by: Option<&'a FieldRef>,
+        sort_direction: SortDirection,
+        page_size: usize,
+        show_totals: bool,
+    },
+    BarChart {
+        dimension: Option<&'a FieldRef>,
+        value_field: Option<&'a FieldRef>,
+        aggregation: Aggregation,
+        sort_direction: SortDirection,
+        limit: usize,
+    },
+    Cartesian {
+        dimension: Option<&'a FieldRef>,
+        legend: Option<&'a FieldRef>,
+        values: &'a [ValueField],
+        sort_by: ChartSortBy,
+        sort_direction: SortDirection,
+        limit: usize,
+        is_line_default: bool,
+    },
+    Combo {
+        dimension: Option<&'a FieldRef>,
+        legend: Option<&'a FieldRef>,
+        column_values: &'a [ValueField],
+        line_values: &'a [ValueField],
+        sort_by: ChartSortBy,
+        sort_direction: SortDirection,
+        limit: usize,
+    },
+    KpiCard {
+        value_field: Option<&'a FieldRef>,
+        aggregation: Aggregation,
+        format: NumberFormat,
+        decimals: Option<u8>,
+        prefix: Option<&'a str>,
+        suffix: Option<&'a str>,
+    },
+    Distribution {
+        dimension: Option<&'a FieldRef>,
+        legend: Option<&'a FieldRef>,
+        value_field: Option<&'a FieldRef>,
+        aggregation: Aggregation,
+        sort_direction: SortDirection,
+        limit: usize,
+        is_treemap: bool,
+    },
+    Scatter {
+        detail: Option<&'a FieldRef>,
+        legend: Option<&'a FieldRef>,
+        x_field: Option<&'a ValueField>,
+        y_field: Option<&'a ValueField>,
+        size_field: Option<&'a ValueField>,
+        limit: usize,
+    },
+    Matrix {
+        rows: &'a [FieldRef],
+        columns: &'a [FieldRef],
+        values: &'a [ValueField],
+        sort_direction: SortDirection,
+        row_limit: usize,
+        column_limit: usize,
+        show_row_totals: bool,
+        show_column_totals: bool,
+    },
+}
+
+impl VisualConfig {
+    pub(super) fn as_view(&self) -> VisualConfigView<'_> {
+        match self {
+            Self::Table {
+                columns,
+                sort_by,
+                sort_direction,
+                page_size,
+                show_totals,
+            } => VisualConfigView::Table {
+                columns,
+                sort_by: sort_by.as_ref(),
+                sort_direction: *sort_direction,
+                page_size: *page_size,
+                show_totals: *show_totals,
+            },
+            Self::BarChart {
+                dimension,
+                value_field,
+                aggregation,
+                sort_direction,
+                limit,
+            } => VisualConfigView::BarChart {
+                dimension: dimension.as_ref(),
+                value_field: value_field.as_ref(),
+                aggregation: *aggregation,
+                sort_direction: *sort_direction,
+                limit: *limit,
+            },
+            Self::ClusteredColumn {
+                dimension,
+                legend,
+                values,
+                sort_by,
+                sort_direction,
+                limit,
+            }
+            | Self::StackedColumn {
+                dimension,
+                legend,
+                values,
+                sort_by,
+                sort_direction,
+                limit,
+            }
+            | Self::ClusteredBar {
+                dimension,
+                legend,
+                values,
+                sort_by,
+                sort_direction,
+                limit,
+            }
+            | Self::StackedBar {
+                dimension,
+                legend,
+                values,
+                sort_by,
+                sort_direction,
+                limit,
+            } => VisualConfigView::Cartesian {
+                dimension: dimension.as_ref(),
+                legend: legend.as_ref(),
+                values,
+                sort_by: *sort_by,
+                sort_direction: *sort_direction,
+                limit: *limit,
+                is_line_default: false,
+            },
+            Self::Line {
+                dimension,
+                legend,
+                values,
+                sort_by,
+                sort_direction,
+                limit,
+            }
+            | Self::Area {
+                dimension,
+                legend,
+                values,
+                sort_by,
+                sort_direction,
+                limit,
+            } => VisualConfigView::Cartesian {
+                dimension: dimension.as_ref(),
+                legend: legend.as_ref(),
+                values,
+                sort_by: *sort_by,
+                sort_direction: *sort_direction,
+                limit: *limit,
+                is_line_default: true,
+            },
+            Self::Combo {
+                dimension,
+                legend,
+                column_values,
+                line_values,
+                sort_by,
+                sort_direction,
+                limit,
+            } => VisualConfigView::Combo {
+                dimension: dimension.as_ref(),
+                legend: legend.as_ref(),
+                column_values,
+                line_values,
+                sort_by: *sort_by,
+                sort_direction: *sort_direction,
+                limit: *limit,
+            },
+            Self::KpiCard {
+                value_field,
+                aggregation,
+                format,
+                decimals,
+                prefix,
+                suffix,
+            } => VisualConfigView::KpiCard {
+                value_field: value_field.as_ref(),
+                aggregation: *aggregation,
+                format: *format,
+                decimals: *decimals,
+                prefix: prefix.as_deref(),
+                suffix: suffix.as_deref(),
+            },
+            Self::Pie {
+                dimension,
+                value_field,
+                aggregation,
+                sort_direction,
+                limit,
+            }
+            | Self::Donut {
+                dimension,
+                value_field,
+                aggregation,
+                sort_direction,
+                limit,
+            }
+            | Self::Funnel {
+                dimension,
+                value_field,
+                aggregation,
+                sort_direction,
+                limit,
+            } => VisualConfigView::Distribution {
+                dimension: dimension.as_ref(),
+                legend: None,
+                value_field: value_field.as_ref(),
+                aggregation: *aggregation,
+                sort_direction: *sort_direction,
+                limit: *limit,
+                is_treemap: false,
+            },
+            Self::Treemap {
+                dimension,
+                legend,
+                value_field,
+                aggregation,
+                sort_direction,
+                limit,
+            } => VisualConfigView::Distribution {
+                dimension: dimension.as_ref(),
+                legend: legend.as_ref(),
+                value_field: value_field.as_ref(),
+                aggregation: *aggregation,
+                sort_direction: *sort_direction,
+                limit: *limit,
+                is_treemap: true,
+            },
+            Self::Scatter {
+                detail,
+                legend,
+                x_field,
+                y_field,
+                size_field,
+                limit,
+            } => VisualConfigView::Scatter {
+                detail: detail.as_ref(),
+                legend: legend.as_ref(),
+                x_field: x_field.as_ref(),
+                y_field: y_field.as_ref(),
+                size_field: size_field.as_ref(),
+                limit: *limit,
+            },
+            Self::Matrix {
+                rows,
+                columns,
+                values,
+                sort_direction,
+                row_limit,
+                column_limit,
+                show_row_totals,
+                show_column_totals,
+            } => VisualConfigView::Matrix {
+                rows,
+                columns,
+                values,
+                sort_direction: *sort_direction,
+                row_limit: *row_limit,
+                column_limit: *column_limit,
+                show_row_totals: *show_row_totals,
+                show_column_totals: *show_column_totals,
+            },
+        }
+    }
+
+    pub fn referenced_fields(&self) -> Vec<&FieldRef> {
+        let mut refs: Vec<&FieldRef> = Vec::new();
+        fn push_unique<'a>(refs: &mut Vec<&'a FieldRef>, field: &'a FieldRef) {
+            if field.is_non_empty() && !refs.iter().any(|existing| existing.matches(field)) {
+                refs.push(field);
+            }
+        }
+        fn push_opt<'a>(refs: &mut Vec<&'a FieldRef>, field: Option<&'a FieldRef>) {
+            if let Some(f) = field {
+                push_unique(refs, f);
+            }
+        }
+        fn push_values<'a>(refs: &mut Vec<&'a FieldRef>, values: &'a [ValueField]) {
+            for v in values {
+                push_unique(refs, &v.field);
+            }
+        }
+
+        match self.as_view() {
+            VisualConfigView::Table {
+                columns, sort_by, ..
+            } => {
+                for field in columns {
+                    push_unique(&mut refs, field);
+                }
+                push_opt(&mut refs, sort_by);
+            }
+            VisualConfigView::BarChart {
+                dimension,
+                value_field,
+                ..
+            } => {
+                push_opt(&mut refs, dimension);
+                push_opt(&mut refs, value_field);
+            }
+            VisualConfigView::Cartesian {
+                dimension,
+                legend,
+                values,
+                ..
+            } => {
+                push_opt(&mut refs, dimension);
+                push_opt(&mut refs, legend);
+                push_values(&mut refs, values);
+            }
+            VisualConfigView::Combo {
+                dimension,
+                legend,
+                column_values,
+                line_values,
+                ..
+            } => {
+                push_opt(&mut refs, dimension);
+                push_opt(&mut refs, legend);
+                push_values(&mut refs, column_values);
+                push_values(&mut refs, line_values);
+            }
+            VisualConfigView::KpiCard { value_field, .. } => {
+                push_opt(&mut refs, value_field);
+            }
+            VisualConfigView::Distribution {
+                dimension,
+                legend,
+                value_field,
+                ..
+            } => {
+                push_opt(&mut refs, dimension);
+                push_opt(&mut refs, legend);
+                push_opt(&mut refs, value_field);
+            }
+            VisualConfigView::Scatter {
+                detail,
+                legend,
+                x_field,
+                y_field,
+                size_field,
+                ..
+            } => {
+                push_opt(&mut refs, detail);
+                push_opt(&mut refs, legend);
+                push_opt(&mut refs, x_field.map(|v| &v.field));
+                push_opt(&mut refs, y_field.map(|v| &v.field));
+                push_opt(&mut refs, size_field.map(|v| &v.field));
+            }
+            VisualConfigView::Matrix {
+                rows,
+                columns,
+                values,
+                ..
+            } => {
+                for r in rows {
+                    push_unique(&mut refs, r);
+                }
+                for c in columns {
+                    push_unique(&mut refs, c);
+                }
+                push_values(&mut refs, values);
+            }
+        }
+        refs
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Visual {
+    pub id: String,
+    pub title: String,
+    pub layout: GridLayout,
+    pub config: VisualConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub title: String,
+    #[serde(default)]
+    pub layout: GridLayout,
+    pub config: VisualConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Page {
+    pub id: String,
+    pub name: String,
+    pub visuals: Vec<Visual>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    pub id: String,
+    pub name: String,
+    pub pages: Vec<Page>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossFilter {
+    #[serde(default)]
+    pub source_visual_id: String,
+    pub field: FieldRef,
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualTableColumn {
+    pub dataset_id: String,
+    pub dataset_name: String,
+    pub column: String,
+    pub label: String,
+    pub duckdb_type: String,
+    pub salesforce_type: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChartSeries {
+    pub name: String,
+    pub legend_value: Option<String>,
+    /// `"bar"` or `"line"` (used by Combo and cartesian charts).
+    pub render_as: String,
+    /// `0` = primary Y-axis, `1` = secondary Y-axis.
+    pub y_axis_index: u8,
+    pub values: Vec<Option<f64>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScatterPoint {
+    pub label: Option<String>,
+    pub x: f64,
+    pub y: f64,
+    pub size: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScatterSeries {
+    pub name: String,
+    pub legend_value: Option<String>,
+    pub points: Vec<ScatterPoint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatrixValueSpec {
+    pub label: String,
+    pub field: FieldRef,
+    pub aggregation: Aggregation,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatrixRow {
+    pub row_keys: Vec<String>,
+    /// Outer vec aligns with `column_keys` (or length 1 when no column pivot fields are bound);
+    /// inner vec aligns with `value_specs`.
+    pub cells: Vec<Vec<Option<f64>>>,
+    /// Exact row totals across all (untruncated) columns, aligned with `value_specs`.
+    pub row_totals: Vec<Option<f64>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum VisualData {
+    #[serde(rename_all = "camelCase")]
+    Incomplete { message: String },
+    #[serde(rename_all = "camelCase")]
+    Table {
+        columns: Vec<VisualTableColumn>,
+        rows: Vec<Vec<Value>>,
+        total_rows: usize,
+        offset: usize,
+        limit: usize,
+        #[serde(default)]
+        totals: Option<Vec<Value>>,
+        applied_filter_count: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    BarChart {
+        dimension_label: String,
+        value_label: String,
+        categories: Vec<String>,
+        values: Vec<Option<f64>>,
+        applied_filter_count: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    SeriesChart {
+        dimension_label: String,
+        legend_label: Option<String>,
+        value_labels: Vec<String>,
+        secondary_value_labels: Vec<String>,
+        categories: Vec<String>,
+        series: Vec<ChartSeries>,
+        applied_filter_count: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    KpiCard {
+        value_label: String,
+        value: Option<f64>,
+        record_count: usize,
+        format: NumberFormat,
+        decimals: Option<u8>,
+        prefix: Option<String>,
+        suffix: Option<String>,
+        applied_filter_count: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    Scatter {
+        x_label: String,
+        y_label: String,
+        size_label: Option<String>,
+        detail_label: Option<String>,
+        legend_label: Option<String>,
+        series: Vec<ScatterSeries>,
+        applied_filter_count: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    Matrix {
+        row_labels: Vec<String>,
+        column_labels: Vec<String>,
+        value_specs: Vec<MatrixValueSpec>,
+        column_keys: Vec<Vec<String>>,
+        rows: Vec<MatrixRow>,
+        column_totals: Vec<Vec<Option<f64>>>,
+        grand_totals: Vec<Option<f64>>,
+        total_row_groups: usize,
+        total_column_groups: usize,
+        show_row_totals: bool,
+        show_column_totals: bool,
+        applied_filter_count: usize,
+    },
+}

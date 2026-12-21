@@ -1,0 +1,274 @@
+mod kpi;
+mod matrix;
+mod query;
+mod scatter;
+mod series;
+mod table;
+mod types;
+
+use std::collections::{HashMap, HashSet};
+
+use duckdb::Connection;
+
+use crate::data_model::Relationship;
+use crate::join_planner::DatasetTableRef;
+use crate::{BrokenReferenceKind, CoreError, DatasetSummary, SchemaDriftWarning};
+
+pub use types::{
+    Aggregation, ChartSeries, ChartSortBy, CrossFilter, FieldRef, GridLayout, MatrixRow,
+    MatrixValueSpec, NumberFormat, Page, Report, ScatterPoint, ScatterSeries, SortDirection,
+    ValueField, Visual, VisualConfig, VisualData, VisualInput, VisualTableColumn,
+    DEFAULT_BAR_CHART_LIMIT, DEFAULT_MATRIX_COL_LIMIT, DEFAULT_MATRIX_ROW_LIMIT,
+    DEFAULT_SCATTER_LIMIT, DEFAULT_TABLE_PAGE_SIZE,
+};
+
+use query::QueryContext;
+use series::{SeriesQueryParams, SeriesRenderAs};
+use types::VisualConfigView;
+
+pub fn execute_visual_query(
+    conn: &Connection,
+    visual: &Visual,
+    datasets: &HashMap<String, DatasetTableRef<'_>>,
+    relationships: &[Relationship],
+    filters: &[CrossFilter],
+    offset: usize,
+) -> Result<VisualData, CoreError> {
+    let ctx = QueryContext {
+        conn,
+        visual_id: &visual.id,
+        datasets,
+        relationships,
+        filters,
+    };
+
+    match visual.config.as_view() {
+        VisualConfigView::Table {
+            columns,
+            sort_by,
+            sort_direction,
+            page_size,
+            show_totals,
+        } => table::execute_table_visual(
+            &ctx,
+            columns,
+            sort_by,
+            sort_direction,
+            page_size,
+            show_totals,
+            offset,
+        ),
+        VisualConfigView::BarChart {
+            dimension,
+            value_field,
+            aggregation,
+            sort_direction,
+            limit,
+        } => series::execute_bar_chart_visual(
+            &ctx,
+            dimension,
+            value_field,
+            aggregation,
+            sort_direction,
+            limit,
+        ),
+        VisualConfigView::Cartesian {
+            dimension,
+            legend,
+            values,
+            sort_by,
+            sort_direction,
+            limit,
+            is_line_default,
+        } => {
+            let (primary_render_as, incomplete_message) = if is_line_default {
+                (
+                    SeriesRenderAs::Line,
+                    "Bind an X-Axis field and at least one Y-Axis Value field to render this Visual.",
+                )
+            } else {
+                (
+                    SeriesRenderAs::Bar,
+                    "Bind a Category (Axis) field and at least one Value field to render this Visual.",
+                )
+            };
+            series::execute_series_chart_visual(
+                &ctx,
+                SeriesQueryParams {
+                    dimension,
+                    legend,
+                    primary_values: values,
+                    secondary_values: &[],
+                    primary_render_as,
+                    sort_by,
+                    sort_direction,
+                    limit,
+                    incomplete_message,
+                },
+            )
+        }
+        VisualConfigView::Combo {
+            dimension,
+            legend,
+            column_values,
+            line_values,
+            sort_by,
+            sort_direction,
+            limit,
+        } => series::execute_series_chart_visual(
+            &ctx,
+            SeriesQueryParams {
+                dimension,
+                legend,
+                primary_values: column_values,
+                secondary_values: line_values,
+                primary_render_as: SeriesRenderAs::Bar,
+                sort_by,
+                sort_direction,
+                limit,
+                incomplete_message:
+                    "Bind an X-Axis field and at least one Column or Line Value field to render this Combo Visual.",
+            },
+        ),
+        VisualConfigView::Distribution {
+            dimension,
+            legend,
+            value_field,
+            aggregation,
+            sort_direction,
+            limit,
+            is_treemap,
+        } => {
+            let single = value_field
+                .filter(|f| f.is_non_empty())
+                .map(|f| vec![ValueField::new(f.clone(), aggregation)])
+                .unwrap_or_default();
+            let incomplete_message = if is_treemap {
+                "Bind a Category field and a Value field to render this Treemap Visual."
+            } else {
+                "Bind both a Category (Legend) field and a Value field to render this Visual."
+            };
+            series::execute_series_chart_visual(
+                &ctx,
+                SeriesQueryParams {
+                    dimension,
+                    legend,
+                    primary_values: &single,
+                    secondary_values: &[],
+                    primary_render_as: SeriesRenderAs::Bar,
+                    sort_by: ChartSortBy::Value,
+                    sort_direction,
+                    limit,
+                    incomplete_message,
+                },
+            )
+        }
+        VisualConfigView::KpiCard {
+            value_field,
+            aggregation,
+            format,
+            decimals,
+            prefix,
+            suffix,
+        } => kpi::execute_kpi_card_visual(
+            &ctx,
+            value_field,
+            aggregation,
+            format,
+            decimals,
+            prefix,
+            suffix,
+        ),
+        VisualConfigView::Scatter {
+            detail,
+            legend,
+            x_field,
+            y_field,
+            size_field,
+            limit,
+        } => scatter::execute_scatter_visual(
+            &ctx,
+            detail,
+            legend,
+            x_field,
+            y_field,
+            size_field,
+            limit,
+        ),
+        VisualConfigView::Matrix {
+            rows,
+            columns,
+            values,
+            sort_direction,
+            row_limit,
+            column_limit,
+            show_row_totals,
+            show_column_totals,
+        } => matrix::execute_matrix_visual(
+            &ctx,
+            rows,
+            columns,
+            values,
+            sort_direction,
+            row_limit,
+            column_limit,
+            show_row_totals,
+            show_column_totals,
+        ),
+    }
+}
+
+pub fn compute_visual_schema_drift_warnings(
+    reports: &[Report],
+    datasets: &HashMap<String, DatasetSummary>,
+) -> Vec<SchemaDriftWarning> {
+    let mut warnings = Vec::new();
+
+    for report in reports {
+        for page in &report.pages {
+            for visual in &page.visuals {
+                let mut warned_missing_datasets: HashSet<&str> = HashSet::new();
+                for field in visual.config.referenced_fields() {
+                    match datasets.get(&field.dataset_id) {
+                        None => {
+                            if warned_missing_datasets.insert(field.dataset_id.as_str()) {
+                                warnings.push(SchemaDriftWarning {
+                                    target_kind: BrokenReferenceKind::Visual,
+                                    target_id: visual.id.clone(),
+                                    dataset_id: field.dataset_id.clone(),
+                                    dataset_name: field.dataset_id.clone(),
+                                    missing_column: String::new(),
+                                    message: format!(
+                                        "Visual `{}` references missing Dataset `{}`",
+                                        visual.title, field.dataset_id
+                                    ),
+                                });
+                            }
+                        }
+                        Some(ds) => {
+                            let exists = ds
+                                .columns
+                                .iter()
+                                .any(|c| c.name.eq_ignore_ascii_case(&field.column));
+                            if !exists {
+                                warnings.push(SchemaDriftWarning {
+                                    target_kind: BrokenReferenceKind::Visual,
+                                    target_id: visual.id.clone(),
+                                    dataset_id: ds.id.clone(),
+                                    dataset_name: ds.name.clone(),
+                                    missing_column: field.column.clone(),
+                                    message: format!(
+                                        "Column `{}` used by Visual `{}` is missing on Dataset `{}` after refresh",
+                                        field.column, visual.title, ds.name
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    warnings
+}

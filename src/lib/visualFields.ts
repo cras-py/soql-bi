@@ -61,6 +61,27 @@ export type KpiCardVisualConfig = Extract<VisualConfig, { kind: "kpiCard" }>;
 export type ScatterVisualConfig = Extract<VisualConfig, { kind: "scatter" }>;
 export type MatrixVisualConfig = Extract<VisualConfig, { kind: "matrix" }>;
 
+type ConfigByKind = {
+  table: TableVisualConfig;
+  barChart: BarChartVisualConfig;
+  clusteredColumn: Extract<VisualConfig, { kind: "clusteredColumn" }>;
+  stackedColumn: Extract<VisualConfig, { kind: "stackedColumn" }>;
+  clusteredBar: Extract<VisualConfig, { kind: "clusteredBar" }>;
+  stackedBar: Extract<VisualConfig, { kind: "stackedBar" }>;
+  line: Extract<VisualConfig, { kind: "line" }>;
+  area: Extract<VisualConfig, { kind: "area" }>;
+  combo: ComboVisualConfig;
+  kpiCard: KpiCardVisualConfig;
+  pie: Extract<VisualConfig, { kind: "pie" }>;
+  donut: Extract<VisualConfig, { kind: "donut" }>;
+  funnel: Extract<VisualConfig, { kind: "funnel" }>;
+  treemap: Extract<VisualConfig, { kind: "treemap" }>;
+  scatter: ScatterVisualConfig;
+  matrix: MatrixVisualConfig;
+};
+
+type ConfigForKind<K extends VisualKind> = ConfigByKind[K];
+
 export interface VisualKindMeta {
   kind: Exclude<VisualKind, "barChart">;
   label: string;
@@ -69,158 +90,886 @@ export interface VisualKindMeta {
   defaultLayout: GridLayout;
 }
 
-export const GALLERY_VISUAL_KINDS: VisualKindMeta[] = [
-  {
-    kind: "clusteredColumn",
-    label: "Clustered Column",
-    shortBadge: "Column",
+interface ExtractedBindings {
+  primaryDimension: FieldRef | null;
+  secondaryDimension: FieldRef | null;
+  scatterDetail: FieldRef | null;
+  rowDimensions: FieldRef[];
+  columnDimensions: FieldRef[];
+  values: ValueField[];
+  secondaryValues: ValueField[];
+  scatterX: ValueField | null;
+  scatterY: ValueField | null;
+  scatterSize: ValueField | null;
+  allFields: FieldRef[];
+  sortBy: ChartSortBy | null;
+  sortDirection: SortDirection;
+  limit: number;
+  pageSize: number;
+  showTotals: boolean;
+}
+
+export interface VisualKindDescriptor<K extends VisualKind = VisualKind> {
+  kind: K;
+  label: string;
+  shortBadge: string;
+  group: "core" | "summary" | "tabular";
+  inGallery: boolean;
+  isCartesian: boolean;
+  isDistribution: boolean;
+  defaultLayout: GridLayout;
+  createDefaultConfig: () => ConfigForKind<K>;
+  defaultActiveWell: (config: ConfigForKind<K>) => ActiveWell;
+  isCrossFilterValid: (
+    config: ConfigForKind<K>,
+    filterField: FieldRef,
+  ) => boolean;
+  assignWell: (
+    config: ConfigForKind<K>,
+    well: ActiveWell,
+    target: DatasetField,
+  ) => { config: ConfigForKind<K>; nextWell: ActiveWell };
+  extractBindings: (
+    config: ConfigForKind<K>,
+    datasets: DatasetSummary[],
+  ) => ExtractedBindings;
+  fromBindings: (
+    bindings: ExtractedBindings,
+    datasets: DatasetSummary[],
+  ) => ConfigForKind<K>;
+}
+
+type VisualKindRegistry = {
+  [K in VisualKind]: VisualKindDescriptor<K>;
+};
+
+function emptyBindings(): ExtractedBindings {
+  return {
+    primaryDimension: null,
+    secondaryDimension: null,
+    scatterDetail: null,
+    rowDimensions: [],
+    columnDimensions: [],
+    values: [],
+    secondaryValues: [],
+    scatterX: null,
+    scatterY: null,
+    scatterSize: null,
+    allFields: [],
+    sortBy: null,
+    sortDirection: "desc",
+    limit: 25,
+    pageSize: 50,
+    showTotals: true,
+  };
+}
+
+function pushUniqueRef(list: FieldRef[], ref: FieldRef | null | undefined) {
+  if (!ref) return;
+  if (!list.some((existing) => fieldRefMatches(existing, ref))) {
+    list.push(ref);
+  }
+}
+
+function nextSingleAggregation(
+  current: Aggregation,
+  isNumeric: boolean,
+): Aggregation {
+  if (!isNumeric) return "count";
+  return current === "count" ? "sum" : current;
+}
+
+function makeCartesianDescriptor<K extends CartesianVisualKind>(
+  kind: K,
+  label: string,
+  shortBadge: string,
+  trendDefaults = false,
+): VisualKindDescriptor<K> {
+  const build = (fields: CartesianVisualFields): ConfigForKind<K> =>
+    ({ kind, ...fields }) as unknown as ConfigForKind<K>;
+
+  return {
+    kind,
+    label,
+    shortBadge,
     group: "core",
+    inGallery: true,
+    isCartesian: true,
+    isDistribution: false,
     defaultLayout: { colSpan: 6, rowSpan: 1 },
-  },
-  {
-    kind: "stackedColumn",
-    label: "Stacked Column",
-    shortBadge: "Stacked Col",
-    group: "core",
+    createDefaultConfig: () =>
+      build({
+        dimension: null,
+        legend: null,
+        values: [],
+        sortBy: trendDefaults ? "category" : "value",
+        sortDirection: trendDefaults ? "asc" : "desc",
+        limit: trendDefaults ? 50 : 25,
+      }),
+    defaultActiveWell: (cfg) => (cfg.dimension ? "values" : "dimension"),
+    isCrossFilterValid: (cfg, filterField) =>
+      fieldRefMatches(cfg.dimension, filterField),
+    assignWell: (cfg, well, target) => {
+      if (well === "dimension") {
+        const shouldSortCategory =
+          trendDefaults && isDateDuckDbType(target.column.duckdbType);
+        return {
+          config: {
+            ...cfg,
+            dimension: target.field,
+            sortBy: shouldSortCategory ? "category" : cfg.sortBy,
+            sortDirection: shouldSortCategory ? "asc" : cfg.sortDirection,
+          },
+          nextWell: "values",
+        };
+      }
+      if (well === "legend") {
+        return {
+          config: { ...cfg, legend: target.field },
+          nextWell: cfg.values.length === 0 ? "values" : "legend",
+        };
+      }
+      return {
+        config: { ...cfg, values: addValueField(cfg.values, target) },
+        nextWell: "values",
+      };
+    },
+    extractBindings: (cfg) => {
+      const base = emptyBindings();
+      pushUniqueRef(base.allFields, cfg.dimension);
+      pushUniqueRef(base.allFields, cfg.legend);
+      for (const v of cfg.values) pushUniqueRef(base.allFields, v.field);
+      base.primaryDimension = cfg.dimension;
+      base.secondaryDimension = cfg.legend;
+      base.scatterDetail = cfg.dimension;
+      if (cfg.dimension) base.rowDimensions = [cfg.dimension];
+      if (cfg.legend) base.columnDimensions = [cfg.legend];
+      base.values = [...cfg.values];
+      base.sortBy = cfg.sortBy;
+      base.sortDirection = cfg.sortDirection;
+      base.limit = cfg.limit;
+      return base;
+    },
+    fromBindings: (b, datasets) => {
+      const dimMeta = b.primaryDimension
+        ? resolveFieldMeta(datasets, b.primaryDimension)
+        : null;
+      const useDateCategorySort =
+        trendDefaults &&
+        dimMeta?.duckdbType != null &&
+        isDateDuckDbType(dimMeta.duckdbType);
+      return build({
+        dimension: b.primaryDimension,
+        legend: b.secondaryDimension,
+        values: [...b.values, ...b.secondaryValues],
+        sortBy: useDateCategorySort ? "category" : (b.sortBy ?? "value"),
+        sortDirection: useDateCategorySort ? "asc" : b.sortDirection,
+        limit: Math.min(200, Math.max(1, b.limit)),
+      });
+    },
+  };
+}
+
+function makeDistributionDescriptor<
+  K extends Exclude<DistributionVisualKind, "treemap">,
+>(kind: K, label: string): VisualKindDescriptor<K> {
+  const build = (fields: DistributionVisualFields): ConfigForKind<K> =>
+    ({ kind, ...fields }) as unknown as ConfigForKind<K>;
+
+  return {
+    kind,
+    label,
+    shortBadge: label,
+    group: "summary",
+    inGallery: true,
+    isCartesian: false,
+    isDistribution: true,
     defaultLayout: { colSpan: 6, rowSpan: 1 },
-  },
-  {
-    kind: "clusteredBar",
-    label: "Clustered Bar",
-    shortBadge: "Bar",
-    group: "core",
-    defaultLayout: { colSpan: 6, rowSpan: 1 },
-  },
-  {
-    kind: "stackedBar",
-    label: "Stacked Bar",
-    shortBadge: "Stacked Bar",
-    group: "core",
-    defaultLayout: { colSpan: 6, rowSpan: 1 },
-  },
-  {
-    kind: "line",
-    label: "Line",
-    shortBadge: "Line",
-    group: "core",
-    defaultLayout: { colSpan: 6, rowSpan: 1 },
-  },
-  {
-    kind: "area",
-    label: "Area",
-    shortBadge: "Area",
-    group: "core",
-    defaultLayout: { colSpan: 6, rowSpan: 1 },
-  },
-  {
+    createDefaultConfig: () =>
+      build({
+        dimension: null,
+        valueField: null,
+        aggregation: "sum",
+        sortDirection: "desc",
+        limit: 15,
+      }),
+    defaultActiveWell: (cfg) => (cfg.dimension ? "valueField" : "dimension"),
+    isCrossFilterValid: (cfg, filterField) =>
+      fieldRefMatches(cfg.dimension, filterField),
+    assignWell: (cfg, well, target) => {
+      const isNum = isNumericDuckDbType(target.column.duckdbType);
+      if (well === "valueField") {
+        return {
+          config: {
+            ...cfg,
+            valueField: target.field,
+            aggregation: nextSingleAggregation(cfg.aggregation, isNum),
+          },
+          nextWell: "dimension",
+        };
+      }
+      return {
+        config: { ...cfg, dimension: target.field },
+        nextWell: "valueField",
+      };
+    },
+    extractBindings: (cfg) => extractDistributionBindings(cfg, null),
+    fromBindings: (b) => build(distributionFieldsFromBindings(b, 50)),
+  };
+}
+
+function extractDistributionBindings(
+  cfg: DistributionVisualFields,
+  legend: FieldRef | null,
+): ExtractedBindings {
+  const base = emptyBindings();
+  pushUniqueRef(base.allFields, cfg.dimension);
+  pushUniqueRef(base.allFields, legend);
+  pushUniqueRef(base.allFields, cfg.valueField);
+  base.primaryDimension = cfg.dimension;
+  base.secondaryDimension = legend;
+  base.scatterDetail = cfg.dimension;
+  if (cfg.dimension) base.rowDimensions = [cfg.dimension];
+  if (legend) base.columnDimensions = [legend];
+  if (cfg.valueField) {
+    base.values = [{ field: cfg.valueField, aggregation: cfg.aggregation }];
+  }
+  base.sortDirection = cfg.sortDirection;
+  base.limit = cfg.limit;
+  return base;
+}
+
+function distributionFieldsFromBindings(
+  b: ExtractedBindings,
+  maxLimit: number,
+): DistributionVisualFields {
+  const firstValue = b.values[0] ?? b.secondaryValues[0] ?? null;
+  return {
+    dimension: b.primaryDimension,
+    valueField: firstValue?.field ?? null,
+    aggregation: firstValue?.aggregation ?? "sum",
+    sortDirection: b.sortDirection,
+    limit: Math.min(maxLimit, Math.max(1, b.limit)),
+  };
+}
+
+export const VISUAL_KIND_DESCRIPTORS: VisualKindRegistry = {
+  clusteredColumn: makeCartesianDescriptor(
+    "clusteredColumn",
+    "Clustered Column",
+    "Column",
+  ),
+  stackedColumn: makeCartesianDescriptor(
+    "stackedColumn",
+    "Stacked Column",
+    "Stacked Col",
+  ),
+  clusteredBar: makeCartesianDescriptor(
+    "clusteredBar",
+    "Clustered Bar",
+    "Bar",
+  ),
+  stackedBar: makeCartesianDescriptor(
+    "stackedBar",
+    "Stacked Bar",
+    "Stacked Bar",
+  ),
+  line: makeCartesianDescriptor("line", "Line", "Line", true),
+  area: makeCartesianDescriptor("area", "Area", "Area", true),
+  combo: {
     kind: "combo",
     label: "Combo",
     shortBadge: "Combo",
     group: "core",
+    inGallery: true,
+    isCartesian: false,
+    isDistribution: false,
     defaultLayout: { colSpan: 6, rowSpan: 1 },
+    createDefaultConfig: () => ({
+      kind: "combo",
+      dimension: null,
+      legend: null,
+      columnValues: [],
+      lineValues: [],
+      sortBy: "value",
+      sortDirection: "desc",
+      limit: 25,
+    }),
+    defaultActiveWell: (c) => {
+      if (!c.dimension) return "dimension";
+      return c.columnValues.length === 0 ? "columnValues" : "lineValues";
+    },
+    isCrossFilterValid: (c, filterField) =>
+      fieldRefMatches(c.dimension, filterField),
+    assignWell: (c, well, target) => {
+      if (well === "dimension") {
+        return {
+          config: { ...c, dimension: target.field },
+          nextWell:
+            c.columnValues.length === 0 ? "columnValues" : "lineValues",
+        };
+      }
+      if (well === "legend") {
+        return {
+          config: { ...c, legend: target.field },
+          nextWell: "columnValues",
+        };
+      }
+      if (well === "lineValues") {
+        return {
+          config: {
+            ...c,
+            lineValues: addValueField(c.lineValues, target),
+          },
+          nextWell: "lineValues",
+        };
+      }
+      return {
+        config: {
+          ...c,
+          columnValues: addValueField(c.columnValues, target),
+        },
+        nextWell: c.lineValues.length === 0 ? "lineValues" : "columnValues",
+      };
+    },
+    extractBindings: (c) => {
+      const base = emptyBindings();
+      pushUniqueRef(base.allFields, c.dimension);
+      pushUniqueRef(base.allFields, c.legend);
+      for (const v of c.columnValues) pushUniqueRef(base.allFields, v.field);
+      for (const v of c.lineValues) pushUniqueRef(base.allFields, v.field);
+      base.primaryDimension = c.dimension;
+      base.secondaryDimension = c.legend;
+      base.scatterDetail = c.dimension;
+      if (c.dimension) base.rowDimensions = [c.dimension];
+      if (c.legend) base.columnDimensions = [c.legend];
+      base.values = [...c.columnValues];
+      base.secondaryValues = [...c.lineValues];
+      base.sortBy = c.sortBy;
+      base.sortDirection = c.sortDirection;
+      base.limit = c.limit;
+      return base;
+    },
+    fromBindings: (b) => {
+      let columnValues: ValueField[] = [];
+      let lineValues: ValueField[] = [];
+      if (b.secondaryValues.length > 0) {
+        columnValues = [...b.values];
+        lineValues = [...b.secondaryValues];
+      } else if (b.values.length >= 2) {
+        columnValues = b.values.slice(0, -1);
+        lineValues = [b.values[b.values.length - 1]];
+      } else {
+        columnValues = [...b.values];
+      }
+      return {
+        kind: "combo",
+        dimension: b.primaryDimension,
+        legend: b.secondaryDimension,
+        columnValues,
+        lineValues,
+        sortBy: b.sortBy ?? "value",
+        sortDirection: b.sortDirection,
+        limit: Math.min(200, Math.max(1, b.limit)),
+      };
+    },
   },
-  {
+  kpiCard: {
     kind: "kpiCard",
     label: "KPI Card",
     shortBadge: "KPI",
     group: "summary",
+    inGallery: true,
+    isCartesian: false,
+    isDistribution: false,
     defaultLayout: { colSpan: 4, rowSpan: 1 },
+    createDefaultConfig: () => ({
+      kind: "kpiCard",
+      valueField: null,
+      aggregation: "sum",
+      format: "auto",
+      decimals: null,
+      prefix: null,
+      suffix: null,
+    }),
+    defaultActiveWell: () => "valueField",
+    isCrossFilterValid: () => false,
+    assignWell: (c, _well, target) => {
+      const isNum = isNumericDuckDbType(target.column.duckdbType);
+      const sfType = target.column.salesforceType?.toLowerCase();
+      const nextFormat: NumberFormat =
+        c.format === "auto" && sfType === "currency"
+          ? "currency"
+          : c.format === "auto" && sfType === "percent"
+            ? "percent"
+            : c.format;
+      return {
+        config: {
+          ...c,
+          valueField: target.field,
+          aggregation: nextSingleAggregation(c.aggregation, isNum),
+          format: nextFormat,
+        },
+        nextWell: "valueField",
+      };
+    },
+    extractBindings: (c) => {
+      const base = emptyBindings();
+      pushUniqueRef(base.allFields, c.valueField);
+      if (c.valueField) {
+        base.values = [{ field: c.valueField, aggregation: c.aggregation }];
+      }
+      return base;
+    },
+    fromBindings: (b, datasets) => {
+      const firstValue = b.values[0] ?? b.secondaryValues[0] ?? null;
+      const valField = firstValue?.field ?? b.allFields[0] ?? null;
+      const valMeta = valField ? resolveFieldMeta(datasets, valField) : null;
+      const agg =
+        firstValue?.aggregation ??
+        defaultAggregationForType(valMeta?.duckdbType);
+      const sfType = valMeta?.salesforceType?.toLowerCase();
+      const format: NumberFormat =
+        sfType === "currency"
+          ? "currency"
+          : sfType === "percent"
+            ? "percent"
+            : "auto";
+      return {
+        kind: "kpiCard",
+        valueField: valField,
+        aggregation: agg,
+        format,
+        decimals: null,
+        prefix: null,
+        suffix: null,
+      };
+    },
   },
-  {
-    kind: "pie",
-    label: "Pie",
-    shortBadge: "Pie",
-    group: "summary",
-    defaultLayout: { colSpan: 6, rowSpan: 1 },
-  },
-  {
-    kind: "donut",
-    label: "Donut",
-    shortBadge: "Donut",
-    group: "summary",
-    defaultLayout: { colSpan: 6, rowSpan: 1 },
-  },
-  {
-    kind: "funnel",
-    label: "Funnel",
-    shortBadge: "Funnel",
-    group: "summary",
-    defaultLayout: { colSpan: 6, rowSpan: 1 },
-  },
-  {
+  pie: makeDistributionDescriptor("pie", "Pie"),
+  donut: makeDistributionDescriptor("donut", "Donut"),
+  funnel: makeDistributionDescriptor("funnel", "Funnel"),
+  treemap: {
     kind: "treemap",
     label: "Treemap",
     shortBadge: "Treemap",
     group: "summary",
+    inGallery: true,
+    isCartesian: false,
+    isDistribution: true,
     defaultLayout: { colSpan: 6, rowSpan: 1 },
+    createDefaultConfig: () => ({
+      kind: "treemap",
+      dimension: null,
+      legend: null,
+      valueField: null,
+      aggregation: "sum",
+      sortDirection: "desc",
+      limit: 25,
+    }),
+    defaultActiveWell: (cfg) => (cfg.dimension ? "valueField" : "dimension"),
+    isCrossFilterValid: (cfg, filterField) =>
+      fieldRefMatches(cfg.dimension, filterField),
+    assignWell: (cfg, well, target) => {
+      const isNum = isNumericDuckDbType(target.column.duckdbType);
+      if (well === "legend") {
+        return {
+          config: { ...cfg, legend: target.field },
+          nextWell: "valueField",
+        };
+      }
+      if (well === "valueField") {
+        return {
+          config: {
+            ...cfg,
+            valueField: target.field,
+            aggregation: nextSingleAggregation(cfg.aggregation, isNum),
+          },
+          nextWell: "dimension",
+        };
+      }
+      return {
+        config: { ...cfg, dimension: target.field },
+        nextWell: "valueField",
+      };
+    },
+    extractBindings: (cfg) => extractDistributionBindings(cfg, cfg.legend),
+    fromBindings: (b) => ({
+      kind: "treemap",
+      ...distributionFieldsFromBindings(b, 100),
+      legend: b.secondaryDimension,
+    }),
   },
-  {
+  scatter: {
     kind: "scatter",
     label: "Scatter",
     shortBadge: "Scatter",
     group: "summary",
+    inGallery: true,
+    isCartesian: false,
+    isDistribution: false,
     defaultLayout: { colSpan: 6, rowSpan: 1 },
+    createDefaultConfig: () => ({
+      kind: "scatter",
+      detail: null,
+      legend: null,
+      xField: null,
+      yField: null,
+      sizeField: null,
+      limit: 200,
+    }),
+    defaultActiveWell: (s) => {
+      if (!s.xField) return "xField";
+      if (!s.yField) return "yField";
+      return "sizeField";
+    },
+    isCrossFilterValid: (s, filterField) =>
+      fieldRefMatches(s.detail ?? s.legend, filterField),
+    assignWell: (s, well, target) => {
+      const defaultAgg = defaultAggregationForType(target.column.duckdbType);
+      if (well === "detail") {
+        return {
+          config: { ...s, detail: target.field },
+          nextWell: !s.xField ? "xField" : "yField",
+        };
+      }
+      if (well === "legend") {
+        return {
+          config: { ...s, legend: target.field },
+          nextWell: !s.xField ? "xField" : "yField",
+        };
+      }
+      if (well === "yField") {
+        return {
+          config: {
+            ...s,
+            yField: { field: target.field, aggregation: defaultAgg },
+          },
+          nextWell: "sizeField",
+        };
+      }
+      if (well === "sizeField") {
+        return {
+          config: {
+            ...s,
+            sizeField: { field: target.field, aggregation: defaultAgg },
+          },
+          nextWell: "detail",
+        };
+      }
+      return {
+        config: {
+          ...s,
+          xField: { field: target.field, aggregation: defaultAgg },
+        },
+        nextWell: "yField",
+      };
+    },
+    extractBindings: (s) => {
+      const base = emptyBindings();
+      pushUniqueRef(base.allFields, s.detail);
+      pushUniqueRef(base.allFields, s.legend);
+      pushUniqueRef(base.allFields, s.xField?.field);
+      pushUniqueRef(base.allFields, s.yField?.field);
+      pushUniqueRef(base.allFields, s.sizeField?.field);
+      base.primaryDimension = s.detail ?? s.legend;
+      base.secondaryDimension = s.detail ? s.legend : null;
+      base.scatterDetail = s.detail;
+      if (base.primaryDimension) base.rowDimensions = [base.primaryDimension];
+      if (base.secondaryDimension)
+        base.columnDimensions = [base.secondaryDimension];
+      base.scatterX = s.xField;
+      base.scatterY = s.yField;
+      base.scatterSize = s.sizeField;
+      const vals: ValueField[] = [];
+      if (s.xField) vals.push(s.xField);
+      if (s.yField) vals.push(s.yField);
+      if (s.sizeField) vals.push(s.sizeField);
+      base.values = vals;
+      base.limit = s.limit;
+      return base;
+    },
+    fromBindings: (b) => {
+      const combined = [...b.values, ...b.secondaryValues];
+      return {
+        kind: "scatter",
+        detail: b.scatterDetail,
+        legend: b.secondaryDimension,
+        xField: b.scatterX ?? combined[0] ?? null,
+        yField: b.scatterY ?? combined[1] ?? null,
+        sizeField: b.scatterSize ?? combined[2] ?? null,
+        limit: 200,
+      };
+    },
   },
-  {
+  table: {
     kind: "table",
     label: "Table",
     shortBadge: "Table",
     group: "tabular",
+    inGallery: true,
+    isCartesian: false,
+    isDistribution: false,
     defaultLayout: { colSpan: 6, rowSpan: 1 },
+    createDefaultConfig: () => ({
+      kind: "table",
+      columns: [],
+      sortBy: null,
+      sortDirection: "desc",
+      pageSize: 50,
+      showTotals: true,
+    }),
+    defaultActiveWell: () => "columns",
+    isCrossFilterValid: (t, filterField) =>
+      t.columns.some((c) => fieldRefMatches(c, filterField)),
+    assignWell: (t, _well, target) => ({
+      config: toggleTableColumn(t, target.field),
+      nextWell: "columns",
+    }),
+    extractBindings: (t, datasets) => {
+      const base = emptyBindings();
+      for (const c of t.columns) pushUniqueRef(base.allFields, c);
+      const numericCols: FieldRef[] = [];
+      const nonNumericCols: FieldRef[] = [];
+      for (const ref of t.columns) {
+        const meta = resolveFieldMeta(datasets, ref);
+        if (meta.duckdbType && isNumericDuckDbType(meta.duckdbType)) {
+          numericCols.push(ref);
+        } else {
+          nonNumericCols.push(ref);
+        }
+      }
+      base.primaryDimension = nonNumericCols[0] ?? t.columns[0] ?? null;
+      base.secondaryDimension = nonNumericCols[1] ?? null;
+      base.scatterDetail = nonNumericCols[0] ?? null;
+      base.rowDimensions = nonNumericCols.length > 0 ? [nonNumericCols[0]] : [];
+      base.columnDimensions =
+        nonNumericCols.length > 1 ? [nonNumericCols[1]] : [];
+      if (numericCols.length > 0) {
+        base.values = numericCols.map((field) => ({
+          field,
+          aggregation: "sum" as const,
+        }));
+      } else if (t.columns.length > 0) {
+        const fallback = t.columns[1] ?? t.columns[0];
+        base.values = [{ field: fallback, aggregation: "count" }];
+      }
+      base.sortDirection = t.sortDirection;
+      base.pageSize = t.pageSize;
+      base.showTotals = t.showTotals ?? true;
+      return base;
+    },
+    fromBindings: (b) => {
+      const firstValue = b.values[0] ?? b.secondaryValues[0] ?? null;
+      return {
+        kind: "table",
+        columns: b.allFields,
+        sortBy: firstValue?.field ?? b.allFields[0] ?? null,
+        sortDirection: b.sortDirection,
+        pageSize: b.pageSize,
+        showTotals: b.showTotals,
+      };
+    },
   },
-  {
+  matrix: {
     kind: "matrix",
     label: "Matrix",
     shortBadge: "Matrix",
     group: "tabular",
+    inGallery: true,
+    isCartesian: false,
+    isDistribution: false,
     defaultLayout: { colSpan: 8, rowSpan: 1 },
+    createDefaultConfig: () => ({
+      kind: "matrix",
+      rows: [],
+      columns: [],
+      values: [],
+      sortDirection: "desc",
+      rowLimit: 100,
+      columnLimit: 25,
+      showRowTotals: true,
+      showColumnTotals: true,
+    }),
+    defaultActiveWell: (m) => {
+      if (m.rows.length === 0) return "rows";
+      if (m.values.length === 0) return "matrixValues";
+      return "matrixColumns";
+    },
+    isCrossFilterValid: (m, filterField) =>
+      m.rows.some((r) => fieldRefMatches(r, filterField)) ||
+      m.columns.some((c) => fieldRefMatches(c, filterField)),
+    assignWell: (m, well, target) => {
+      if (well === "rows") {
+        return {
+          config: { ...m, rows: addFieldIfMissing(m.rows, target.field) },
+          nextWell: m.values.length === 0 ? "matrixValues" : "rows",
+        };
+      }
+      if (well === "matrixColumns") {
+        return {
+          config: {
+            ...m,
+            columns: addFieldIfMissing(m.columns, target.field),
+          },
+          nextWell: m.values.length === 0 ? "matrixValues" : "matrixColumns",
+        };
+      }
+      return {
+        config: { ...m, values: addValueField(m.values, target) },
+        nextWell: "matrixValues",
+      };
+    },
+    extractBindings: (m) => {
+      const base = emptyBindings();
+      for (const r of m.rows) pushUniqueRef(base.allFields, r);
+      for (const c of m.columns) pushUniqueRef(base.allFields, c);
+      for (const v of m.values) pushUniqueRef(base.allFields, v.field);
+      base.primaryDimension = m.rows[0] ?? m.columns[0] ?? null;
+      base.secondaryDimension =
+        m.rows.length > 0 ? (m.columns[0] ?? null) : null;
+      base.scatterDetail = base.primaryDimension;
+      base.rowDimensions = [...m.rows];
+      base.columnDimensions = [...m.columns];
+      base.values = [...m.values];
+      base.sortDirection = m.sortDirection;
+      return base;
+    },
+    fromBindings: (b) => ({
+      kind: "matrix",
+      rows:
+        b.rowDimensions.length > 0
+          ? b.rowDimensions
+          : b.primaryDimension
+            ? [b.primaryDimension]
+            : [],
+      columns:
+        b.columnDimensions.length > 0
+          ? b.columnDimensions
+          : b.secondaryDimension
+            ? [b.secondaryDimension]
+            : [],
+      values: [...b.values, ...b.secondaryValues],
+      sortDirection: b.sortDirection,
+      rowLimit: 100,
+      columnLimit: 25,
+      showRowTotals: true,
+      showColumnTotals: true,
+    }),
   },
-];
+  barChart: {
+    kind: "barChart",
+    label: "Bar Chart",
+    shortBadge: "Bar",
+    group: "core",
+    inGallery: false,
+    isCartesian: false,
+    isDistribution: false,
+    defaultLayout: { colSpan: 6, rowSpan: 1 },
+    createDefaultConfig: () => ({
+      kind: "barChart",
+      dimension: null,
+      valueField: null,
+      aggregation: "sum",
+      sortDirection: "desc",
+      limit: 25,
+    }),
+    defaultActiveWell: (c) => (c.dimension ? "valueField" : "dimension"),
+    isCrossFilterValid: (c, filterField) =>
+      fieldRefMatches(c.dimension, filterField),
+    assignWell: (c, well, target) => {
+      const barWell: BarWell =
+        well === "valueField" ? "valueField" : "dimension";
+      return {
+        config: assignBarWellField(c, barWell, target),
+        nextWell: barWell === "dimension" ? "valueField" : "dimension",
+      };
+    },
+    extractBindings: (c) => {
+      const base = emptyBindings();
+      pushUniqueRef(base.allFields, c.dimension);
+      pushUniqueRef(base.allFields, c.valueField);
+      base.primaryDimension = c.dimension;
+      base.scatterDetail = c.dimension;
+      if (c.dimension) base.rowDimensions = [c.dimension];
+      if (c.valueField) {
+        base.values = [{ field: c.valueField, aggregation: c.aggregation }];
+      }
+      base.sortDirection = c.sortDirection;
+      base.limit = c.limit;
+      return base;
+    },
+    fromBindings: (b, datasets) => {
+      const firstValue = b.values[0] ?? b.secondaryValues[0] ?? null;
+      const valField = firstValue?.field ?? null;
+      const valMeta = valField ? resolveFieldMeta(datasets, valField) : null;
+      const agg =
+        firstValue?.aggregation ??
+        defaultAggregationForType(valMeta?.duckdbType);
+      return {
+        kind: "barChart",
+        dimension: b.primaryDimension,
+        valueField: valField,
+        aggregation: agg,
+        sortDirection: b.sortDirection,
+        limit: Math.min(200, Math.max(1, b.limit)),
+      };
+    },
+  },
+};
+
+function descriptorFor<K extends VisualKind>(
+  kind: K,
+): VisualKindDescriptor<K> {
+  return VISUAL_KIND_DESCRIPTORS[kind];
+}
+
+export const GALLERY_VISUAL_KINDS: VisualKindMeta[] = Object.values(
+  VISUAL_KIND_DESCRIPTORS,
+).flatMap((d) =>
+  d.inGallery && d.kind !== "barChart"
+    ? [
+        {
+          kind: d.kind,
+          label: d.label,
+          shortBadge: d.shortBadge,
+          group: d.group,
+          defaultLayout: d.defaultLayout,
+        },
+      ]
+    : [],
+);
 
 export function getVisualKindMeta(kind: VisualKind): {
   label: string;
   shortBadge: string;
   defaultLayout: GridLayout;
 } {
-  if (kind === "barChart") {
+  const desc = VISUAL_KIND_DESCRIPTORS[kind];
+  if (desc) {
     return {
-      label: "Bar Chart",
-      shortBadge: "Bar",
-      defaultLayout: { colSpan: 6, rowSpan: 1 },
+      label: desc.label,
+      shortBadge: desc.shortBadge,
+      defaultLayout: desc.defaultLayout,
     };
   }
-  const found = GALLERY_VISUAL_KINDS.find((m) => m.kind === kind);
-  return (
-    found ?? {
-      label: kind,
-      shortBadge: kind,
-      defaultLayout: { colSpan: 6, rowSpan: 1 },
-    }
-  );
+  return {
+    label: kind,
+    shortBadge: kind,
+    defaultLayout: { colSpan: 6, rowSpan: 1 },
+  };
 }
 
 export function isCartesianConfig(
   config: VisualConfig,
 ): config is CartesianVisualConfig {
-  return (
-    config.kind === "clusteredColumn" ||
-    config.kind === "stackedColumn" ||
-    config.kind === "clusteredBar" ||
-    config.kind === "stackedBar" ||
-    config.kind === "line" ||
-    config.kind === "area"
-  );
+  return VISUAL_KIND_DESCRIPTORS[config.kind].isCartesian;
 }
 
 export function isDistributionConfig(
   config: VisualConfig,
 ): config is DistributionVisualConfig {
-  return (
-    config.kind === "pie" ||
-    config.kind === "donut" ||
-    config.kind === "funnel" ||
-    config.kind === "treemap"
-  );
+  return VISUAL_KIND_DESCRIPTORS[config.kind].isDistribution;
 }
 
 export function isNumericDuckDbType(duckdbType: string): boolean {
@@ -296,180 +1045,20 @@ export function resolveFieldMeta(
 }
 
 export function createDefaultVisualConfig(kind: VisualKind): VisualConfig {
-  switch (kind) {
-    case "table":
-      return {
-        kind: "table",
-        columns: [],
-        sortBy: null,
-        sortDirection: "desc",
-        pageSize: 50,
-        showTotals: true,
-      };
-    case "barChart":
-      return {
-        kind: "barChart",
-        dimension: null,
-        valueField: null,
-        aggregation: "sum",
-        sortDirection: "desc",
-        limit: 25,
-      };
-    case "clusteredColumn":
-    case "stackedColumn":
-    case "clusteredBar":
-    case "stackedBar":
-      return {
-        kind,
-        dimension: null,
-        legend: null,
-        values: [],
-        sortBy: "value",
-        sortDirection: "desc",
-        limit: 25,
-      };
-    case "line":
-    case "area":
-      return {
-        kind,
-        dimension: null,
-        legend: null,
-        values: [],
-        sortBy: "category",
-        sortDirection: "asc",
-        limit: 50,
-      };
-    case "combo":
-      return {
-        kind: "combo",
-        dimension: null,
-        legend: null,
-        columnValues: [],
-        lineValues: [],
-        sortBy: "value",
-        sortDirection: "desc",
-        limit: 25,
-      };
-    case "kpiCard":
-      return {
-        kind: "kpiCard",
-        valueField: null,
-        aggregation: "sum",
-        format: "auto",
-        decimals: null,
-        prefix: null,
-        suffix: null,
-      };
-    case "pie":
-    case "donut":
-    case "funnel":
-      return {
-        kind,
-        dimension: null,
-        valueField: null,
-        aggregation: "sum",
-        sortDirection: "desc",
-        limit: 15,
-      };
-    case "treemap":
-      return {
-        kind: "treemap",
-        dimension: null,
-        legend: null,
-        valueField: null,
-        aggregation: "sum",
-        sortDirection: "desc",
-        limit: 25,
-      };
-    case "scatter":
-      return {
-        kind: "scatter",
-        detail: null,
-        legend: null,
-        xField: null,
-        yField: null,
-        sizeField: null,
-        limit: 200,
-      };
-    case "matrix":
-      return {
-        kind: "matrix",
-        rows: [],
-        columns: [],
-        values: [],
-        sortDirection: "desc",
-        rowLimit: 100,
-        columnLimit: 25,
-        showRowTotals: true,
-        showColumnTotals: true,
-      };
-  }
+  return descriptorFor(kind).createDefaultConfig();
 }
 
 export function defaultActiveWellForConfig(config: VisualConfig): ActiveWell {
-  switch (config.kind) {
-    case "table":
-      return "columns";
-    case "barChart":
-      return config.dimension ? "valueField" : "dimension";
-    case "clusteredColumn":
-    case "stackedColumn":
-    case "clusteredBar":
-    case "stackedBar":
-    case "line":
-    case "area":
-      return config.dimension ? "values" : "dimension";
-    case "combo":
-      if (!config.dimension) return "dimension";
-      return config.columnValues.length === 0 ? "columnValues" : "lineValues";
-    case "kpiCard":
-      return "valueField";
-    case "pie":
-    case "donut":
-    case "funnel":
-    case "treemap":
-      return config.dimension ? "valueField" : "dimension";
-    case "scatter":
-      if (!config.xField) return "xField";
-      if (!config.yField) return "yField";
-      return "sizeField";
-    case "matrix":
-      if (config.rows.length === 0) return "rows";
-      if (config.values.length === 0) return "matrixValues";
-      return "matrixColumns";
-  }
+  const desc = descriptorFor(config.kind) as VisualKindDescriptor<VisualKind>;
+  return desc.defaultActiveWell(config as never);
 }
 
 export function isCrossFilterValidForVisual(
   config: VisualConfig,
   filterField: FieldRef,
 ): boolean {
-  switch (config.kind) {
-    case "table":
-      return config.columns.some((c) => fieldRefMatches(c, filterField));
-    case "barChart":
-    case "pie":
-    case "donut":
-    case "funnel":
-    case "treemap":
-    case "clusteredColumn":
-    case "stackedColumn":
-    case "clusteredBar":
-    case "stackedBar":
-    case "line":
-    case "area":
-    case "combo":
-      return fieldRefMatches(config.dimension, filterField);
-    case "scatter":
-      return fieldRefMatches(config.detail ?? config.legend, filterField);
-    case "matrix":
-      return (
-        config.rows.some((r) => fieldRefMatches(r, filterField)) ||
-        config.columns.some((c) => fieldRefMatches(c, filterField))
-      );
-    case "kpiCard":
-      return false;
-  }
+  const desc = descriptorFor(config.kind) as VisualKindDescriptor<VisualKind>;
+  return desc.isCrossFilterValid(config as never, filterField);
 }
 
 export function toggleTableColumn(
@@ -566,11 +1155,7 @@ export function assignBarWellField(
   return {
     ...config,
     valueField: target.field,
-    aggregation: isNum
-      ? config.aggregation === "count"
-        ? "sum"
-        : config.aggregation
-      : "count",
+    aggregation: nextSingleAggregation(config.aggregation, isNum),
   };
 }
 
@@ -579,441 +1164,8 @@ export function assignFieldToVisualWell(
   well: ActiveWell,
   target: DatasetField,
 ): { config: VisualConfig; nextWell: ActiveWell } {
-  const isNum = isNumericDuckDbType(target.column.duckdbType);
-  const defaultAgg: Aggregation = isNum ? "sum" : "count";
-
-  switch (config.kind) {
-    case "table":
-      return {
-        config: toggleTableColumn(config, target.field),
-        nextWell: "columns",
-      };
-    case "barChart": {
-      const barWell: BarWell = well === "valueField" ? "valueField" : "dimension";
-      return {
-        config: assignBarWellField(config, barWell, target),
-        nextWell: barWell === "dimension" ? "valueField" : "dimension",
-      };
-    }
-    case "clusteredColumn":
-    case "stackedColumn":
-    case "clusteredBar":
-    case "stackedBar":
-    case "line":
-    case "area": {
-      if (well === "dimension") {
-        const shouldSortCategory =
-          (config.kind === "line" || config.kind === "area") &&
-          isDateDuckDbType(target.column.duckdbType);
-        return {
-          config: {
-            ...config,
-            dimension: target.field,
-            sortBy: shouldSortCategory ? "category" : config.sortBy,
-            sortDirection: shouldSortCategory ? "asc" : config.sortDirection,
-          },
-          nextWell: "values",
-        };
-      }
-      if (well === "legend") {
-        return {
-          config: { ...config, legend: target.field },
-          nextWell: config.values.length === 0 ? "values" : "legend",
-        };
-      }
-      return {
-        config: { ...config, values: addValueField(config.values, target) },
-        nextWell: "values",
-      };
-    }
-    case "combo": {
-      if (well === "dimension") {
-        return {
-          config: { ...config, dimension: target.field },
-          nextWell:
-            config.columnValues.length === 0 ? "columnValues" : "lineValues",
-        };
-      }
-      if (well === "legend") {
-        return {
-          config: { ...config, legend: target.field },
-          nextWell: "columnValues",
-        };
-      }
-      if (well === "lineValues") {
-        return {
-          config: {
-            ...config,
-            lineValues: addValueField(config.lineValues, target),
-          },
-          nextWell: "lineValues",
-        };
-      }
-      return {
-        config: {
-          ...config,
-          columnValues: addValueField(config.columnValues, target),
-        },
-        nextWell: config.lineValues.length === 0 ? "lineValues" : "columnValues",
-      };
-    }
-    case "kpiCard": {
-      const nextAgg: Aggregation = isNum
-        ? config.aggregation === "count"
-          ? "sum"
-          : config.aggregation
-        : "count";
-      const nextFormat: NumberFormat =
-        config.format === "auto" &&
-        target.column.salesforceType?.toLowerCase() === "currency"
-          ? "currency"
-          : config.format === "auto" &&
-              target.column.salesforceType?.toLowerCase() === "percent"
-            ? "percent"
-            : config.format;
-      return {
-        config: {
-          ...config,
-          valueField: target.field,
-          aggregation: nextAgg,
-          format: nextFormat,
-        },
-        nextWell: "valueField",
-      };
-    }
-    case "pie":
-    case "donut":
-    case "funnel": {
-      if (well === "valueField") {
-        return {
-          config: {
-            ...config,
-            valueField: target.field,
-            aggregation: isNum
-              ? config.aggregation === "count"
-                ? "sum"
-                : config.aggregation
-              : "count",
-          },
-          nextWell: "dimension",
-        };
-      }
-      return {
-        config: { ...config, dimension: target.field },
-        nextWell: "valueField",
-      };
-    }
-    case "treemap": {
-      if (well === "legend") {
-        return {
-          config: { ...config, legend: target.field },
-          nextWell: "valueField",
-        };
-      }
-      if (well === "valueField") {
-        return {
-          config: {
-            ...config,
-            valueField: target.field,
-            aggregation: isNum
-              ? config.aggregation === "count"
-                ? "sum"
-                : config.aggregation
-              : "count",
-          },
-          nextWell: "dimension",
-        };
-      }
-      return {
-        config: { ...config, dimension: target.field },
-        nextWell: "valueField",
-      };
-    }
-    case "scatter": {
-      if (well === "detail") {
-        return {
-          config: { ...config, detail: target.field },
-          nextWell: !config.xField ? "xField" : "yField",
-        };
-      }
-      if (well === "legend") {
-        return {
-          config: { ...config, legend: target.field },
-          nextWell: !config.xField ? "xField" : "yField",
-        };
-      }
-      if (well === "yField") {
-        return {
-          config: {
-            ...config,
-            yField: { field: target.field, aggregation: defaultAgg },
-          },
-          nextWell: "sizeField",
-        };
-      }
-      if (well === "sizeField") {
-        return {
-          config: {
-            ...config,
-            sizeField: { field: target.field, aggregation: defaultAgg },
-          },
-          nextWell: "detail",
-        };
-      }
-      return {
-        config: {
-          ...config,
-          xField: { field: target.field, aggregation: defaultAgg },
-        },
-        nextWell: "yField",
-      };
-    }
-    case "matrix": {
-      if (well === "rows") {
-        return {
-          config: { ...config, rows: addFieldIfMissing(config.rows, target.field) },
-          nextWell: config.values.length === 0 ? "matrixValues" : "rows",
-        };
-      }
-      if (well === "matrixColumns") {
-        return {
-          config: {
-            ...config,
-            columns: addFieldIfMissing(config.columns, target.field),
-          },
-          nextWell: config.values.length === 0 ? "matrixValues" : "matrixColumns",
-        };
-      }
-      return {
-        config: {
-          ...config,
-          values: addValueField(config.values, target),
-        },
-        nextWell: "matrixValues",
-      };
-    }
-  }
-}
-
-interface ExtractedBindings {
-  primaryDimension: FieldRef | null;
-  secondaryDimension: FieldRef | null;
-  scatterDetail: FieldRef | null;
-  rowDimensions: FieldRef[];
-  columnDimensions: FieldRef[];
-  values: ValueField[];
-  secondaryValues: ValueField[];
-  scatterX: ValueField | null;
-  scatterY: ValueField | null;
-  scatterSize: ValueField | null;
-  allFields: FieldRef[];
-  sortBy: ChartSortBy | null;
-  sortDirection: SortDirection;
-  limit: number;
-  pageSize: number;
-  showTotals: boolean;
-}
-
-function pushUniqueRef(list: FieldRef[], ref: FieldRef | null | undefined) {
-  if (!ref) return;
-  if (!list.some((existing) => fieldRefMatches(existing, ref))) {
-    list.push(ref);
-  }
-}
-
-function extractBindings(
-  config: VisualConfig,
-  datasets: DatasetSummary[],
-): ExtractedBindings {
-  const allFields: FieldRef[] = [];
-  const base: ExtractedBindings = {
-    primaryDimension: null,
-    secondaryDimension: null,
-    scatterDetail: null,
-    rowDimensions: [],
-    columnDimensions: [],
-    values: [],
-    secondaryValues: [],
-    scatterX: null,
-    scatterY: null,
-    scatterSize: null,
-    allFields,
-    sortBy: null,
-    sortDirection: "desc",
-    limit: 25,
-    pageSize: 50,
-    showTotals: true,
-  };
-
-  switch (config.kind) {
-    case "table": {
-      for (const c of config.columns) pushUniqueRef(allFields, c);
-      const numericCols: FieldRef[] = [];
-      const nonNumericCols: FieldRef[] = [];
-      for (const ref of config.columns) {
-        const meta = resolveFieldMeta(datasets, ref);
-        if (meta.duckdbType && isNumericDuckDbType(meta.duckdbType)) {
-          numericCols.push(ref);
-        } else {
-          nonNumericCols.push(ref);
-        }
-      }
-      base.primaryDimension = nonNumericCols[0] ?? config.columns[0] ?? null;
-      base.secondaryDimension = nonNumericCols[1] ?? null;
-      base.scatterDetail = nonNumericCols[0] ?? null;
-      base.rowDimensions = nonNumericCols.length > 0 ? [nonNumericCols[0]] : [];
-      base.columnDimensions =
-        nonNumericCols.length > 1 ? [nonNumericCols[1]] : [];
-      if (numericCols.length > 0) {
-        base.values = numericCols.map((field) => ({
-          field,
-          aggregation: "sum" as const,
-        }));
-      } else if (config.columns.length > 0) {
-        const fallback = config.columns[1] ?? config.columns[0];
-        base.values = [{ field: fallback, aggregation: "count" }];
-      }
-      base.sortDirection = config.sortDirection;
-      base.pageSize = config.pageSize;
-      base.showTotals = config.showTotals ?? true;
-      break;
-    }
-    case "barChart": {
-      pushUniqueRef(allFields, config.dimension);
-      pushUniqueRef(allFields, config.valueField);
-      base.primaryDimension = config.dimension;
-      base.scatterDetail = config.dimension;
-      if (config.dimension) base.rowDimensions = [config.dimension];
-      if (config.valueField) {
-        base.values = [
-          { field: config.valueField, aggregation: config.aggregation },
-        ];
-      }
-      base.sortDirection = config.sortDirection;
-      base.limit = config.limit;
-      break;
-    }
-    case "clusteredColumn":
-    case "stackedColumn":
-    case "clusteredBar":
-    case "stackedBar":
-    case "line":
-    case "area": {
-      pushUniqueRef(allFields, config.dimension);
-      pushUniqueRef(allFields, config.legend);
-      for (const v of config.values) pushUniqueRef(allFields, v.field);
-      base.primaryDimension = config.dimension;
-      base.secondaryDimension = config.legend;
-      base.scatterDetail = config.dimension;
-      if (config.dimension) base.rowDimensions = [config.dimension];
-      if (config.legend) base.columnDimensions = [config.legend];
-      base.values = [...config.values];
-      base.sortBy = config.sortBy;
-      base.sortDirection = config.sortDirection;
-      base.limit = config.limit;
-      break;
-    }
-    case "combo": {
-      pushUniqueRef(allFields, config.dimension);
-      pushUniqueRef(allFields, config.legend);
-      for (const v of config.columnValues) pushUniqueRef(allFields, v.field);
-      for (const v of config.lineValues) pushUniqueRef(allFields, v.field);
-      base.primaryDimension = config.dimension;
-      base.secondaryDimension = config.legend;
-      base.scatterDetail = config.dimension;
-      if (config.dimension) base.rowDimensions = [config.dimension];
-      if (config.legend) base.columnDimensions = [config.legend];
-      base.values = [...config.columnValues];
-      base.secondaryValues = [...config.lineValues];
-      base.sortBy = config.sortBy;
-      base.sortDirection = config.sortDirection;
-      base.limit = config.limit;
-      break;
-    }
-    case "kpiCard": {
-      pushUniqueRef(allFields, config.valueField);
-      if (config.valueField) {
-        base.values = [
-          { field: config.valueField, aggregation: config.aggregation },
-        ];
-      }
-      break;
-    }
-    case "pie":
-    case "donut":
-    case "funnel": {
-      pushUniqueRef(allFields, config.dimension);
-      pushUniqueRef(allFields, config.valueField);
-      base.primaryDimension = config.dimension;
-      base.scatterDetail = config.dimension;
-      if (config.dimension) base.rowDimensions = [config.dimension];
-      if (config.valueField) {
-        base.values = [
-          { field: config.valueField, aggregation: config.aggregation },
-        ];
-      }
-      base.sortDirection = config.sortDirection;
-      base.limit = config.limit;
-      break;
-    }
-    case "treemap": {
-      pushUniqueRef(allFields, config.dimension);
-      pushUniqueRef(allFields, config.legend);
-      pushUniqueRef(allFields, config.valueField);
-      base.primaryDimension = config.dimension;
-      base.secondaryDimension = config.legend;
-      base.scatterDetail = config.dimension;
-      if (config.dimension) base.rowDimensions = [config.dimension];
-      if (config.legend) base.columnDimensions = [config.legend];
-      if (config.valueField) {
-        base.values = [
-          { field: config.valueField, aggregation: config.aggregation },
-        ];
-      }
-      base.sortDirection = config.sortDirection;
-      base.limit = config.limit;
-      break;
-    }
-    case "scatter": {
-      pushUniqueRef(allFields, config.detail);
-      pushUniqueRef(allFields, config.legend);
-      pushUniqueRef(allFields, config.xField?.field);
-      pushUniqueRef(allFields, config.yField?.field);
-      pushUniqueRef(allFields, config.sizeField?.field);
-      base.primaryDimension = config.detail ?? config.legend;
-      base.secondaryDimension = config.detail ? config.legend : null;
-      base.scatterDetail = config.detail;
-      if (base.primaryDimension) base.rowDimensions = [base.primaryDimension];
-      if (base.secondaryDimension)
-        base.columnDimensions = [base.secondaryDimension];
-      base.scatterX = config.xField;
-      base.scatterY = config.yField;
-      base.scatterSize = config.sizeField;
-      const vals: ValueField[] = [];
-      if (config.xField) vals.push(config.xField);
-      if (config.yField) vals.push(config.yField);
-      if (config.sizeField) vals.push(config.sizeField);
-      base.values = vals;
-      base.limit = config.limit;
-      break;
-    }
-    case "matrix": {
-      for (const r of config.rows) pushUniqueRef(allFields, r);
-      for (const c of config.columns) pushUniqueRef(allFields, c);
-      for (const v of config.values) pushUniqueRef(allFields, v.field);
-      base.primaryDimension = config.rows[0] ?? config.columns[0] ?? null;
-      base.secondaryDimension =
-        config.rows.length > 0 ? (config.columns[0] ?? null) : null;
-      base.scatterDetail = base.primaryDimension;
-      base.rowDimensions = [...config.rows];
-      base.columnDimensions = [...config.columns];
-      base.values = [...config.values];
-      base.sortDirection = config.sortDirection;
-      break;
-    }
-  }
-
-  return base;
+  const desc = descriptorFor(config.kind) as VisualKindDescriptor<VisualKind>;
+  return desc.assignWell(config as never, well, target);
 }
 
 export function convertVisualKind(
@@ -1024,171 +1176,11 @@ export function convertVisualKind(
   if (visual.config.kind === nextKind) {
     return visual.config;
   }
-
-  const b = extractBindings(visual.config, datasets);
-  const combinedValues: ValueField[] = [...b.values, ...b.secondaryValues];
-  const firstValue = combinedValues[0] ?? null;
-
-  switch (nextKind) {
-    case "table":
-      return {
-        kind: "table",
-        columns: b.allFields,
-        sortBy: firstValue?.field ?? b.allFields[0] ?? null,
-        sortDirection: b.sortDirection,
-        pageSize: b.pageSize,
-        showTotals: b.showTotals,
-      };
-    case "barChart": {
-      const valField = firstValue?.field ?? null;
-      const valMeta = valField ? resolveFieldMeta(datasets, valField) : null;
-      const agg =
-        firstValue?.aggregation ??
-        defaultAggregationForType(valMeta?.duckdbType);
-      return {
-        kind: "barChart",
-        dimension: b.primaryDimension,
-        valueField: valField,
-        aggregation: agg,
-        sortDirection: b.sortDirection,
-        limit: Math.min(200, Math.max(1, b.limit)),
-      };
-    }
-    case "clusteredColumn":
-    case "stackedColumn":
-    case "clusteredBar":
-    case "stackedBar":
-    case "line":
-    case "area": {
-      const dimMeta = b.primaryDimension
-        ? resolveFieldMeta(datasets, b.primaryDimension)
-        : null;
-      const isLineOrArea = nextKind === "line" || nextKind === "area";
-      const useDateCategorySort =
-        isLineOrArea &&
-        dimMeta?.duckdbType != null &&
-        isDateDuckDbType(dimMeta.duckdbType);
-      const sortBy: ChartSortBy = useDateCategorySort
-        ? "category"
-        : (b.sortBy ?? "value");
-      const sortDirection: SortDirection = useDateCategorySort
-        ? "asc"
-        : b.sortDirection;
-      const cartesian: CartesianVisualFields = {
-        dimension: b.primaryDimension,
-        legend: b.secondaryDimension,
-        values: combinedValues,
-        sortBy,
-        sortDirection,
-        limit: Math.min(200, Math.max(1, b.limit)),
-      };
-      return { kind: nextKind, ...cartesian };
-    }
-    case "combo": {
-      let columnValues: ValueField[] = [];
-      let lineValues: ValueField[] = [];
-      if (b.secondaryValues.length > 0) {
-        columnValues = [...b.values];
-        lineValues = [...b.secondaryValues];
-      } else if (b.values.length >= 2) {
-        columnValues = b.values.slice(0, -1);
-        lineValues = [b.values[b.values.length - 1]];
-      } else {
-        columnValues = [...b.values];
-      }
-      return {
-        kind: "combo",
-        dimension: b.primaryDimension,
-        legend: b.secondaryDimension,
-        columnValues,
-        lineValues,
-        sortBy: b.sortBy ?? "value",
-        sortDirection: b.sortDirection,
-        limit: Math.min(200, Math.max(1, b.limit)),
-      };
-    }
-    case "kpiCard": {
-      const valField = firstValue?.field ?? b.allFields[0] ?? null;
-      const valMeta = valField ? resolveFieldMeta(datasets, valField) : null;
-      const agg =
-        firstValue?.aggregation ??
-        defaultAggregationForType(valMeta?.duckdbType);
-      const sfType = valMeta?.salesforceType?.toLowerCase();
-      const format: NumberFormat =
-        sfType === "currency"
-          ? "currency"
-          : sfType === "percent"
-            ? "percent"
-            : "auto";
-      return {
-        kind: "kpiCard",
-        valueField: valField,
-        aggregation: agg,
-        format,
-        decimals: null,
-        prefix: null,
-        suffix: null,
-      };
-    }
-    case "pie":
-    case "donut":
-    case "funnel": {
-      const dist: DistributionVisualFields = {
-        dimension: b.primaryDimension,
-        valueField: firstValue?.field ?? null,
-        aggregation: firstValue?.aggregation ?? "sum",
-        sortDirection: b.sortDirection,
-        limit: Math.min(50, Math.max(1, b.limit)),
-      };
-      return { kind: nextKind, ...dist };
-    }
-    case "treemap":
-      return {
-        kind: "treemap",
-        dimension: b.primaryDimension,
-        legend: b.secondaryDimension,
-        valueField: firstValue?.field ?? null,
-        aggregation: firstValue?.aggregation ?? "sum",
-        sortDirection: b.sortDirection,
-        limit: Math.min(100, Math.max(1, b.limit)),
-      };
-    case "scatter": {
-      const xField = b.scatterX ?? combinedValues[0] ?? null;
-      const yField = b.scatterY ?? combinedValues[1] ?? null;
-      const sizeField = b.scatterSize ?? combinedValues[2] ?? null;
-      return {
-        kind: "scatter",
-        detail: b.scatterDetail,
-        legend: b.secondaryDimension,
-        xField,
-        yField,
-        sizeField,
-        limit: 200,
-      };
-    }
-    case "matrix":
-      return {
-        kind: "matrix",
-        rows:
-          b.rowDimensions.length > 0
-            ? b.rowDimensions
-            : b.primaryDimension
-              ? [b.primaryDimension]
-              : [],
-        columns:
-          b.columnDimensions.length > 0
-            ? b.columnDimensions
-            : b.secondaryDimension
-              ? [b.secondaryDimension]
-              : [],
-        values: combinedValues,
-        sortDirection: b.sortDirection,
-        rowLimit: 100,
-        columnLimit: 25,
-        showRowTotals: true,
-        showColumnTotals: true,
-      };
-  }
+  const srcDesc = descriptorFor(
+    visual.config.kind,
+  ) as VisualKindDescriptor<VisualKind>;
+  const bindings = srcDesc.extractBindings(visual.config as never, datasets);
+  return descriptorFor(nextKind).fromBindings(bindings, datasets);
 }
 
 export function formatMeasureNumber(

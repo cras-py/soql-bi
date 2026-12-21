@@ -1,10 +1,15 @@
-import { useEffect, useRef } from "react";
+import { useMemo } from "react";
 import * as echarts from "echarts/core";
 import { BarChart } from "echarts/charts";
-import { GridComponent, TooltipComponent } from "echarts/components";
-import { SVGRenderer } from "echarts/renderers";
+import {
+  CHART_PALETTE,
+  DIMMED_ALPHA,
+  ECHARTS_TOOLTIP_BASE,
+  hexToRgba,
+  useECharts,
+} from "../lib/useECharts";
 
-echarts.use([BarChart, GridComponent, TooltipComponent, SVGRenderer]);
+echarts.use([BarChart]);
 
 interface BarChartVisualProps {
   dimensionLabel: string;
@@ -23,119 +28,84 @@ export function BarChartVisual({
   activeSelection = null,
   onBarClick,
 }: BarChartVisualProps) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const onBarClickRef = useRef(onBarClick);
-  onBarClickRef.current = onBarClick;
+  const clickable = Boolean(onBarClick);
 
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
+  const option = useMemo<echarts.EChartsCoreOption | null>(() => {
+    if (categories.length === 0) return null;
 
-    let chart: echarts.ECharts | null = null;
-    try {
-      chart = echarts.init(el, undefined, {
-        renderer: "svg",
-        width: el.clientWidth || 400,
-        height: el.clientHeight || 220,
-      });
-
-      const seriesData = values.map((val, idx) => {
-        const cat = categories[idx];
-        const catValue = cat === "(Blank)" ? null : cat;
-        const isSelected =
-          activeSelection !== null && activeSelection.value === catValue;
-        const dimmed = activeSelection !== null && !isSelected;
-        return {
-          value: val,
-          itemStyle: {
-            color: dimmed ? "rgba(56, 189, 248, 0.28)" : "#38bdf8",
-            borderColor: isSelected ? "#e0f2fe" : "transparent",
-            borderWidth: isSelected ? 1.5 : 0,
-            borderRadius: [4, 4, 0, 0],
-          },
-        };
-      });
-
-      chart.setOption({
-        backgroundColor: "transparent",
-        tooltip: {
-          trigger: "axis",
-          axisPointer: { type: "shadow" },
-          backgroundColor: "#0f172a",
-          borderColor: "#334155",
-          textStyle: { color: "#f1f5f9", fontSize: 12 },
+    const baseColor = CHART_PALETTE[0];
+    const seriesData = values.map((val, idx) => {
+      const cat = categories[idx];
+      const catValue = cat === "(Blank)" ? null : cat;
+      const isSelected =
+        activeSelection !== null && activeSelection.value === catValue;
+      const dimmed = activeSelection !== null && !isSelected;
+      return {
+        value: val,
+        itemStyle: {
+          color: dimmed ? hexToRgba(baseColor, DIMMED_ALPHA) : baseColor,
+          borderColor: isSelected ? "#e0f2fe" : "transparent",
+          borderWidth: isSelected ? 1.5 : 0,
+          borderRadius: [4, 4, 0, 0],
         },
-        grid: {
-          left: 16,
-          right: 16,
-          top: 32,
-          bottom: 24,
-          outerBoundsMode: "same",
+      };
+    });
+
+    return {
+      backgroundColor: "transparent",
+      tooltip: {
+        ...ECHARTS_TOOLTIP_BASE,
+        trigger: "axis",
+        axisPointer: { type: "shadow" },
+      },
+      grid: {
+        left: 16,
+        right: 16,
+        top: 32,
+        bottom: 24,
+        outerBoundsMode: "same",
+      },
+      xAxis: {
+        type: "category",
+        data: categories,
+        axisLine: { lineStyle: { color: "#334155" } },
+        axisLabel: {
+          color: "#94a3b8",
+          fontSize: 11,
+          overflow: "truncate",
+          width: 84,
         },
-        xAxis: {
-          type: "category",
-          data: categories,
-          axisLine: { lineStyle: { color: "#334155" } },
-          axisLabel: {
-            color: "#94a3b8",
-            fontSize: 11,
-            overflow: "truncate",
-            width: 84,
-          },
-        },
-        yAxis: {
-          type: "value",
+      },
+      yAxis: {
+        type: "value",
+        name: valueLabel,
+        nameTextStyle: { color: "#94a3b8", fontSize: 11 },
+        splitLine: { lineStyle: { color: "#1e293b" } },
+        axisLabel: { color: "#94a3b8", fontSize: 11 },
+      },
+      series: [
+        {
           name: valueLabel,
-          nameTextStyle: { color: "#94a3b8", fontSize: 11 },
-          splitLine: { lineStyle: { color: "#1e293b" } },
-          axisLabel: { color: "#94a3b8", fontSize: 11 },
+          type: "bar",
+          cursor: clickable ? "pointer" : "default",
+          data: seriesData,
+          barMaxWidth: 44,
         },
-        series: [
-          {
-            name: valueLabel,
-            type: "bar",
-            cursor: onBarClickRef.current ? "pointer" : "default",
-            data: seriesData,
-            barMaxWidth: 44,
-          },
-        ],
-      });
-
-      chart.on("click", (params) => {
-        const handler = onBarClickRef.current;
-        if (!handler) return;
-        const cat =
-          typeof params.name === "string" && params.name.length > 0
-            ? params.name
-            : typeof params.dataIndex === "number"
-              ? categories[params.dataIndex]
-              : undefined;
-        if (cat === undefined) return;
-        handler(cat === "(Blank)" ? null : cat);
-      });
-    } catch {
-      // Skip chart mount if DOM host lacks layout support in tests.
-    }
-
-    let observer: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== "undefined" && chart) {
-      observer = new ResizeObserver(() => {
-        if (el.clientWidth > 0 && el.clientHeight > 0) {
-          chart?.resize({ width: el.clientWidth, height: el.clientHeight });
-        }
-      });
-      observer.observe(el);
-    }
-
-    return () => {
-      observer?.disconnect();
-      try {
-        chart?.dispose();
-      } catch {
-        // Ignore teardown errors if DOM node was detached in tests.
-      }
+      ],
     };
-  }, [dimensionLabel, valueLabel, categories, values, activeSelection]);
+  }, [categories, values, valueLabel, activeSelection, clickable]);
+
+  const containerRef = useECharts(option, (params) => {
+    if (!onBarClick) return;
+    const cat =
+      typeof params.name === "string" && params.name.length > 0
+        ? params.name
+        : typeof params.dataIndex === "number"
+          ? categories[params.dataIndex]
+          : undefined;
+    if (cat === undefined) return;
+    onBarClick(cat === "(Blank)" ? null : cat);
+  });
 
   if (categories.length === 0) {
     return (
