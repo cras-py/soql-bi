@@ -1,13 +1,12 @@
-use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use duckdb::params_from_iter;
 
-use crate::{CoreError, DatasetColumn};
+use crate::CoreError;
 
 use super::query::{
-    cmp_category_str, cmp_opt_f64_nulls_last, format_field_label, format_value_label,
-    partition_by_grain, sql_agg_double_expr, sql_category_expr, validate_aggregation, QueryContext,
+    cmp_category_str, cmp_opt_f64_nulls_last, format_field_label, partition_by_grain,
+    sanitize_opt_f64, sql_category_expr, QueryContext, ResolvedValueSpec,
 };
 use super::types::{
     Aggregation, ChartSeries, ChartSortBy, FieldRef, SortDirection, ValueField, VisualData,
@@ -43,8 +42,7 @@ pub(super) struct SeriesQueryParams<'a> {
 
 struct MeasurePlanEntry<'a> {
     index: usize,
-    vf: &'a ValueField,
-    col: &'a DatasetColumn,
+    spec: ResolvedValueSpec<'a>,
     render_as: SeriesRenderAs,
     y_axis_index: u8,
     split_by_legend: bool,
@@ -55,14 +53,17 @@ pub(super) fn execute_bar_chart_visual(
     ctx: &QueryContext<'_>,
     dimension: Option<&FieldRef>,
     value_field: Option<&FieldRef>,
+    measure_id: Option<&str>,
     aggregation: Aggregation,
     sort_direction: SortDirection,
     limit: usize,
 ) -> Result<VisualData, CoreError> {
-    let (Some(dim_ref), Some(val_ref)) = (
-        dimension.filter(|f| f.is_non_empty()),
-        value_field.filter(|f| f.is_non_empty()),
-    ) else {
+    let Some(dim_ref) = dimension.filter(|f| f.is_non_empty()) else {
+        return Ok(VisualData::Incomplete {
+            message: "Bind both an X-Axis (Dimension) and a Y-Axis (Value) field to render this Bar Chart Visual.".into(),
+        });
+    };
+    let Some(spec) = ctx.resolve_single_value(value_field, measure_id, aggregation)? else {
         return Ok(VisualData::Incomplete {
             message: "Bind both an X-Axis (Dimension) and a Y-Axis (Value) field to render this Bar Chart Visual.".into(),
         });
@@ -70,17 +71,12 @@ pub(super) fn execute_bar_chart_visual(
 
     let limit = limit.clamp(1, 200);
     let (dim_ds, dim_col) = ctx.resolve_field(dim_ref)?;
-    let (val_ds, val_col) = ctx.resolve_field(val_ref)?;
-    validate_aggregation(val_col, aggregation)?;
+    let grain_id = spec.grain_dataset_id();
 
-    // The grain Dataset is the value_field's Dataset so aggregating never double-counts.
-    let planned = ctx.plan(
-        &[val_ref.dataset_id.as_str(), dim_ref.dataset_id.as_str()],
-        Some(val_ref.dataset_id.as_str()),
-    )?;
+    // The grain Dataset is the value/Measure's Dataset so aggregating never double-counts.
+    let planned = ctx.plan(&[grain_id, dim_ref.dataset_id.as_str()], Some(grain_id))?;
     let dim_expr = sql_category_expr(&planned.plan, &dim_ref.dataset_id, &dim_col.name)?;
-    let agg_expr =
-        sql_agg_double_expr(&planned.plan, &val_ref.dataset_id, &val_col.name, aggregation)?;
+    let agg_expr = spec.sql_double_expr(ctx, &planned.plan)?;
 
     let sql = format!(
         "SELECT {dim_expr} AS category, {agg_expr} AS aggregated_value \
@@ -100,18 +96,20 @@ pub(super) fn execute_bar_chart_visual(
 
     while let Some(row) = cursor.next()? {
         categories.push(row.get::<_, String>(0)?);
-        values.push(row.get::<_, Option<f64>>(1)?);
+        values.push(sanitize_opt_f64(row.get::<_, Option<f64>>(1)?));
     }
 
-    let cross_dataset = dim_ref.dataset_id != val_ref.dataset_id;
+    let cross_dataset = dim_ref.dataset_id != grain_id;
     let dimension_label = format_field_label(dim_ds, dim_col, cross_dataset);
-    let value_label = format_value_label(val_ds, val_col, aggregation, cross_dataset);
+    let value_label = spec.label(cross_dataset);
 
     Ok(VisualData::BarChart {
         dimension_label,
         value_label,
         categories,
         values,
+        number_format: spec.number_format(),
+        decimals: spec.decimals(),
         applied_filter_count: planned.filter_clause.applied_count,
     })
 }
@@ -159,17 +157,15 @@ pub(super) fn execute_series_chart_visual(
 
     let mut resolved_primary = Vec::with_capacity(primary_valid.len());
     for vf in &primary_valid {
-        let (ds, col) = ctx.resolve_field(&vf.field)?;
-        validate_aggregation(col, vf.aggregation)?;
-        distinct_datasets.insert(ds.id.as_str());
-        resolved_primary.push((*vf, ds, col));
+        let spec = ctx.resolve_value_field(vf)?;
+        distinct_datasets.insert(spec.grain_dataset_id());
+        resolved_primary.push(spec);
     }
     let mut resolved_secondary = Vec::with_capacity(secondary_valid.len());
     for vf in &secondary_valid {
-        let (ds, col) = ctx.resolve_field(&vf.field)?;
-        validate_aggregation(col, vf.aggregation)?;
-        distinct_datasets.insert(ds.id.as_str());
-        resolved_secondary.push((*vf, ds, col));
+        let spec = ctx.resolve_value_field(vf)?;
+        distinct_datasets.insert(spec.grain_dataset_id());
+        resolved_secondary.push(spec);
     }
 
     let multi_dataset = distinct_datasets.len() > 1;
@@ -183,21 +179,20 @@ pub(super) fn execute_series_chart_visual(
     let mut value_labels = Vec::new();
     let mut secondary_value_labels = Vec::new();
 
-    for (vf, ds, col) in resolved_primary {
-        let label = format_value_label(ds, col, vf.aggregation, multi_dataset);
+    for spec in resolved_primary {
+        let label = spec.label(multi_dataset);
         value_labels.push(label.clone());
         measures.push(MeasurePlanEntry {
             index: measures.len(),
-            vf,
-            col,
+            spec,
             render_as: params.primary_render_as,
             y_axis_index: 0,
             split_by_legend: resolved_legend.is_some(),
             label,
         });
     }
-    for (vf, ds, col) in resolved_secondary {
-        let label = format_value_label(ds, col, vf.aggregation, multi_dataset);
+    for spec in resolved_secondary {
+        let label = spec.label(multi_dataset);
         let y_axis_index = if has_primary { 1 } else { 0 };
         if has_primary {
             secondary_value_labels.push(label.clone());
@@ -206,8 +201,7 @@ pub(super) fn execute_series_chart_visual(
         }
         measures.push(MeasurePlanEntry {
             index: measures.len(),
-            vf,
-            col,
+            spec,
             render_as: SeriesRenderAs::Line,
             y_axis_index,
             split_by_legend: !has_primary && resolved_legend.is_some(),
@@ -216,7 +210,7 @@ pub(super) fn execute_series_chart_visual(
     }
 
     // Partition measures by grain Dataset so multi-Dataset measures never fan out or double-count.
-    let grain_groups = partition_by_grain(&measures, |m| m.vf.field.dataset_id.as_str());
+    let grain_groups = partition_by_grain(&measures, |m| m.spec.grain_dataset_id());
 
     let mut split_values: HashMap<(usize, String, String), Option<f64>> = HashMap::new();
     let mut flat_values: HashMap<(usize, String), Option<f64>> = HashMap::new();
@@ -253,13 +247,7 @@ pub(super) fn execute_series_chart_visual(
             let leg_expr = sql_category_expr(&planned.plan, &lref.dataset_id, &lcol.name)?;
             let mut agg_exprs = Vec::with_capacity(split_indices.len());
             for &mi in &split_indices {
-                let m = &measures[mi];
-                agg_exprs.push(sql_agg_double_expr(
-                    &planned.plan,
-                    &m.vf.field.dataset_id,
-                    &m.col.name,
-                    m.vf.aggregation,
-                )?);
+                agg_exprs.push(measures[mi].spec.sql_double_expr(ctx, &planned.plan)?);
             }
             let sql = format!(
                 "SELECT {dim_expr}, {leg_expr}, {} FROM {from_sql}{} GROUP BY 1, 2",
@@ -273,21 +261,15 @@ pub(super) fn execute_series_chart_visual(
                 let leg: String = row.get(1)?;
                 all_categories.insert(cat.clone());
                 for (pos, &mi) in split_indices.iter().enumerate() {
-                    let val: Option<f64> = row.get(pos + 2)?;
+                    let val: Option<f64> = sanitize_opt_f64(row.get(pos + 2)?);
                     split_values.insert((mi, cat.clone(), leg.clone()), val);
                 }
             }
 
             // Compute exact un-split category rank for measure 0 when sorting by Value
-            // (so AVG/MIN/MAX rank accurately across legend buckets).
+            // (so AVG/MIN/MAX/ratio Measures rank accurately across legend buckets).
             if params.sort_by == ChartSortBy::Value && split_indices.contains(&0) {
-                let m0 = &measures[0];
-                let rank_agg = sql_agg_double_expr(
-                    &planned.plan,
-                    &m0.vf.field.dataset_id,
-                    &m0.col.name,
-                    m0.vf.aggregation,
-                )?;
+                let rank_agg = measures[0].spec.sql_double_expr(ctx, &planned.plan)?;
                 let rank_sql = format!(
                     "SELECT {dim_expr}, {rank_agg} FROM {from_sql}{} GROUP BY 1",
                     filter_clause.where_sql
@@ -295,7 +277,7 @@ pub(super) fn execute_series_chart_visual(
                 let mut r_stmt = ctx.conn.prepare(&rank_sql)?;
                 let mut r_cursor = r_stmt.query(params_from_iter(filter_clause.params.iter()))?;
                 while let Some(row) = r_cursor.next()? {
-                    rank_values.insert(row.get(0)?, row.get(1)?);
+                    rank_values.insert(row.get(0)?, sanitize_opt_f64(row.get(1)?));
                 }
             }
         }
@@ -303,13 +285,7 @@ pub(super) fn execute_series_chart_visual(
         if !flat_indices.is_empty() {
             let mut agg_exprs = Vec::with_capacity(flat_indices.len());
             for &mi in &flat_indices {
-                let m = &measures[mi];
-                agg_exprs.push(sql_agg_double_expr(
-                    &planned.plan,
-                    &m.vf.field.dataset_id,
-                    &m.col.name,
-                    m.vf.aggregation,
-                )?);
+                agg_exprs.push(measures[mi].spec.sql_double_expr(ctx, &planned.plan)?);
             }
             let sql = format!(
                 "SELECT {dim_expr}, {} FROM {from_sql}{} GROUP BY 1",
@@ -322,7 +298,7 @@ pub(super) fn execute_series_chart_visual(
                 let cat: String = row.get(0)?;
                 all_categories.insert(cat.clone());
                 for (pos, &mi) in flat_indices.iter().enumerate() {
-                    let val: Option<f64> = row.get(pos + 1)?;
+                    let val: Option<f64> = sanitize_opt_f64(row.get(pos + 1)?);
                     if mi == 0 {
                         rank_values.insert(cat.clone(), val);
                     }
@@ -360,8 +336,7 @@ pub(super) fn execute_series_chart_visual(
         }
         let mut buckets: Vec<(String, f64)> = legend_totals.into_iter().collect();
         buckets.sort_by(|a, b| {
-            b.1.partial_cmp(&a.1)
-                .unwrap_or(Ordering::Equal)
+            b.1.total_cmp(&a.1)
                 .then_with(|| cmp_category_str(&a.0, &b.0, SortDirection::Asc))
         });
         buckets.truncate(MAX_LEGEND_SERIES);
@@ -394,6 +369,8 @@ pub(super) fn execute_series_chart_visual(
                     render_as: m.render_as.as_str().to_string(),
                     y_axis_index: m.y_axis_index,
                     values,
+                    number_format: m.spec.number_format(),
+                    decimals: m.spec.decimals(),
                 });
             }
         } else {
@@ -407,6 +384,8 @@ pub(super) fn execute_series_chart_visual(
                 render_as: m.render_as.as_str().to_string(),
                 y_axis_index: m.y_axis_index,
                 values,
+                number_format: m.spec.number_format(),
+                decimals: m.spec.decimals(),
             });
         }
     }

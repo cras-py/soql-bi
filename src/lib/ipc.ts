@@ -113,6 +113,29 @@ export interface DerivedTableSaveResult {
   summary: DatasetSummary;
 }
 
+export interface Measure {
+  id: string;
+  name: string;
+  datasetId: string;
+  expression: string;
+  numberFormat: NumberFormat;
+  decimals?: number | null;
+}
+
+export interface SaveMeasureInput {
+  name: string;
+  datasetId: string;
+  expression: string;
+  numberFormat: NumberFormat;
+  decimals?: number | null;
+}
+
+export interface MeasureValidationResult {
+  valid: boolean;
+  resolvedSql?: string | null;
+  error?: string | null;
+}
+
 export interface DatasetPreview {
   dataset: DatasetSummary;
   offset: number;
@@ -139,7 +162,11 @@ export interface RelationshipInput {
   filterDirection: FilterDirection;
 }
 
-export type BrokenReferenceKind = "relationship" | "visual" | "derivedTable";
+export type BrokenReferenceKind =
+  | "relationship"
+  | "visual"
+  | "derivedTable"
+  | "measure";
 
 export interface SchemaDriftWarning {
   targetKind: BrokenReferenceKind;
@@ -165,6 +192,7 @@ export interface RefreshAllOutcome {
 export interface DataModelSnapshot {
   queries: QueryDefinition[];
   derivedTables?: DerivedTableDefinition[];
+  measures?: Measure[];
   datasets: DatasetSummary[];
   relationships: Relationship[];
   warnings: SchemaDriftWarning[];
@@ -209,6 +237,7 @@ export type NumberFormat = "auto" | "number" | "currency" | "percent" | "compact
 export interface ValueField {
   field: FieldRef;
   aggregation: Aggregation;
+  measureId?: string | null;
 }
 
 export interface GridLayout {
@@ -228,6 +257,7 @@ export interface CartesianVisualFields {
 export interface DistributionVisualFields {
   dimension: FieldRef | null;
   valueField: FieldRef | null;
+  measureId?: string | null;
   aggregation: Aggregation;
   sortDirection: SortDirection;
   limit: number;
@@ -246,6 +276,7 @@ export type VisualConfig =
       kind: "barChart";
       dimension: FieldRef | null;
       valueField: FieldRef | null;
+      measureId?: string | null;
       aggregation: Aggregation;
       sortDirection: SortDirection;
       limit: number;
@@ -269,6 +300,7 @@ export type VisualConfig =
   | {
       kind: "kpiCard";
       valueField: FieldRef | null;
+      measureId?: string | null;
       aggregation: Aggregation;
       format: NumberFormat;
       decimals: number | null;
@@ -346,6 +378,8 @@ export interface ChartSeries {
   renderAs: "bar" | "line" | string;
   yAxisIndex: number;
   values: Array<number | null>;
+  numberFormat?: NumberFormat | null;
+  decimals?: number | null;
 }
 
 export interface ScatterPoint {
@@ -365,6 +399,9 @@ export interface MatrixValueSpec {
   label: string;
   field: FieldRef;
   aggregation: Aggregation;
+  measureId?: string | null;
+  numberFormat?: NumberFormat;
+  decimals?: number | null;
 }
 
 export interface MatrixRow {
@@ -394,6 +431,8 @@ export type VisualData =
       valueLabel: string;
       categories: string[];
       values: Array<number | null>;
+      numberFormat?: NumberFormat | null;
+      decimals?: number | null;
       appliedFilterCount?: number;
     }
   | {
@@ -425,6 +464,12 @@ export type VisualData =
       detailLabel: string | null;
       legendLabel: string | null;
       series: ScatterSeries[];
+      xFormat?: NumberFormat | null;
+      xDecimals?: number | null;
+      yFormat?: NumberFormat | null;
+      yDecimals?: number | null;
+      sizeFormat?: NumberFormat | null;
+      sizeDecimals?: number | null;
       appliedFilterCount?: number;
     }
   | {
@@ -624,6 +669,31 @@ export async function deleteRelationship(
   relationshipId: string,
 ): Promise<void> {
   return invoke<void>("delete_relationship", { relationshipId });
+}
+
+export async function createMeasure(input: SaveMeasureInput): Promise<Measure> {
+  return invoke<Measure>("create_measure", { input });
+}
+
+export async function updateMeasure(
+  measureId: string,
+  input: SaveMeasureInput,
+): Promise<Measure> {
+  return invoke<Measure>("update_measure", { measureId, input });
+}
+
+export async function deleteMeasure(measureId: string): Promise<void> {
+  return invoke<void>("delete_measure", { measureId });
+}
+
+export async function validateMeasure(
+  input: SaveMeasureInput,
+  editingId?: string | null,
+): Promise<MeasureValidationResult> {
+  return invoke<MeasureValidationResult>("validate_measure", {
+    input,
+    editingId: editingId ?? null,
+  });
 }
 
 export async function listOrgSObjects(

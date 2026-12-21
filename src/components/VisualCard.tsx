@@ -309,6 +309,8 @@ export function VisualCard({
             valueLabel={data.valueLabel}
             categories={data.categories}
             values={data.values}
+            numberFormat={data.numberFormat ?? null}
+            decimals={data.decimals ?? null}
             activeSelection={ownFilter ? { value: ownFilter.value } : null}
             onBarClick={(value) => {
               if (
@@ -364,6 +366,12 @@ export function VisualCard({
             detailLabel={data.detailLabel}
             legendLabel={data.legendLabel}
             series={data.series}
+            xFormat={data.xFormat ?? null}
+            xDecimals={data.xDecimals ?? null}
+            yFormat={data.yFormat ?? null}
+            yDecimals={data.yDecimals ?? null}
+            sizeFormat={data.sizeFormat ?? null}
+            sizeDecimals={data.sizeDecimals ?? null}
             activeSelection={ownFilter ? { value: ownFilter.value } : null}
             onPointClick={
               visual.config.detail || visual.config.legend

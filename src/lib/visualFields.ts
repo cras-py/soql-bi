@@ -7,6 +7,7 @@ import type {
   DistributionVisualFields,
   FieldRef,
   GridLayout,
+  Measure,
   NumberFormat,
   SortDirection,
   ValueField,
@@ -14,6 +15,18 @@ import type {
   VisualConfig,
   VisualKind,
 } from "./ipc";
+
+export const EMPTY_FIELD_REF: FieldRef = { datasetId: "", column: "" };
+
+export function createMeasureValueField(measureId: string): ValueField {
+  return { field: EMPTY_FIELD_REF, aggregation: "sum", measureId };
+}
+
+export function isMeasureValueField(
+  vf: ValueField | null | undefined,
+): boolean {
+  return Boolean(vf?.measureId && vf.measureId.trim().length > 0);
+}
 
 export type BarWell = "dimension" | "valueField";
 
@@ -238,7 +251,9 @@ function makeCartesianDescriptor<K extends CartesianVisualKind>(
       const base = emptyBindings();
       pushUniqueRef(base.allFields, cfg.dimension);
       pushUniqueRef(base.allFields, cfg.legend);
-      for (const v of cfg.values) pushUniqueRef(base.allFields, v.field);
+      for (const v of cfg.values) {
+        if (!isMeasureValueField(v)) pushUniqueRef(base.allFields, v.field);
+      }
       base.primaryDimension = cfg.dimension;
       base.secondaryDimension = cfg.legend;
       base.scatterDetail = cfg.dimension;
@@ -303,6 +318,7 @@ function makeDistributionDescriptor<
           config: {
             ...cfg,
             valueField: target.field,
+            measureId: null,
             aggregation: nextSingleAggregation(cfg.aggregation, isNum),
           },
           nextWell: "dimension",
@@ -325,13 +341,17 @@ function extractDistributionBindings(
   const base = emptyBindings();
   pushUniqueRef(base.allFields, cfg.dimension);
   pushUniqueRef(base.allFields, legend);
-  pushUniqueRef(base.allFields, cfg.valueField);
+  if (!cfg.measureId) {
+    pushUniqueRef(base.allFields, cfg.valueField);
+  }
   base.primaryDimension = cfg.dimension;
   base.secondaryDimension = legend;
   base.scatterDetail = cfg.dimension;
   if (cfg.dimension) base.rowDimensions = [cfg.dimension];
   if (legend) base.columnDimensions = [legend];
-  if (cfg.valueField) {
+  if (cfg.measureId) {
+    base.values = [createMeasureValueField(cfg.measureId)];
+  } else if (cfg.valueField) {
     base.values = [{ field: cfg.valueField, aggregation: cfg.aggregation }];
   }
   base.sortDirection = cfg.sortDirection;
@@ -344,9 +364,20 @@ function distributionFieldsFromBindings(
   maxLimit: number,
 ): DistributionVisualFields {
   const firstValue = b.values[0] ?? b.secondaryValues[0] ?? null;
+  if (firstValue && isMeasureValueField(firstValue)) {
+    return {
+      dimension: b.primaryDimension,
+      valueField: null,
+      measureId: firstValue.measureId ?? null,
+      aggregation: "sum",
+      sortDirection: b.sortDirection,
+      limit: Math.min(maxLimit, Math.max(1, b.limit)),
+    };
+  }
   return {
     dimension: b.primaryDimension,
     valueField: firstValue?.field ?? null,
+    measureId: null,
     aggregation: firstValue?.aggregation ?? "sum",
     sortDirection: b.sortDirection,
     limit: Math.min(maxLimit, Math.max(1, b.limit)),
@@ -436,8 +467,12 @@ export const VISUAL_KIND_DESCRIPTORS: VisualKindRegistry = {
       const base = emptyBindings();
       pushUniqueRef(base.allFields, c.dimension);
       pushUniqueRef(base.allFields, c.legend);
-      for (const v of c.columnValues) pushUniqueRef(base.allFields, v.field);
-      for (const v of c.lineValues) pushUniqueRef(base.allFields, v.field);
+      for (const v of c.columnValues) {
+        if (!isMeasureValueField(v)) pushUniqueRef(base.allFields, v.field);
+      }
+      for (const v of c.lineValues) {
+        if (!isMeasureValueField(v)) pushUniqueRef(base.allFields, v.field);
+      }
       base.primaryDimension = c.dimension;
       base.secondaryDimension = c.legend;
       base.scatterDetail = c.dimension;
@@ -507,6 +542,7 @@ export const VISUAL_KIND_DESCRIPTORS: VisualKindRegistry = {
         config: {
           ...c,
           valueField: target.field,
+          measureId: null,
           aggregation: nextSingleAggregation(c.aggregation, isNum),
           format: nextFormat,
         },
@@ -515,14 +551,30 @@ export const VISUAL_KIND_DESCRIPTORS: VisualKindRegistry = {
     },
     extractBindings: (c) => {
       const base = emptyBindings();
-      pushUniqueRef(base.allFields, c.valueField);
-      if (c.valueField) {
+      if (!c.measureId) {
+        pushUniqueRef(base.allFields, c.valueField);
+      }
+      if (c.measureId) {
+        base.values = [createMeasureValueField(c.measureId)];
+      } else if (c.valueField) {
         base.values = [{ field: c.valueField, aggregation: c.aggregation }];
       }
       return base;
     },
     fromBindings: (b, datasets) => {
       const firstValue = b.values[0] ?? b.secondaryValues[0] ?? null;
+      if (firstValue && isMeasureValueField(firstValue)) {
+        return {
+          kind: "kpiCard",
+          valueField: null,
+          measureId: firstValue.measureId ?? null,
+          aggregation: "sum",
+          format: "auto",
+          decimals: null,
+          prefix: null,
+          suffix: null,
+        };
+      }
       const valField = firstValue?.field ?? b.allFields[0] ?? null;
       const valMeta = valField ? resolveFieldMeta(datasets, valField) : null;
       const agg =
@@ -538,6 +590,7 @@ export const VISUAL_KIND_DESCRIPTORS: VisualKindRegistry = {
       return {
         kind: "kpiCard",
         valueField: valField,
+        measureId: null,
         aggregation: agg,
         format,
         decimals: null,
@@ -583,6 +636,7 @@ export const VISUAL_KIND_DESCRIPTORS: VisualKindRegistry = {
           config: {
             ...cfg,
             valueField: target.field,
+            measureId: null,
             aggregation: nextSingleAggregation(cfg.aggregation, isNum),
           },
           nextWell: "dimension",
@@ -669,9 +723,12 @@ export const VISUAL_KIND_DESCRIPTORS: VisualKindRegistry = {
       const base = emptyBindings();
       pushUniqueRef(base.allFields, s.detail);
       pushUniqueRef(base.allFields, s.legend);
-      pushUniqueRef(base.allFields, s.xField?.field);
-      pushUniqueRef(base.allFields, s.yField?.field);
-      pushUniqueRef(base.allFields, s.sizeField?.field);
+      if (!isMeasureValueField(s.xField))
+        pushUniqueRef(base.allFields, s.xField?.field);
+      if (!isMeasureValueField(s.yField))
+        pushUniqueRef(base.allFields, s.yField?.field);
+      if (!isMeasureValueField(s.sizeField))
+        pushUniqueRef(base.allFields, s.sizeField?.field);
       base.primaryDimension = s.detail ?? s.legend;
       base.secondaryDimension = s.detail ? s.legend : null;
       base.scatterDetail = s.detail;
@@ -761,10 +818,14 @@ export const VISUAL_KIND_DESCRIPTORS: VisualKindRegistry = {
     },
     fromBindings: (b) => {
       const firstValue = b.values[0] ?? b.secondaryValues[0] ?? null;
+      const sortCandidate =
+        firstValue && !isMeasureValueField(firstValue)
+          ? firstValue.field
+          : (b.allFields[0] ?? null);
       return {
         kind: "table",
         columns: b.allFields,
-        sortBy: firstValue?.field ?? b.allFields[0] ?? null,
+        sortBy: sortCandidate,
         sortDirection: b.sortDirection,
         pageSize: b.pageSize,
         showTotals: b.showTotals,
@@ -824,7 +885,9 @@ export const VISUAL_KIND_DESCRIPTORS: VisualKindRegistry = {
       const base = emptyBindings();
       for (const r of m.rows) pushUniqueRef(base.allFields, r);
       for (const c of m.columns) pushUniqueRef(base.allFields, c);
-      for (const v of m.values) pushUniqueRef(base.allFields, v.field);
+      for (const v of m.values) {
+        if (!isMeasureValueField(v)) pushUniqueRef(base.allFields, v.field);
+      }
       base.primaryDimension = m.rows[0] ?? m.columns[0] ?? null;
       base.secondaryDimension =
         m.rows.length > 0 ? (m.columns[0] ?? null) : null;
@@ -888,11 +951,15 @@ export const VISUAL_KIND_DESCRIPTORS: VisualKindRegistry = {
     extractBindings: (c) => {
       const base = emptyBindings();
       pushUniqueRef(base.allFields, c.dimension);
-      pushUniqueRef(base.allFields, c.valueField);
+      if (!c.measureId) {
+        pushUniqueRef(base.allFields, c.valueField);
+      }
       base.primaryDimension = c.dimension;
       base.scatterDetail = c.dimension;
       if (c.dimension) base.rowDimensions = [c.dimension];
-      if (c.valueField) {
+      if (c.measureId) {
+        base.values = [createMeasureValueField(c.measureId)];
+      } else if (c.valueField) {
         base.values = [{ field: c.valueField, aggregation: c.aggregation }];
       }
       base.sortDirection = c.sortDirection;
@@ -901,6 +968,17 @@ export const VISUAL_KIND_DESCRIPTORS: VisualKindRegistry = {
     },
     fromBindings: (b, datasets) => {
       const firstValue = b.values[0] ?? b.secondaryValues[0] ?? null;
+      if (firstValue && isMeasureValueField(firstValue)) {
+        return {
+          kind: "barChart",
+          dimension: b.primaryDimension,
+          valueField: null,
+          measureId: firstValue.measureId ?? null,
+          aggregation: "sum",
+          sortDirection: b.sortDirection,
+          limit: Math.min(200, Math.max(1, b.limit)),
+        };
+      }
       const valField = firstValue?.field ?? null;
       const valMeta = valField ? resolveFieldMeta(datasets, valField) : null;
       const agg =
@@ -910,6 +988,7 @@ export const VISUAL_KIND_DESCRIPTORS: VisualKindRegistry = {
         kind: "barChart",
         dimension: b.primaryDimension,
         valueField: valField,
+        measureId: null,
         aggregation: agg,
         sortDirection: b.sortDirection,
         limit: Math.min(200, Math.max(1, b.limit)),
@@ -1143,6 +1222,164 @@ export function addValueField(
   return [...list, { field: target.field, aggregation: agg }];
 }
 
+export interface ResolvedMeasureMeta {
+  id: string;
+  name: string;
+  datasetName: string;
+  numberFormat: NumberFormat;
+  decimals: number | null;
+  missing: boolean;
+}
+
+export function resolveMeasureMeta(
+  measures: Measure[],
+  datasets: DatasetSummary[],
+  measureId: string,
+): ResolvedMeasureMeta {
+  const m = measures.find((item) => item.id === measureId);
+  if (!m) {
+    return {
+      id: measureId,
+      name: measureId,
+      datasetName: "",
+      numberFormat: "auto",
+      decimals: null,
+      missing: true,
+    };
+  }
+  const ds = datasets.find((d) => d.id === m.datasetId);
+  return {
+    id: m.id,
+    name: m.name,
+    datasetName: ds?.name ?? m.datasetId,
+    numberFormat: m.numberFormat,
+    decimals: m.decimals ?? null,
+    missing: false,
+  };
+}
+
+export function addMeasureValueField(
+  list: ValueField[],
+  measureId: string,
+): ValueField[] {
+  if (list.some((v) => v.measureId === measureId)) {
+    return list;
+  }
+  return [...list, createMeasureValueField(measureId)];
+}
+
+export function assignMeasureToVisualWell(
+  config: VisualConfig,
+  well: ActiveWell,
+  measure: Measure,
+): { config: VisualConfig; nextWell: ActiveWell } | null {
+  if (config.kind === "table") {
+    return null;
+  }
+  if (isCartesianConfig(config)) {
+    return {
+      config: {
+        ...config,
+        values: addMeasureValueField(config.values, measure.id),
+      },
+      nextWell: config.dimension ? "values" : "dimension",
+    };
+  }
+  if (config.kind === "combo") {
+    if (well === "lineValues") {
+      return {
+        config: {
+          ...config,
+          lineValues: addMeasureValueField(config.lineValues, measure.id),
+        },
+        nextWell: "lineValues",
+      };
+    }
+    return {
+      config: {
+        ...config,
+        columnValues: addMeasureValueField(config.columnValues, measure.id),
+      },
+      nextWell: config.lineValues.length === 0 ? "lineValues" : "columnValues",
+    };
+  }
+  if (config.kind === "kpiCard") {
+    return {
+      config: {
+        ...config,
+        valueField: null,
+        measureId: measure.id,
+        format: "auto",
+        decimals: null,
+      },
+      nextWell: "valueField",
+    };
+  }
+  if (isDistributionConfig(config)) {
+    return {
+      config: {
+        ...config,
+        valueField: null,
+        measureId: measure.id,
+      },
+      nextWell: "dimension",
+    };
+  }
+  if (config.kind === "barChart") {
+    return {
+      config: {
+        ...config,
+        valueField: null,
+        measureId: measure.id,
+      },
+      nextWell: "dimension",
+    };
+  }
+  if (config.kind === "scatter") {
+    const vf = createMeasureValueField(measure.id);
+    const targetWell: "xField" | "yField" | "sizeField" =
+      well === "xField" || well === "yField" || well === "sizeField"
+        ? well
+        : !config.xField
+          ? "xField"
+          : !config.yField
+            ? "yField"
+            : !config.sizeField
+              ? "sizeField"
+              : "xField";
+    if (targetWell === "yField") {
+      return {
+        config: { ...config, yField: vf },
+        nextWell: config.detail ? "sizeField" : "detail",
+      };
+    }
+    if (targetWell === "sizeField") {
+      return {
+        config: { ...config, sizeField: vf },
+        nextWell: "detail",
+      };
+    }
+    return {
+      config: { ...config, xField: vf },
+      nextWell: config.yField
+        ? config.detail
+          ? "sizeField"
+          : "detail"
+        : "yField",
+    };
+  }
+  if (config.kind === "matrix") {
+    return {
+      config: {
+        ...config,
+        values: addMeasureValueField(config.values, measure.id),
+      },
+      nextWell: config.rows.length === 0 ? "rows" : "matrixValues",
+    };
+  }
+  return null;
+}
+
 export function assignBarWellField(
   config: BarChartVisualConfig,
   well: BarWell,
@@ -1155,6 +1392,7 @@ export function assignBarWellField(
   return {
     ...config,
     valueField: target.field,
+    measureId: null,
     aggregation: nextSingleAggregation(config.aggregation, isNum),
   };
 }

@@ -395,6 +395,7 @@ fn authors_chains_validates_and_queries_derived_tables_in_data_model_and_reports
                 config: VisualConfig::BarChart {
                     dimension: Some(FieldRef::new(&acc_id, "Name")),
                     value_field: Some(FieldRef::new(&dt_won.definition.id, "Amount")),
+                    measure_id: None,
                     aggregation: Aggregation::Sum,
                     sort_direction: SortDirection::Desc,
                     limit: 25,
@@ -781,6 +782,7 @@ fn handles_sql_edge_cases_updates_out_of_order_topo_refresh_dt_relationships_and
                 config: VisualConfig::BarChart {
                     dimension: Some(FieldRef::new(&dt_edge.definition.id, "acct_name")),
                     value_field: Some(FieldRef::new(&dt_first.definition.id, "TotalWon")),
+                    measure_id: None,
                     aggregation: Aggregation::Sum,
                     sort_direction: SortDirection::Desc,
                     limit: 10,

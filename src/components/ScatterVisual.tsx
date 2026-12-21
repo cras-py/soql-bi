@@ -1,7 +1,8 @@
 import { useMemo } from "react";
 import * as echarts from "echarts/core";
 import { ScatterChart } from "echarts/charts";
-import type { ScatterSeries } from "../lib/ipc";
+import type { NumberFormat, ScatterSeries } from "../lib/ipc";
+import { formatMeasureNumber } from "../lib/visualFields";
 import {
   CHART_PALETTE,
   DIMMED_ALPHA,
@@ -28,6 +29,12 @@ interface ScatterVisualProps {
   detailLabel: string | null;
   legendLabel: string | null;
   series: ScatterSeries[];
+  xFormat?: NumberFormat | null;
+  xDecimals?: number | null;
+  yFormat?: NumberFormat | null;
+  yDecimals?: number | null;
+  sizeFormat?: NumberFormat | null;
+  sizeDecimals?: number | null;
   activeSelection?: { value: string | null } | null;
   onPointClick?: (value: string | null) => void;
 }
@@ -39,6 +46,12 @@ export function ScatterVisual({
   detailLabel,
   legendLabel,
   series,
+  xFormat = null,
+  xDecimals = null,
+  yFormat = null,
+  yDecimals = null,
+  sizeFormat = null,
+  sizeDecimals = null,
   activeSelection = null,
   onPointClick,
 }: ScatterVisualProps) {
@@ -65,6 +78,17 @@ export function ScatterVisual({
 
     const showLegend = series.length > 1 || legendLabel !== null;
 
+    const hasFmt = (fmt: NumberFormat | null, dec: number | null) =>
+      Boolean((fmt && fmt !== "auto") || dec != null);
+    const fmtNum = (
+      val: number,
+      fmt: NumberFormat | null,
+      dec: number | null,
+    ) =>
+      hasFmt(fmt, dec)
+        ? formatMeasureNumber(val, fmt ?? "auto", dec ?? null)
+        : val.toLocaleString();
+
     return {
       backgroundColor: "transparent",
       tooltip: {
@@ -82,12 +106,12 @@ export function ScatterVisual({
           const header = escapeHtml(p.data?.label ?? p.seriesName ?? "Point");
           const lines = [
             `<strong>${header}</strong>`,
-            `${escapeHtml(xLabel)}: ${vals[0].toLocaleString()}`,
-            `${escapeHtml(yLabel)}: ${vals[1].toLocaleString()}`,
+            `${escapeHtml(xLabel)}: ${fmtNum(vals[0], xFormat, xDecimals)}`,
+            `${escapeHtml(yLabel)}: ${fmtNum(vals[1], yFormat, yDecimals)}`,
           ];
           if (sizeLabel && vals[2] !== null && vals[2] !== undefined) {
             lines.push(
-              `${escapeHtml(sizeLabel)}: ${vals[2].toLocaleString()}`,
+              `${escapeHtml(sizeLabel)}: ${fmtNum(vals[2], sizeFormat, sizeDecimals)}`,
             );
           }
           return lines.join("<br/>");
@@ -108,14 +132,26 @@ export function ScatterVisual({
         nameGap: 22,
         nameTextStyle: { color: "#94a3b8", fontSize: 10 },
         splitLine: { lineStyle: { color: "#1e293b" } },
-        axisLabel: { color: "#94a3b8", fontSize: 11 },
+        axisLabel: {
+          color: "#94a3b8",
+          fontSize: 11,
+          formatter: hasFmt(xFormat, xDecimals)
+            ? (val: number) => fmtNum(val, xFormat, xDecimals)
+            : undefined,
+        },
       },
       yAxis: {
         type: "value",
         name: yLabel,
         nameTextStyle: { color: "#94a3b8", fontSize: 10 },
         splitLine: { lineStyle: { color: "#1e293b" } },
-        axisLabel: { color: "#94a3b8", fontSize: 11 },
+        axisLabel: {
+          color: "#94a3b8",
+          fontSize: 11,
+          formatter: hasFmt(yFormat, yDecimals)
+            ? (val: number) => fmtNum(val, yFormat, yDecimals)
+            : undefined,
+        },
       },
       series: series.map((s, sIdx) => {
         const color = CHART_PALETTE[sIdx % CHART_PALETTE.length];
@@ -155,6 +191,12 @@ export function ScatterVisual({
     detailLabel,
     legendLabel,
     series,
+    xFormat,
+    xDecimals,
+    yFormat,
+    yDecimals,
+    sizeFormat,
+    sizeDecimals,
     activeSelection,
     totalPoints,
     clickable,

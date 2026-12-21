@@ -3,6 +3,7 @@ import { DataModelView } from "./components/DataModelView";
 import { DatasetPreviewTable } from "./components/DatasetPreviewTable";
 import { DerivedTablePanel } from "./components/DerivedTablePanel";
 import { DerivedTablesSidebarSection } from "./components/DerivedTablesSidebarSection";
+import { MeasureEditorModal } from "./components/MeasureEditorModal";
 import { OrgConnectionsPanel } from "./components/OrgConnectionsPanel";
 import { QueriesSidebarSection } from "./components/QueriesSidebarSection";
 import { QueryPanel } from "./components/QueryPanel";
@@ -13,12 +14,14 @@ import { extractPrimarySObject } from "./lib/soqlCompletion";
 import {
   cancelQuery,
   createDerivedTable,
+  createMeasure,
   createPage,
   createQuery,
   createRelationship,
   createReport,
   DEFAULT_MAX_ROWS,
   deleteDerivedTable,
+  deleteMeasure,
   deletePage,
   deleteQuery,
   deleteRelationship,
@@ -47,6 +50,7 @@ import {
   saveVisual,
   saveWorkbook,
   updateDerivedTable,
+  updateMeasure,
   updateQuery,
   updateRelationship,
   type CrossFilter,
@@ -55,11 +59,13 @@ import {
   type DerivedTableDefinition,
   type DiscoveredSfOrg,
   type EngineHealth,
+  type Measure,
   type OrgConnection,
   type QueryDefinition,
   type QueryProgress,
   type RelationshipInput,
   type Report,
+  type SaveMeasureInput,
   type VisualInput,
   type WorkbookFileStatus,
 } from "./lib/ipc";
@@ -79,6 +85,7 @@ const DEFAULT_DERIVED_SQL = "SELECT *\nFROM ";
 const EMPTY_SNAPSHOT: DataModelSnapshot = {
   queries: [],
   derivedTables: [],
+  measures: [],
   datasets: [],
   relationships: [],
   warnings: [],
@@ -162,6 +169,11 @@ export function App() {
     null,
   );
   const [templateBannerDismissed, setTemplateBannerDismissed] = useState(false);
+  const [measureModalOpen, setMeasureModalOpen] = useState(false);
+  const [editingMeasure, setEditingMeasure] = useState<Measure | null>(null);
+  const [measureInitialDatasetId, setMeasureInitialDatasetId] = useState<
+    string | undefined
+  >(undefined);
 
   const schemaCacheRef = useRef<OrgSchemaCache | null>(null);
   if (!schemaCacheRef.current) {
@@ -654,6 +666,8 @@ export function App() {
       setSelectedQueryId(null);
       setSelectedDerivedTableId(null);
       setDerivedTableError(null);
+      setMeasureModalOpen(false);
+      setEditingMeasure(null);
       setQueryError(null);
       setOrgError(null);
 
@@ -793,6 +807,37 @@ export function App() {
     setDataVersion((v) => v + 1);
   };
 
+  const handleOpenNewMeasure = (datasetId?: string) => {
+    setEditingMeasure(null);
+    setMeasureInitialDatasetId(datasetId);
+    setMeasureModalOpen(true);
+  };
+
+  const handleOpenEditMeasure = (measure: Measure) => {
+    setEditingMeasure(measure);
+    setMeasureInitialDatasetId(measure.datasetId);
+    setMeasureModalOpen(true);
+  };
+
+  const handleSaveMeasure = async (
+    input: SaveMeasureInput,
+    editingId: string | null,
+  ) => {
+    if (editingId) {
+      await updateMeasure(editingId, input);
+    } else {
+      await createMeasure(input);
+    }
+    await syncSnapshot();
+    setDataVersion((v) => v + 1);
+  };
+
+  const handleDeleteMeasure = async (measureId: string) => {
+    await deleteMeasure(measureId);
+    await syncSnapshot();
+    setDataVersion((v) => v + 1);
+  };
+
   const handleCreateReport = async (name: string) => {
     const created = await createReport(name);
     await syncReports();
@@ -848,6 +893,7 @@ export function App() {
   };
 
   const derivedTables = snapshot.derivedTables ?? [];
+  const measures = snapshot.measures ?? [];
   const activeDerivedTable =
     derivedTables.find((d) => d.id === selectedDerivedTableId) ?? null;
   const activeDerivedSummary =
@@ -855,7 +901,9 @@ export function App() {
 
   const modelWarningCount = snapshot.warnings.filter(
     (w) =>
-      w.targetKind === "relationship" || w.targetKind === "derivedTable",
+      w.targetKind === "relationship" ||
+      w.targetKind === "derivedTable" ||
+      w.targetKind === "measure",
   ).length;
   const visualWarningCount = snapshot.warnings.filter(
     (w) => w.targetKind === "visual",
@@ -1137,6 +1185,7 @@ export function App() {
             {activeView === "data-model" ? (
               <DataModelView
                 datasets={snapshot.datasets}
+                measures={measures}
                 relationships={snapshot.relationships}
                 warnings={snapshot.warnings}
                 onCreateRelationship={handleCreateRelationship}
@@ -1149,11 +1198,15 @@ export function App() {
                     void handleSelectDerivedTable(found);
                   }
                 }}
+                onNewMeasure={handleOpenNewMeasure}
+                onEditMeasure={handleOpenEditMeasure}
+                onDeleteMeasure={handleDeleteMeasure}
               />
             ) : (
               <ReportView
                 reports={reports}
                 datasets={snapshot.datasets}
+                measures={measures}
                 warnings={snapshot.warnings}
                 dataVersion={dataVersion}
                 pageFiltersByKey={pageFiltersByKey}
@@ -1165,6 +1218,8 @@ export function App() {
                 onSaveVisual={handleSaveVisual}
                 onDeleteVisual={handleDeleteVisual}
                 onReorderVisuals={handleReorderVisuals}
+                onNewMeasure={handleOpenNewMeasure}
+                onEditMeasure={handleOpenEditMeasure}
               />
             )}
           </div>
@@ -1229,6 +1284,17 @@ export function App() {
           </main>
         )}
       </div>
+
+      <MeasureEditorModal
+        open={measureModalOpen}
+        editingMeasure={editingMeasure}
+        initialDatasetId={measureInitialDatasetId}
+        datasets={snapshot.datasets}
+        measures={measures}
+        onClose={() => setMeasureModalOpen(false)}
+        onSave={handleSaveMeasure}
+        onDelete={handleDeleteMeasure}
+      />
     </div>
   );
 }

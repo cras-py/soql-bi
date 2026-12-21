@@ -1,17 +1,15 @@
-use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use duckdb::params_from_iter;
 
-use crate::{CoreError, DatasetColumn};
+use crate::CoreError;
 
 use super::query::{
-    cmp_category_str, cmp_opt_f64_nulls_last, format_field_label, format_value_label,
-    partition_by_grain, sql_agg_double_expr, sql_category_expr, validate_aggregation,
-    validate_numeric_column, QueryContext,
+    cmp_category_str, cmp_opt_f64_nulls_last, format_field_label, partition_by_grain,
+    sql_category_expr, validate_numeric_column, QueryContext, ResolvedValueSpec,
 };
 use super::types::{
-    Aggregation, FieldRef, ScatterPoint, ScatterSeries, SortDirection, ValueField, VisualData,
+    FieldRef, ScatterPoint, ScatterSeries, SortDirection, ValueField, VisualData,
     MAX_LEGEND_SERIES,
 };
 
@@ -38,12 +36,6 @@ pub(super) fn execute_scatter_visual(
 
     let limit = limit.clamp(1, 1000);
 
-    let (x_ds, x_col) = ctx.resolve_field(&x_vf.field)?;
-    let (y_ds, y_col) = ctx.resolve_field(&y_vf.field)?;
-    let resolved_size = match size_vf {
-        Some(svf) => Some((svf, ctx.resolve_field(&svf.field)?)),
-        None => None,
-    };
     let resolved_detail = match detail_ref {
         Some(d) => Some((d, ctx.resolve_field(d)?)),
         None => None,
@@ -53,46 +45,56 @@ pub(super) fn execute_scatter_visual(
         None => None,
     };
 
-    let mut distinct_datasets: HashSet<&str> = HashSet::new();
-    distinct_datasets.insert(x_ds.id.as_str());
-    distinct_datasets.insert(y_ds.id.as_str());
-    if let Some((_, (sds, _))) = resolved_size {
-        distinct_datasets.insert(sds.id.as_str());
-    }
-    if let Some((_, (dds, _))) = resolved_detail {
-        distinct_datasets.insert(dds.id.as_str());
-    }
-    if let Some((_, (lds, _))) = resolved_legend {
-        distinct_datasets.insert(lds.id.as_str());
-    }
-    let multi_dataset = distinct_datasets.len() > 1;
+    if let Some((dref, (dds, dcol))) = resolved_detail {
+        // Grouped scatter / bubble mode: supports multi-grain cross-Dataset columns and Measures per Detail entity.
+        let x_spec = ctx.resolve_value_field(x_vf)?;
+        let y_spec = ctx.resolve_value_field(y_vf)?;
+        let size_spec = match size_vf {
+            Some(svf) => Some(ctx.resolve_value_field(svf)?),
+            None => None,
+        };
 
-    let detail_label =
-        resolved_detail.map(|(_, (dds, dcol))| format_field_label(dds, dcol, multi_dataset));
-    let legend_label =
-        resolved_legend.map(|(_, (lds, lcol))| format_field_label(lds, lcol, multi_dataset));
-
-    if let Some((dref, (_, dcol))) = resolved_detail {
-        // Grouped scatter / bubble mode: supports multi-grain cross-Dataset measures per Detail entity.
-        validate_aggregation(x_col, x_vf.aggregation)?;
-        validate_aggregation(y_col, y_vf.aggregation)?;
-        if let Some((svf, (_, scol))) = resolved_size {
-            validate_aggregation(scol, svf.aggregation)?;
+        let mut distinct_datasets: HashSet<&str> = HashSet::new();
+        distinct_datasets.insert(x_spec.grain_dataset_id());
+        distinct_datasets.insert(y_spec.grain_dataset_id());
+        if let Some(ref s) = size_spec {
+            distinct_datasets.insert(s.grain_dataset_id());
         }
+        distinct_datasets.insert(dds.id.as_str());
+        if let Some((_, (lds, _))) = resolved_legend {
+            distinct_datasets.insert(lds.id.as_str());
+        }
+        let multi_dataset = distinct_datasets.len() > 1;
 
-        let x_label = format_value_label(x_ds, x_col, x_vf.aggregation, multi_dataset);
-        let y_label = format_value_label(y_ds, y_col, y_vf.aggregation, multi_dataset);
-        let size_label = resolved_size
-            .map(|(svf, (sds, scol))| format_value_label(sds, scol, svf.aggregation, multi_dataset));
+        let detail_label = Some(format_field_label(dds, dcol, multi_dataset));
+        let legend_label =
+            resolved_legend.map(|(_, (lds, lcol))| format_field_label(lds, lcol, multi_dataset));
+        let x_label = x_spec.label(multi_dataset);
+        let y_label = y_spec.label(multi_dataset);
+        let size_label = size_spec.as_ref().map(|s| s.label(multi_dataset));
+        let x_format = x_spec.number_format();
+        let x_decimals = x_spec.decimals();
+        let y_format = y_spec.number_format();
+        let y_decimals = y_spec.decimals();
+        let size_format = size_spec.as_ref().and_then(ResolvedValueSpec::number_format);
+        let size_decimals = size_spec.as_ref().and_then(ResolvedValueSpec::decimals);
+
+        let x_is_count = x_spec.is_count_aggregation();
+        let y_is_count = y_spec.is_count_aggregation();
+        let size_is_count = size_spec
+            .as_ref()
+            .map(ResolvedValueSpec::is_count_aggregation)
+            .unwrap_or(false);
 
         // 0 = X, 1 = Y, 2 = Size
-        let mut slot_measures: Vec<(usize, &ValueField, &DatasetColumn)> =
-            vec![(0, x_vf, x_col), (1, y_vf, y_col)];
-        if let Some((svf, (_, scol))) = resolved_size {
-            slot_measures.push((2, svf, scol));
+        let mut slot_measures: Vec<(usize, ResolvedValueSpec<'_>)> =
+            vec![(0, x_spec), (1, y_spec)];
+        if let Some(s) = size_spec {
+            slot_measures.push((2, s));
         }
 
-        let grain_groups = partition_by_grain(&slot_measures, |(_, vf, _)| vf.field.dataset_id.as_str());
+        let grain_groups =
+            partition_by_grain(&slot_measures, |(_, spec)| spec.grain_dataset_id());
 
         let mut point_map: HashMap<(String, Option<String>), [Option<f64>; 3]> = HashMap::new();
         let mut applied_filter_indices: HashSet<usize> = HashSet::new();
@@ -109,13 +111,7 @@ pub(super) fn execute_scatter_visual(
             let d_expr = sql_category_expr(&planned.plan, &dref.dataset_id, &dcol.name)?;
             let mut agg_exprs = Vec::with_capacity(positions.len());
             for &pos in &positions {
-                let (_, vf, col) = slot_measures[pos];
-                agg_exprs.push(sql_agg_double_expr(
-                    &planned.plan,
-                    &vf.field.dataset_id,
-                    &col.name,
-                    vf.aggregation,
-                )?);
+                agg_exprs.push(slot_measures[pos].1.sql_double_expr(ctx, &planned.plan)?);
             }
 
             if let Some((lref, (_, lcol))) = resolved_legend {
@@ -155,12 +151,6 @@ pub(super) fn execute_scatter_visual(
             }
         }
 
-        let x_is_count = x_vf.aggregation == Aggregation::Count;
-        let y_is_count = y_vf.aggregation == Aggregation::Count;
-        let size_is_count = resolved_size
-            .map(|(svf, _)| svf.aggregation == Aggregation::Count)
-            .unwrap_or(false);
-
         let mut flat_points: Vec<(Option<String>, ScatterPoint)> = point_map
             .into_iter()
             .filter_map(|((d_val, l_val), [x, y, size])| {
@@ -186,7 +176,7 @@ pub(super) fn execute_scatter_visual(
 
         flat_points.sort_by(|a, b| {
             cmp_opt_f64_nulls_last(a.1.size, b.1.size, SortDirection::Desc)
-                .then_with(|| b.1.y.partial_cmp(&a.1.y).unwrap_or(Ordering::Equal))
+                .then_with(|| b.1.y.total_cmp(&a.1.y))
                 .then_with(|| a.1.label.cmp(&b.1.label))
         });
         flat_points.truncate(limit);
@@ -204,9 +194,47 @@ pub(super) fn execute_scatter_visual(
             detail_label,
             legend_label,
             series,
+            x_format,
+            x_decimals,
+            y_format,
+            y_decimals,
+            size_format,
+            size_decimals,
             applied_filter_count: applied_filter_indices.len(),
         });
     }
+
+    // Row-level scatter mode (no Detail grouping): Measures require a Detail grouping field.
+    if x_vf.measure_id_str().is_some()
+        || y_vf.measure_id_str().is_some()
+        || size_vf.and_then(ValueField::measure_id_str).is_some()
+    {
+        return Ok(VisualData::Incomplete {
+            message: "Bind a Detail grouping field to evaluate Measures on this Scatter Visual."
+                .into(),
+        });
+    }
+
+    let (x_ds, x_col) = ctx.resolve_field(&x_vf.field)?;
+    let (y_ds, y_col) = ctx.resolve_field(&y_vf.field)?;
+    let resolved_size = match size_vf {
+        Some(svf) => Some((svf, ctx.resolve_field(&svf.field)?)),
+        None => None,
+    };
+
+    let mut distinct_datasets: HashSet<&str> = HashSet::new();
+    distinct_datasets.insert(x_ds.id.as_str());
+    distinct_datasets.insert(y_ds.id.as_str());
+    if let Some((_, (sds, _))) = resolved_size {
+        distinct_datasets.insert(sds.id.as_str());
+    }
+    if let Some((_, (lds, _))) = resolved_legend {
+        distinct_datasets.insert(lds.id.as_str());
+    }
+    let multi_dataset = distinct_datasets.len() > 1;
+    let detail_label = None;
+    let legend_label =
+        resolved_legend.map(|(_, (lds, lcol))| format_field_label(lds, lcol, multi_dataset));
 
     // Row-level scatter mode (no Detail grouping): plot individual numeric rows.
     validate_numeric_column(x_col, "Scatter X-Axis")?;
@@ -300,6 +328,12 @@ pub(super) fn execute_scatter_visual(
         detail_label,
         legend_label,
         series,
+        x_format: None,
+        x_decimals: None,
+        y_format: None,
+        y_decimals: None,
+        size_format: None,
+        size_decimals: None,
         applied_filter_count: filter_clause.applied_count,
     })
 }

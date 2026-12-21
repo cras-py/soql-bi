@@ -11,10 +11,12 @@ pub mod data_model;
 pub mod derived_tables;
 pub mod duckdb_loader;
 pub mod join_planner;
+pub mod measures;
 pub mod reporting;
 pub mod salesforce;
 pub mod sf_cli;
 pub mod soql;
+mod sql_lexer;
 pub mod workbook;
 
 pub use data_model::{
@@ -25,6 +27,7 @@ pub use data_model::{
 pub use derived_tables::{
     DerivedTableDefinition, DerivedTableSaveResult, SaveDerivedTableInput,
 };
+pub use measures::{Measure, MeasureValidationResult, SaveMeasureInput};
 pub use reporting::{
     Aggregation, ChartSeries, ChartSortBy, CrossFilter, FieldRef, GridLayout, MatrixRow,
     MatrixValueSpec, NumberFormat, Page, Report, ScatterPoint, ScatterSeries, SortDirection,
@@ -126,6 +129,15 @@ pub enum CoreError {
 
     #[error("{0}")]
     DerivedTableCycle(String),
+
+    #[error("invalid Measure: {0}")]
+    InvalidMeasure(String),
+
+    #[error("Measure not found: {0}")]
+    MeasureNotFound(String),
+
+    #[error("{0}")]
+    MeasureCycle(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -308,6 +320,8 @@ pub struct WorkbookSession {
     pub(crate) query_order: Vec<String>,
     pub(crate) derived_tables: HashMap<String, DerivedTableDefinition>,
     pub(crate) derived_table_order: Vec<String>,
+    pub(crate) measures: HashMap<String, Measure>,
+    pub(crate) measure_order: Vec<String>,
     pub(crate) datasets: HashMap<String, StoredDataset>,
     pub(crate) dataset_order: Vec<String>,
     pub(crate) relationships: Vec<Relationship>,
@@ -327,6 +341,8 @@ impl WorkbookSession {
             query_order: Vec::new(),
             derived_tables: HashMap::new(),
             derived_table_order: Vec::new(),
+            measures: HashMap::new(),
+            measure_order: Vec::new(),
             datasets: HashMap::new(),
             dataset_order: Vec::new(),
             relationships: Vec::new(),
@@ -1163,15 +1179,165 @@ impl WorkbookSession {
         self.relationships.clone()
     }
 
+    // --- Measures ---
+
+    pub fn list_measures(&self) -> Vec<Measure> {
+        self.measure_order
+            .iter()
+            .filter_map(|id| self.measures.get(id).cloned())
+            .collect()
+    }
+
+    fn validate_measure_candidate(
+        &self,
+        input: &SaveMeasureInput,
+        editing_id: Option<&str>,
+        allow_empty_name: bool,
+    ) -> Result<(Measure, String), CoreError> {
+        let name = input.name.trim().to_string();
+        if !allow_empty_name && name.is_empty() {
+            return Err(CoreError::InvalidMeasure(
+                "Measure name cannot be empty".into(),
+            ));
+        }
+        if name.contains("{{") || name.contains("}}") {
+            return Err(CoreError::InvalidMeasure(
+                "Measure name cannot contain `{{` or `}}`".into(),
+            ));
+        }
+        let stored = self
+            .datasets
+            .get(&input.dataset_id)
+            .ok_or_else(|| CoreError::DatasetNotFound(input.dataset_id.clone()))?;
+
+        if !name.is_empty() {
+            let duplicate = self.measures.values().any(|m| {
+                Some(m.id.as_str()) != editing_id
+                    && m.dataset_id == input.dataset_id
+                    && m.name.eq_ignore_ascii_case(&name)
+            });
+            if duplicate {
+                return Err(CoreError::InvalidMeasure(format!(
+                    "a Measure named `{name}` already exists on `{}`",
+                    stored.summary.name
+                )));
+            }
+        }
+
+        let expression = input.expression.trim().to_string();
+        let candidate_id = editing_id
+            .map(str::to_string)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let candidate = Measure {
+            id: candidate_id.clone(),
+            name: name.clone(),
+            dataset_id: input.dataset_id.clone(),
+            expression: expression.clone(),
+            number_format: input.number_format,
+            decimals: input.decimals.map(|d| d.min(6)),
+        };
+
+        let mut candidate_measures: Vec<Measure> = self
+            .list_measures()
+            .into_iter()
+            .filter(|m| Some(m.id.as_str()) != editing_id)
+            .collect();
+        candidate_measures.push(candidate.clone());
+
+        let initial_visiting = if name.is_empty() {
+            None
+        } else {
+            Some((candidate_id.as_str(), name.as_str()))
+        };
+        let compiled = measures::validate_measure_against_duckdb(
+            &self.conn,
+            &expression,
+            stored,
+            &candidate_measures,
+            initial_visiting,
+        )?;
+
+        Ok((candidate, compiled))
+    }
+
+    pub fn validate_measure(
+        &self,
+        input: &SaveMeasureInput,
+        editing_id: Option<&str>,
+    ) -> MeasureValidationResult {
+        match self.validate_measure_candidate(input, editing_id, true) {
+            Ok((_, compiled)) => MeasureValidationResult {
+                valid: true,
+                resolved_sql: Some(compiled),
+                error: None,
+            },
+            Err(err) => MeasureValidationResult {
+                valid: false,
+                resolved_sql: None,
+                error: Some(err.to_string()),
+            },
+        }
+    }
+
+    pub fn create_measure(&mut self, input: SaveMeasureInput) -> Result<Measure, CoreError> {
+        let (measure, _) = self.validate_measure_candidate(&input, None, false)?;
+        self.measure_order.push(measure.id.clone());
+        self.measures.insert(measure.id.clone(), measure.clone());
+        Ok(measure)
+    }
+
+    pub fn update_measure(
+        &mut self,
+        measure_id: &str,
+        input: SaveMeasureInput,
+    ) -> Result<Measure, CoreError> {
+        let Some(existing) = self.measures.get(measure_id).cloned() else {
+            return Err(CoreError::MeasureNotFound(measure_id.to_string()));
+        };
+        let (measure, _) = self.validate_measure_candidate(&input, Some(measure_id), false)?;
+        self.measures.insert(measure_id.to_string(), measure.clone());
+
+        // Keep same-table `{{Old Name}}` references synchronized when renaming a Measure on the same home table.
+        if existing.dataset_id == measure.dataset_id
+            && !existing.name.eq_ignore_ascii_case(&measure.name)
+        {
+            for other in self.measures.values_mut() {
+                if other.id != measure_id && other.dataset_id == measure.dataset_id {
+                    other.expression = measures::rewrite_measure_reference_name(
+                        &other.expression,
+                        &existing.name,
+                        &measure.name,
+                    );
+                }
+            }
+        }
+        Ok(measure)
+    }
+
+    pub fn delete_measure(&mut self, measure_id: &str) -> Result<(), CoreError> {
+        if self.measures.remove(measure_id).is_none() {
+            return Err(CoreError::MeasureNotFound(measure_id.to_string()));
+        }
+        self.measure_order.retain(|id| id != measure_id);
+        Ok(())
+    }
+
     pub fn schema_drift_warnings(&self) -> Vec<SchemaDriftWarning> {
         let ds_map = self.dataset_summary_map();
+        let all_measures = self.list_measures();
+        let (measure_warnings, broken_measure_ids) =
+            measures::compute_measure_drift_warnings(&self.conn, &all_measures, &self.datasets);
+
         let mut warnings = data_model::compute_schema_drift_warnings(&self.relationships, &ds_map);
+        warnings.extend(derived_tables::compute_derived_table_drift_warnings(
+            &self.list_derived_tables(),
+        ));
+        warnings.extend(measure_warnings);
         warnings.extend(reporting::compute_visual_schema_drift_warnings(
             &self.reports,
             &ds_map,
-        ));
-        warnings.extend(derived_tables::compute_derived_table_drift_warnings(
-            &self.list_derived_tables(),
+            &all_measures,
+            &broken_measure_ids,
         ));
         warnings
     }
@@ -1372,11 +1538,13 @@ impl WorkbookSession {
             })
             .collect();
 
+        let all_measures = self.list_measures();
         reporting::execute_visual_query(
             &self.conn,
             visual,
             &dataset_refs,
             &self.relationships,
+            &all_measures,
             filters,
             offset,
         )
@@ -1386,6 +1554,7 @@ impl WorkbookSession {
         DataModelSnapshot {
             queries: self.list_queries(),
             derived_tables: self.list_derived_tables(),
+            measures: self.list_measures(),
             datasets: self.list_datasets(),
             relationships: self.list_relationships(),
             warnings: self.schema_drift_warnings(),

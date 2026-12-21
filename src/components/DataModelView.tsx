@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type {
   DatasetSummary,
   FilterDirection,
+  Measure,
   Relationship,
   RelationshipInput,
   SchemaDriftWarning,
@@ -9,6 +10,7 @@ import type {
 
 interface DataModelViewProps {
   datasets: DatasetSummary[];
+  measures?: Measure[];
   relationships: Relationship[];
   warnings: SchemaDriftWarning[];
   onCreateRelationship: (input: RelationshipInput) => Promise<void>;
@@ -19,6 +21,9 @@ interface DataModelViewProps {
   onDeleteRelationship: (relationshipId: string) => Promise<void>;
   onNewDerivedTable?: () => void;
   onEditDerivedTable?: (derivedTableId: string) => void;
+  onNewMeasure?: (datasetId?: string) => void;
+  onEditMeasure?: (measure: Measure) => void;
+  onDeleteMeasure?: (measureId: string) => Promise<void>;
 }
 
 const SELECT_CLASS =
@@ -36,6 +41,7 @@ function defaultFormFor(datasets: DatasetSummary[]): RelationshipInput {
 
 export function DataModelView({
   datasets,
+  measures = [],
   relationships,
   warnings,
   onCreateRelationship,
@@ -43,12 +49,16 @@ export function DataModelView({
   onDeleteRelationship,
   onNewDerivedTable,
   onEditDerivedTable,
+  onNewMeasure,
+  onEditMeasure,
+  onDeleteMeasure,
 }: DataModelViewProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<RelationshipInput>(() =>
     defaultFormFor(datasets),
   );
   const [formError, setFormError] = useState<string | null>(null);
+  const [measureError, setMeasureError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const datasetById = new Map(datasets.map((d) => [d.id, d]));
@@ -135,6 +145,16 @@ export function DataModelView({
     }
   };
 
+  const handleDeleteMeasure = async (measureId: string) => {
+    if (!onDeleteMeasure) return;
+    setMeasureError(null);
+    try {
+      await onDeleteMeasure(measureId);
+    } catch (err) {
+      setMeasureError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -154,6 +174,7 @@ export function DataModelView({
   };
 
   const warningsByRelId = new Map<string, SchemaDriftWarning[]>();
+  const warningsByMeasureId = new Map<string, SchemaDriftWarning[]>();
   // Map datasetId -> Map<lowercaseCol, originalCaseCol> so original casing is preserved in UI.
   const brokenColsByDataset = new Map<string, Map<string, string>>();
   for (const w of warnings) {
@@ -161,6 +182,10 @@ export function DataModelView({
       const list = warningsByRelId.get(w.targetId) ?? [];
       list.push(w);
       warningsByRelId.set(w.targetId, list);
+    } else if (w.targetKind === "measure") {
+      const list = warningsByMeasureId.get(w.targetId) ?? [];
+      list.push(w);
+      warningsByMeasureId.set(w.targetId, list);
     }
     if (w.missingColumn) {
       const cols =
@@ -219,6 +244,16 @@ export function DataModelView({
               + New Derived Table
             </button>
           )}
+          {onNewMeasure && (
+            <button
+              type="button"
+              disabled={datasets.length === 0}
+              onClick={() => onNewMeasure()}
+              className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 font-medium text-emerald-200 hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              + New Measure
+            </button>
+          )}
           <span className="rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1 text-slate-300">
             {soqlDatasetCount} Datasets
           </span>
@@ -226,6 +261,11 @@ export function DataModelView({
             <span className="rounded-md border border-violet-500/30 bg-violet-500/10 px-2.5 py-1 text-violet-200">
               {derivedCount}{" "}
               {derivedCount === 1 ? "Derived Table" : "Derived Tables"}
+            </span>
+          )}
+          {measures.length > 0 && (
+            <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-emerald-200">
+              {measures.length} {measures.length === 1 ? "Measure" : "Measures"}
             </span>
           )}
           <span className="rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1 text-slate-300">
@@ -512,6 +552,146 @@ export function DataModelView({
               );
             })}
           </ul>
+        )}
+      </section>
+
+      {/* Defined Measures List (Grouped by Home Dataset / Derived Table) */}
+      <section className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+            Measures ({measures.length})
+          </h3>
+        </div>
+        {measureError && (
+          <div
+            role="alert"
+            className="rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
+          >
+            {measureError}
+          </div>
+        )}
+        {measures.length === 0 ? (
+          <p className="rounded-xl border border-dashed border-slate-800 p-4 text-xs text-slate-500">
+            No Measures defined yet. Create reusable DuckDB aggregate
+            expressions (such as Win Rate or Pipeline Coverage) anchored to any
+            Dataset or Derived Table.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {Array.from(
+              measures.reduce((groups, m) => {
+                const list = groups.get(m.datasetId) ?? [];
+                list.push(m);
+                groups.set(m.datasetId, list);
+                return groups;
+              }, new Map<string, Measure[]>()),
+            ).map(([homeId, groupMeasures]) => {
+              const homeDs = datasetById.get(homeId);
+              const homeName = homeDs?.name ?? homeId;
+              return (
+                <div
+                  key={homeId}
+                  className="space-y-2 rounded-xl border border-slate-800/80 bg-slate-900/30 p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="font-semibold text-slate-200">
+                        {homeName}
+                      </span>
+                      {homeDs?.isDerived && (
+                        <span className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-medium text-violet-200">
+                          Derived
+                        </span>
+                      )}
+                      {!homeDs && (
+                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+                          Missing
+                        </span>
+                      )}
+                    </div>
+                    {onNewMeasure && homeDs && (
+                      <button
+                        type="button"
+                        onClick={() => onNewMeasure(homeId)}
+                        className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-200 hover:bg-emerald-500/20"
+                      >
+                        + Measure on {homeName}
+                      </button>
+                    )}
+                  </div>
+                  <ul className="space-y-2">
+                    {groupMeasures.map((m) => {
+                      const mWarnings = warningsByMeasureId.get(m.id) ?? [];
+                      return (
+                        <li
+                          key={m.id}
+                          className={`rounded-lg border p-3 text-xs ${
+                            mWarnings.length > 0
+                              ? "border-amber-500/50 bg-amber-500/5"
+                              : "border-slate-800 bg-slate-900/60"
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex min-w-0 flex-wrap items-center gap-2">
+                              <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-emerald-500/20 font-mono text-[11px] font-bold text-emerald-300">
+                                Σ
+                              </span>
+                              <span className="font-semibold text-slate-100">
+                                {m.name}
+                              </span>
+                              {m.numberFormat !== "auto" && (
+                                <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] capitalize text-emerald-200">
+                                  {m.numberFormat}
+                                  {m.decimals != null
+                                    ? ` (${m.decimals}d)`
+                                    : ""}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex shrink-0 items-center gap-2">
+                              {onEditMeasure && (
+                                <button
+                                  type="button"
+                                  aria-label={`Edit Measure ${m.name}`}
+                                  onClick={() => onEditMeasure(m)}
+                                  className="rounded border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
+                                >
+                                  Edit
+                                </button>
+                              )}
+                              {onDeleteMeasure && (
+                                <button
+                                  type="button"
+                                  aria-label={`Delete Measure ${m.name}`}
+                                  onClick={() =>
+                                    void handleDeleteMeasure(m.id)
+                                  }
+                                  className="rounded border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] text-rose-200 hover:bg-rose-500/20"
+                                >
+                                  Delete
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <p className="mt-2 truncate rounded bg-slate-950/80 px-2.5 py-1.5 font-mono text-[11px] text-slate-300">
+                            {m.expression}
+                          </p>
+                          {mWarnings.length > 0 && (
+                            <div className="mt-2 space-y-1 border-t border-amber-500/30 pt-2 text-[11px] text-amber-200">
+                              {mWarnings.map((w, idx) => (
+                                <p key={idx}>⚠ {w.message}</p>
+                              ))}
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              );
+            })}
+          </div>
         )}
       </section>
 

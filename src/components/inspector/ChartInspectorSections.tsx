@@ -1,10 +1,11 @@
-import type { DatasetSummary, ValueField } from "../../lib/ipc";
-import type {
-  BarChartVisualConfig,
-  CartesianVisualConfig,
-  ComboVisualConfig,
-  DistributionVisualConfig,
-  ScatterVisualConfig,
+import type { DatasetSummary, Measure, ValueField } from "../../lib/ipc";
+import {
+  isMeasureValueField,
+  type BarChartVisualConfig,
+  type CartesianVisualConfig,
+  type ComboVisualConfig,
+  type DistributionVisualConfig,
+  type ScatterVisualConfig,
 } from "../../lib/visualFields";
 import {
   AggregationPills,
@@ -20,10 +21,13 @@ export function BarChartInspectorSection({
   visualId,
   config,
   datasets,
+  measures,
+  brokenMeasureIds,
   activeWell,
   onSelectWell,
   onUpdateConfig,
 }: InspectorSectionProps<BarChartVisualConfig>) {
+  const hasMeasure = Boolean(config.measureId);
   return (
     <div className="space-y-3">
       <SingleFieldWell
@@ -38,20 +42,29 @@ export function BarChartInspectorSection({
 
       <SingleFieldWell
         label="Y-Axis (Value)"
-        placeholder="Click a field (or Y) in Data pane"
+        placeholder="Click a field or Measure (or Y) in Data pane"
         active={activeWell === "valueField"}
         onActivate={() => onSelectWell("valueField")}
         datasets={datasets}
+        measures={measures}
+        brokenMeasureIds={brokenMeasureIds}
         fieldRef={config.valueField}
-        prefix={config.aggregation.toUpperCase()}
-        onRemove={() => onUpdateConfig({ ...config, valueField: null })}
+        measureId={config.measureId ?? null}
+        prefix={hasMeasure ? undefined : config.aggregation.toUpperCase()}
+        onRemove={() =>
+          onUpdateConfig({ ...config, valueField: null, measureId: null })
+        }
       >
-        <AggregationPills
-          datasets={datasets}
-          fieldRef={config.valueField}
-          value={config.aggregation}
-          onChange={(aggregation) => onUpdateConfig({ ...config, aggregation })}
-        />
+        {!hasMeasure && (
+          <AggregationPills
+            datasets={datasets}
+            fieldRef={config.valueField}
+            value={config.aggregation}
+            onChange={(aggregation) =>
+              onUpdateConfig({ ...config, aggregation })
+            }
+          />
+        )}
       </SingleFieldWell>
 
       <SortAndLimitControls
@@ -71,6 +84,8 @@ export function CartesianInspectorSection({
   visualId,
   config,
   datasets,
+  measures,
+  brokenMeasureIds,
   activeWell,
   onSelectWell,
   onUpdateConfig,
@@ -106,10 +121,12 @@ export function CartesianInspectorSection({
 
       <MultiValueWell
         label={isHorizontal ? "X-Axis (Values)" : "Y-Axis (Values)"}
-        placeholder="Click fields (or V) to add one or more measures"
+        placeholder="Click fields or Measures (or V) to add values"
         active={activeWell === "values"}
         onActivate={() => onSelectWell("values")}
         datasets={datasets}
+        measures={measures}
+        brokenMeasureIds={brokenMeasureIds}
         values={config.values}
         onChange={(values) => onUpdateConfig({ ...config, values })}
       />
@@ -136,6 +153,8 @@ export function ComboInspectorSection({
   visualId,
   config,
   datasets,
+  measures,
+  brokenMeasureIds,
   activeWell,
   onSelectWell,
   onUpdateConfig,
@@ -164,20 +183,24 @@ export function ComboInspectorSection({
 
       <MultiValueWell
         label="Column Y-Axis"
-        placeholder="Click fields (or Col) for bars"
+        placeholder="Click fields or Measures (or Col) for bars"
         active={activeWell === "columnValues"}
         onActivate={() => onSelectWell("columnValues")}
         datasets={datasets}
+        measures={measures}
+        brokenMeasureIds={brokenMeasureIds}
         values={config.columnValues}
         onChange={(columnValues) => onUpdateConfig({ ...config, columnValues })}
       />
 
       <MultiValueWell
         label="Line Y-Axis"
-        placeholder="Click fields (or Ln) for overlay line"
+        placeholder="Click fields or Measures (or Ln) for overlay line"
         active={activeWell === "lineValues"}
         onActivate={() => onSelectWell("lineValues")}
         datasets={datasets}
+        measures={measures}
+        brokenMeasureIds={brokenMeasureIds}
         values={config.lineValues}
         onChange={(lineValues) => onUpdateConfig({ ...config, lineValues })}
       />
@@ -204,10 +227,13 @@ export function DistributionInspectorSection({
   visualId,
   config,
   datasets,
+  measures,
+  brokenMeasureIds,
   activeWell,
   onSelectWell,
   onUpdateConfig,
 }: InspectorSectionProps<DistributionVisualConfig>) {
+  const hasMeasure = Boolean(config.measureId);
   return (
     <div className="space-y-3">
       <SingleFieldWell
@@ -234,20 +260,29 @@ export function DistributionInspectorSection({
 
       <SingleFieldWell
         label="Values"
-        placeholder="Click a field (or Val) in Data pane"
+        placeholder="Click a field or Measure (or Val) in Data pane"
         active={activeWell === "valueField"}
         onActivate={() => onSelectWell("valueField")}
         datasets={datasets}
+        measures={measures}
+        brokenMeasureIds={brokenMeasureIds}
         fieldRef={config.valueField}
-        prefix={config.aggregation.toUpperCase()}
-        onRemove={() => onUpdateConfig({ ...config, valueField: null })}
+        measureId={config.measureId ?? null}
+        prefix={hasMeasure ? undefined : config.aggregation.toUpperCase()}
+        onRemove={() =>
+          onUpdateConfig({ ...config, valueField: null, measureId: null })
+        }
       >
-        <AggregationPills
-          datasets={datasets}
-          fieldRef={config.valueField}
-          value={config.aggregation}
-          onChange={(aggregation) => onUpdateConfig({ ...config, aggregation })}
-        />
+        {!hasMeasure && (
+          <AggregationPills
+            datasets={datasets}
+            fieldRef={config.valueField}
+            value={config.aggregation}
+            onChange={(aggregation) =>
+              onUpdateConfig({ ...config, aggregation })
+            }
+          />
+        )}
       </SingleFieldWell>
 
       <SortAndLimitControls
@@ -269,6 +304,8 @@ function ScatterMetricWell({
   active,
   onActivate,
   datasets,
+  measures,
+  brokenMeasureIds,
   grouped,
   valueField,
   onChange,
@@ -278,10 +315,13 @@ function ScatterMetricWell({
   active: boolean;
   onActivate: () => void;
   datasets: DatasetSummary[];
+  measures: Measure[];
+  brokenMeasureIds?: ReadonlySet<string>;
   grouped: boolean;
   valueField: ValueField | null;
   onChange: (next: ValueField | null) => void;
 }) {
+  const isMeasure = isMeasureValueField(valueField);
   return (
     <SingleFieldWell
       label={label}
@@ -289,11 +329,16 @@ function ScatterMetricWell({
       active={active}
       onActivate={onActivate}
       datasets={datasets}
-      fieldRef={valueField?.field ?? null}
-      prefix={grouped ? valueField?.aggregation.toUpperCase() : undefined}
+      measures={measures}
+      brokenMeasureIds={brokenMeasureIds}
+      fieldRef={isMeasure ? null : (valueField?.field ?? null)}
+      measureId={isMeasure ? (valueField?.measureId ?? null) : null}
+      prefix={
+        grouped && !isMeasure ? valueField?.aggregation.toUpperCase() : undefined
+      }
       onRemove={() => onChange(null)}
     >
-      {grouped && valueField && (
+      {grouped && valueField && !isMeasure && (
         <AggregationPills
           datasets={datasets}
           fieldRef={valueField.field}
@@ -309,6 +354,8 @@ export function ScatterInspectorSection({
   visualId,
   config,
   datasets,
+  measures,
+  brokenMeasureIds,
   activeWell,
   onSelectWell,
   onUpdateConfig,
@@ -318,10 +365,12 @@ export function ScatterInspectorSection({
     <div className="space-y-3">
       <ScatterMetricWell
         label="X-Axis"
-        placeholder="Click a numeric field (or X)"
+        placeholder="Click a numeric field or Measure (or X)"
         active={activeWell === "xField"}
         onActivate={() => onSelectWell("xField")}
         datasets={datasets}
+        measures={measures}
+        brokenMeasureIds={brokenMeasureIds}
         grouped={grouped}
         valueField={config.xField}
         onChange={(xField) => onUpdateConfig({ ...config, xField })}
@@ -329,10 +378,12 @@ export function ScatterInspectorSection({
 
       <ScatterMetricWell
         label="Y-Axis"
-        placeholder="Click a numeric field (or Y)"
+        placeholder="Click a numeric field or Measure (or Y)"
         active={activeWell === "yField"}
         onActivate={() => onSelectWell("yField")}
         datasets={datasets}
+        measures={measures}
+        brokenMeasureIds={brokenMeasureIds}
         grouped={grouped}
         valueField={config.yField}
         onChange={(yField) => onUpdateConfig({ ...config, yField })}
@@ -340,10 +391,12 @@ export function ScatterInspectorSection({
 
       <ScatterMetricWell
         label="Size (Bubble)"
-        placeholder="Optional bubble size field (or Sz)"
+        placeholder="Optional bubble size field or Measure (or Sz)"
         active={activeWell === "sizeField"}
         onActivate={() => onSelectWell("sizeField")}
         datasets={datasets}
+        measures={measures}
+        brokenMeasureIds={brokenMeasureIds}
         grouped={grouped}
         valueField={config.sizeField}
         onChange={(sizeField) => onUpdateConfig({ ...config, sizeField })}

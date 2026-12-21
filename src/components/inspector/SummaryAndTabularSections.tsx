@@ -24,12 +24,18 @@ export function KpiCardInspectorSection({
   visualId,
   config,
   datasets,
+  measures,
+  brokenMeasureIds,
   activeWell,
   onSelectWell,
   onUpdateConfig,
 }: InspectorSectionProps<KpiCardVisualConfig>) {
   const [prefixDraft, setPrefixDraft] = useState(config.prefix ?? "");
   const [suffixDraft, setSuffixDraft] = useState(config.suffix ?? "");
+  const hasMeasure = Boolean(config.measureId);
+  const boundMeasure = hasMeasure
+    ? measures.find((m) => m.id === config.measureId) ?? null
+    : null;
 
   useEffect(() => {
     setPrefixDraft(config.prefix ?? "");
@@ -48,26 +54,44 @@ export function KpiCardInspectorSection({
     <div className="space-y-3">
       <SingleFieldWell
         label="Value"
-        placeholder="Click a field in Data pane"
+        placeholder="Click a field or Measure in Data pane"
         active={activeWell === "valueField"}
         onActivate={() => onSelectWell("valueField")}
         datasets={datasets}
+        measures={measures}
+        brokenMeasureIds={brokenMeasureIds}
         fieldRef={config.valueField}
-        prefix={config.aggregation.toUpperCase()}
-        onRemove={() => onUpdateConfig({ ...config, valueField: null })}
+        measureId={config.measureId ?? null}
+        prefix={hasMeasure ? undefined : config.aggregation.toUpperCase()}
+        onRemove={() =>
+          onUpdateConfig({ ...config, valueField: null, measureId: null })
+        }
       >
-        <AggregationPills
-          datasets={datasets}
-          fieldRef={config.valueField}
-          value={config.aggregation}
-          onChange={(aggregation) => onUpdateConfig({ ...config, aggregation })}
-        />
+        {!hasMeasure && (
+          <AggregationPills
+            datasets={datasets}
+            fieldRef={config.valueField}
+            value={config.aggregation}
+            onChange={(aggregation) =>
+              onUpdateConfig({ ...config, aggregation })
+            }
+          />
+        )}
       </SingleFieldWell>
 
       <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/60 p-2.5">
-        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-          Formatting
-        </span>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            Formatting
+          </span>
+          {boundMeasure &&
+            config.format === "auto" &&
+            boundMeasure.numberFormat !== "auto" && (
+              <span className="text-[10px] text-emerald-300/90">
+                Inherits {boundMeasure.numberFormat}
+              </span>
+            )}
+        </div>
         <div
           role="group"
           aria-label="KPI Format"
@@ -169,6 +193,8 @@ export function MatrixInspectorSection({
   visualId,
   config,
   datasets,
+  measures,
+  brokenMeasureIds,
   activeWell,
   onSelectWell,
   onUpdateConfig,
@@ -197,10 +223,12 @@ export function MatrixInspectorSection({
 
       <MultiValueWell
         label="Values"
-        placeholder="Click fields (or V) for pivot values"
+        placeholder="Click fields or Measures (or V) for pivot values"
         active={activeWell === "matrixValues"}
         onActivate={() => onSelectWell("matrixValues")}
         datasets={datasets}
+        measures={measures}
+        brokenMeasureIds={brokenMeasureIds}
         values={config.values}
         onChange={(values) => onUpdateConfig({ ...config, values })}
       />
@@ -270,7 +298,10 @@ export function TableInspectorSection({
   config,
   datasets,
   onUpdateConfig,
-}: Omit<InspectorSectionProps<TableVisualConfig>, "activeWell" | "onSelectWell">) {
+}: Omit<
+  InspectorSectionProps<TableVisualConfig>,
+  "activeWell" | "onSelectWell" | "measures"
+>) {
   const sortMeta = config.sortBy
     ? resolveFieldMeta(datasets, config.sortBy)
     : null;

@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::data_model::{BrokenReferenceKind, SchemaDriftWarning};
 use crate::duckdb_loader::{quote_ident, DuckDbType};
+use crate::sql_lexer::{
+    tokenize_sql, SqlToken, SqlTokenKind, DISALLOWED_FUNCTIONS, NON_TABLE_FROM_FUNCTIONS,
+};
 use crate::{CoreError, DatasetColumn, DatasetSummary};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,45 +57,6 @@ const DISALLOWED_KEYWORDS: &[&str] = &[
     "CHECKPOINT",
 ];
 
-const DISALLOWED_FUNCTIONS: &[&str] = &[
-    "read_csv",
-    "read_csv_auto",
-    "read_parquet",
-    "read_json",
-    "read_json_auto",
-    "read_ndjson",
-    "read_ndjson_auto",
-    "read_text",
-    "read_blob",
-    "read_xlsx",
-    "read_avro",
-    "sniff_csv",
-    "parquet_scan",
-    "parquet_metadata",
-    "parquet_schema",
-    "parquet_file_metadata",
-    "parquet_kv_metadata",
-    "csv_scan",
-    "iceberg_scan",
-    "delta_scan",
-    "glob",
-    "http_get",
-    "sqlite_scan",
-    "sqlite_attach",
-    "postgres_scan",
-    "postgres_attach",
-    "mysql_scan",
-    "mysql_attach",
-    "duckdb_secrets",
-    "duckdb_settings",
-    "duckdb_databases",
-    "duckdb_tables",
-    "duckdb_extensions",
-    "pragma_database_list",
-    "getenv",
-    "current_setting",
-];
-
 const FROM_CLAUSE_TERMINATORS: &[&str] = &[
     "WHERE",
     "GROUP",
@@ -115,209 +79,6 @@ const JOIN_MODIFIERS: &[&str] = &[
     "POSITIONAL", "LATERAL",
 ];
 
-const NON_TABLE_FROM_FUNCTIONS: &[&str] = &["EXTRACT", "TRIM", "SUBSTRING", "OVERLAY", "POSITION"];
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum SqlTokenKind {
-    Word(String),
-    QuotedIdent(String),
-    StringLiteral,
-    LParen,
-    RParen,
-    Comma,
-    Semicolon,
-    Dot,
-    Other(char),
-}
-
-#[derive(Debug, Clone)]
-struct SqlToken {
-    kind: SqlTokenKind,
-    byte_start: usize,
-}
-
-fn tokenize_sql(sql: &str) -> Result<Vec<SqlToken>, CoreError> {
-    let mut tokens = Vec::new();
-    let chars: Vec<(usize, char)> = sql.char_indices().collect();
-    let len = chars.len();
-    let mut i = 0;
-
-    while i < len {
-        let (byte_start, ch) = chars[i];
-        if ch.is_whitespace() {
-            i += 1;
-            continue;
-        }
-        // Line comment `-- ...`
-        if ch == '-' && i + 1 < len && chars[i + 1].1 == '-' {
-            i += 2;
-            while i < len && chars[i].1 != '\n' {
-                i += 1;
-            }
-            continue;
-        }
-        // Block comment `/* ... */`
-        if ch == '/' && i + 1 < len && chars[i + 1].1 == '*' {
-            i += 2;
-            let mut closed = false;
-            while i + 1 < len {
-                if chars[i].1 == '*' && chars[i + 1].1 == '/' {
-                    i += 2;
-                    closed = true;
-                    break;
-                }
-                i += 1;
-            }
-            if !closed {
-                return Err(CoreError::InvalidDerivedTable(
-                    "unterminated block comment in Derived Table SQL".into(),
-                ));
-            }
-            continue;
-        }
-        // Dollar-quoted strings (`$$...$$` or `$tag$...$tag$`) — parse strictly so they never desync
-        if ch == '$' {
-            let mut j = i + 1;
-            while j < len && (chars[j].1.is_ascii_alphanumeric() || chars[j].1 == '_') {
-                j += 1;
-            }
-            if j < len && chars[j].1 == '$' {
-                let tag_end_byte = chars[j].0 + 1;
-                let tag = &sql[byte_start..tag_end_byte];
-                let search_from = tag_end_byte;
-                if let Some(rel_close) = sql[search_from..].find(tag) {
-                    let close_end = search_from + rel_close + tag.len();
-                    while i < len && chars[i].0 < close_end {
-                        i += 1;
-                    }
-                    tokens.push(SqlToken {
-                        kind: SqlTokenKind::StringLiteral,
-                        byte_start,
-                    });
-                    continue;
-                } else {
-                    return Err(CoreError::InvalidDerivedTable(
-                        "unterminated dollar-quoted string in Derived Table SQL".into(),
-                    ));
-                }
-            }
-        }
-        // C-style escape string `E'...'` / `e'...'` (backslash escapes `\'`)
-        if (ch == 'E' || ch == 'e') && i + 1 < len && chars[i + 1].1 == '\'' {
-            i += 2;
-            let mut closed = false;
-            while i < len {
-                if chars[i].1 == '\\' && i + 1 < len {
-                    i += 2;
-                    continue;
-                }
-                if chars[i].1 == '\'' {
-                    if i + 1 < len && chars[i + 1].1 == '\'' {
-                        i += 2;
-                        continue;
-                    }
-                    i += 1;
-                    closed = true;
-                    break;
-                }
-                i += 1;
-            }
-            if !closed {
-                return Err(CoreError::InvalidDerivedTable(
-                    "unterminated escape string literal in Derived Table SQL".into(),
-                ));
-            }
-            tokens.push(SqlToken {
-                kind: SqlTokenKind::StringLiteral,
-                byte_start,
-            });
-            continue;
-        }
-        // Standard single-quoted string literal `'...'`
-        if ch == '\'' {
-            i += 1;
-            let mut closed = false;
-            while i < len {
-                if chars[i].1 == '\'' {
-                    if i + 1 < len && chars[i + 1].1 == '\'' {
-                        i += 2;
-                        continue;
-                    }
-                    i += 1;
-                    closed = true;
-                    break;
-                }
-                i += 1;
-            }
-            if !closed {
-                return Err(CoreError::InvalidDerivedTable(
-                    "unterminated string literal in Derived Table SQL".into(),
-                ));
-            }
-            tokens.push(SqlToken {
-                kind: SqlTokenKind::StringLiteral,
-                byte_start,
-            });
-            continue;
-        }
-        // Double-quoted identifier `"..."`
-        if ch == '"' {
-            i += 1;
-            let mut ident = String::new();
-            let mut closed = false;
-            while i < len {
-                if chars[i].1 == '"' {
-                    if i + 1 < len && chars[i + 1].1 == '"' {
-                        ident.push('"');
-                        i += 2;
-                        continue;
-                    }
-                    i += 1;
-                    closed = true;
-                    break;
-                }
-                ident.push(chars[i].1);
-                i += 1;
-            }
-            if !closed {
-                return Err(CoreError::InvalidDerivedTable(
-                    "unterminated double-quoted identifier in Derived Table SQL".into(),
-                ));
-            }
-            tokens.push(SqlToken {
-                kind: SqlTokenKind::QuotedIdent(ident),
-                byte_start,
-            });
-            continue;
-        }
-        if ch.is_ascii_alphabetic() || ch == '_' {
-            let start = i;
-            i += 1;
-            while i < len && (chars[i].1.is_ascii_alphanumeric() || chars[i].1 == '_') {
-                i += 1;
-            }
-            let word: String = chars[start..i].iter().map(|(_, c)| *c).collect();
-            tokens.push(SqlToken {
-                kind: SqlTokenKind::Word(word),
-                byte_start,
-            });
-            continue;
-        }
-        let kind = match ch {
-            '(' => SqlTokenKind::LParen,
-            ')' => SqlTokenKind::RParen,
-            ',' => SqlTokenKind::Comma,
-            ';' => SqlTokenKind::Semicolon,
-            '.' => SqlTokenKind::Dot,
-            other => SqlTokenKind::Other(other),
-        };
-        tokens.push(SqlToken { kind, byte_start });
-        i += 1;
-    }
-
-    Ok(tokens)
-}
-
 fn token_ident_str(kind: &SqlTokenKind) -> Option<&str> {
     match kind {
         SqlTokenKind::Word(w) | SqlTokenKind::QuotedIdent(w) => Some(w.as_str()),
@@ -336,7 +97,7 @@ pub fn validate_derived_table_sql(raw_sql: &str) -> Result<String, CoreError> {
         ));
     }
 
-    let tokens = tokenize_sql(trimmed)?;
+    let tokens = tokenize_sql(trimmed).map_err(CoreError::InvalidDerivedTable)?;
     if tokens.is_empty() {
         return Err(CoreError::InvalidDerivedTable(
             "Derived Table SQL cannot be empty".into(),

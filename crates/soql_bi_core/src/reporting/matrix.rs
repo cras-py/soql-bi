@@ -5,12 +5,11 @@ use duckdb::params_from_iter;
 use crate::CoreError;
 
 use super::query::{
-    cmp_key_tuple, cmp_opt_f64_nulls_last, format_field_label, format_value_label,
-    partition_by_grain, sql_agg_double_expr, sql_category_expr, validate_aggregation,
-    PlannedQuery, QueryContext,
+    cmp_key_tuple, cmp_opt_f64_nulls_last, format_field_label, partition_by_grain,
+    sanitize_opt_f64, sql_category_expr, PlannedQuery, QueryContext,
 };
 use super::types::{
-    FieldRef, MatrixRow, MatrixValueSpec, SortDirection, ValueField, VisualData,
+    FieldRef, MatrixRow, MatrixValueSpec, NumberFormat, SortDirection, ValueField, VisualData,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -55,10 +54,9 @@ pub(super) fn execute_matrix_visual(
     }
     let mut resolved_vals = Vec::with_capacity(valid_vals.len());
     for &vf in &valid_vals {
-        let (ds, col) = ctx.resolve_field(&vf.field)?;
-        validate_aggregation(col, vf.aggregation)?;
-        distinct_datasets.insert(ds.id.as_str());
-        resolved_vals.push((vf, ds, col));
+        let spec = ctx.resolve_value_field(vf)?;
+        distinct_datasets.insert(spec.grain_dataset_id());
+        resolved_vals.push((vf, spec));
     }
 
     let multi_dataset = distinct_datasets.len() > 1;
@@ -72,10 +70,13 @@ pub(super) fn execute_matrix_visual(
         .collect();
     let value_specs: Vec<MatrixValueSpec> = resolved_vals
         .iter()
-        .map(|(vf, ds, col)| MatrixValueSpec {
-            label: format_value_label(ds, col, vf.aggregation, multi_dataset),
+        .map(|(vf, spec)| MatrixValueSpec {
+            label: spec.label(multi_dataset),
             field: vf.field.clone(),
             aggregation: vf.aggregation,
+            measure_id: vf.measure_id.clone(),
+            number_format: spec.number_format().unwrap_or(NumberFormat::Auto),
+            decimals: spec.decimals(),
         })
         .collect();
 
@@ -84,7 +85,7 @@ pub(super) fn execute_matrix_visual(
     let n_vals = resolved_vals.len();
 
     // Partition values by grain Dataset so cross-fact Matrix queries never double-count.
-    let grain_groups = partition_by_grain(&resolved_vals, |(vf, _, _)| vf.field.dataset_id.as_str());
+    let grain_groups = partition_by_grain(&resolved_vals, |(_, spec)| spec.grain_dataset_id());
 
     let mut cells_map: HashMap<(Vec<String>, Vec<String>), Vec<Option<f64>>> = HashMap::new();
     let mut row_totals_map: HashMap<Vec<String>, Vec<Option<f64>>> = HashMap::new();
@@ -115,13 +116,7 @@ pub(super) fn execute_matrix_visual(
         }
         let mut agg_exprs = Vec::with_capacity(val_indices.len());
         for &vi in &val_indices {
-            let (vf, _, col) = resolved_vals[vi];
-            agg_exprs.push(sql_agg_double_expr(
-                &planned.plan,
-                &vf.field.dataset_id,
-                &col.name,
-                vf.aggregation,
-            )?);
+            agg_exprs.push(resolved_vals[vi].1.sql_double_expr(ctx, &planned.plan)?);
         }
 
         // 1. Cells query (GROUP BY rows..., cols...)
@@ -152,7 +147,7 @@ pub(super) fn execute_matrix_visual(
                 .entry((r_key.clone(), c_key.clone()))
                 .or_insert_with(|| vec![None; n_vals]);
             for (pos, &vi) in val_indices.iter().enumerate() {
-                entry[vi] = row.get(n_rows + n_cols + pos)?;
+                entry[vi] = sanitize_opt_f64(row.get(n_rows + n_cols + pos)?);
             }
             if n_cols == 0 {
                 let r_entry = row_totals_map
@@ -204,7 +199,7 @@ pub(super) fn execute_matrix_visual(
         let mut g_cursor = g_stmt.query(params_from_iter(filter_clause.params.iter()))?;
         if let Some(row) = g_cursor.next()? {
             for (pos, &vi) in val_indices.iter().enumerate() {
-                grand_totals[vi] = row.get(pos)?;
+                grand_totals[vi] = sanitize_opt_f64(row.get(pos)?);
             }
         }
     }
@@ -347,7 +342,7 @@ fn query_axis_totals(
             .entry(key)
             .or_insert_with(|| vec![None; n_vals]);
         for (pos, &vi) in val_indices.iter().enumerate() {
-            entry[vi] = row.get(n_keys + pos)?;
+            entry[vi] = sanitize_opt_f64(row.get(n_keys + pos)?);
         }
     }
     Ok(())

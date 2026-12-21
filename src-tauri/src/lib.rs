@@ -6,11 +6,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use soql_bi_core::{
     discover_sf_orgs as core_discover_sf_orgs, fetch_query_data, fetch_queryable_sobjects,
     fetch_refresh_batch, fetch_sobject_schema, CrossFilter, DataModelSnapshot, DatasetPreview,
-    DatasetSummary, DerivedTableSaveResult, DiscoveredSfOrg, EngineHealth, OrgConnection, Page,
-    QueryDefinition, QueryRequest, QuerySaveResult, RefreshAllOutcome, Relationship,
-    RelationshipInput, Report, SObjectSchema, SObjectSummary, SaveDerivedTableInput,
-    SaveQueryInput, SystemSfCliRunner, Visual, VisualData, VisualInput, WorkbookFileStatus,
-    WorkbookOpenResult, WorkbookSession, DEFAULT_REFRESH_CONCURRENCY,
+    DatasetSummary, DerivedTableSaveResult, DiscoveredSfOrg, EngineHealth, Measure,
+    MeasureValidationResult, OrgConnection, Page, QueryDefinition, QueryRequest, QuerySaveResult,
+    RefreshAllOutcome, Relationship, RelationshipInput, Report, SObjectSchema, SObjectSummary,
+    SaveDerivedTableInput, SaveMeasureInput, SaveQueryInput, SystemSfCliRunner, Visual, VisualData,
+    VisualInput, WorkbookFileStatus, WorkbookOpenResult, WorkbookSession,
+    DEFAULT_REFRESH_CONCURRENCY,
 };
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
@@ -353,6 +354,45 @@ fn delete_report(state: State<'_, AppState>, report_id: String) -> Result<(), St
         .lock_session()?
         .delete_report(&report_id)
         .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn create_measure(state: State<'_, AppState>, input: SaveMeasureInput) -> Result<Measure, String> {
+    state
+        .lock_session()?
+        .create_measure(input)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn update_measure(
+    state: State<'_, AppState>,
+    measure_id: String,
+    input: SaveMeasureInput,
+) -> Result<Measure, String> {
+    state
+        .lock_session()?
+        .update_measure(&measure_id, input)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn delete_measure(state: State<'_, AppState>, measure_id: String) -> Result<(), String> {
+    state
+        .lock_session()?
+        .delete_measure(&measure_id)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn validate_measure(
+    state: State<'_, AppState>,
+    input: SaveMeasureInput,
+    editing_id: Option<String>,
+) -> Result<MeasureValidationResult, String> {
+    Ok(state
+        .lock_session()?
+        .validate_measure(&input, editing_id.as_deref()))
 }
 
 #[tauri::command]
@@ -719,6 +759,10 @@ pub fn run() {
             create_relationship,
             update_relationship,
             delete_relationship,
+            create_measure,
+            update_measure,
+            delete_measure,
+            validate_measure,
             list_reports,
             create_report,
             delete_report,

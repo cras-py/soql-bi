@@ -9,9 +9,10 @@ use crate::join_planner::{
     build_filter_clause, build_join_plan, resolve_dataset_column, DatasetTableRef,
     FilterSqlClause, JoinPlan,
 };
+use crate::measures::{compile_measure_expression, Measure};
 use crate::{CoreError, DatasetColumn, DatasetSummary};
 
-use super::types::{Aggregation, CrossFilter, FieldRef, SortDirection};
+use super::types::{Aggregation, CrossFilter, FieldRef, NumberFormat, SortDirection, ValueField};
 
 /// Shared execution context passed to every Visual query executor.
 pub(super) struct QueryContext<'a> {
@@ -19,7 +20,90 @@ pub(super) struct QueryContext<'a> {
     pub visual_id: &'a str,
     pub datasets: &'a HashMap<String, DatasetTableRef<'a>>,
     pub relationships: &'a [Relationship],
+    pub measures: &'a [Measure],
     pub filters: &'a [CrossFilter],
+}
+
+pub(super) enum ResolvedValueSource<'a> {
+    Column {
+        col: &'a DatasetColumn,
+        aggregation: Aggregation,
+    },
+    Measure {
+        measure: &'a Measure,
+    },
+}
+
+pub(super) struct ResolvedValueSpec<'a> {
+    pub dataset: &'a DatasetSummary,
+    pub source: ResolvedValueSource<'a>,
+}
+
+impl<'a> ResolvedValueSpec<'a> {
+    pub fn grain_dataset_id(&self) -> &'a str {
+        self.dataset.id.as_str()
+    }
+
+    pub fn number_format(&self) -> Option<NumberFormat> {
+        match self.source {
+            ResolvedValueSource::Measure { measure }
+                if measure.number_format != NumberFormat::Auto || measure.decimals.is_some() =>
+            {
+                Some(measure.number_format)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn decimals(&self) -> Option<u8> {
+        match self.source {
+            ResolvedValueSource::Measure { measure } => measure.decimals,
+            ResolvedValueSource::Column { .. } => None,
+        }
+    }
+
+    pub fn is_count_aggregation(&self) -> bool {
+        matches!(
+            self.source,
+            ResolvedValueSource::Column {
+                aggregation: Aggregation::Count,
+                ..
+            }
+        )
+    }
+
+    pub fn label(&self, multi_dataset: bool) -> String {
+        match self.source {
+            ResolvedValueSource::Column { col, aggregation } => {
+                format_value_label(self.dataset, col, aggregation, multi_dataset)
+            }
+            ResolvedValueSource::Measure { measure } => measure.name.clone(),
+        }
+    }
+
+    pub fn sql_double_expr(
+        &self,
+        ctx: &QueryContext<'_>,
+        plan: &JoinPlan,
+    ) -> Result<String, CoreError> {
+        match self.source {
+            ResolvedValueSource::Column { col, aggregation } => {
+                sql_agg_double_expr(plan, &self.dataset.id, &col.name, aggregation)
+            }
+            ResolvedValueSource::Measure { measure } => {
+                let alias = plan.alias_for(&measure.dataset_id)?;
+                let compiled = compile_measure_expression(
+                    &measure.expression,
+                    &measure.dataset_id,
+                    alias,
+                    &self.dataset.columns,
+                    ctx.measures,
+                    Some((&measure.id, &measure.name)),
+                )?;
+                Ok(format!("CAST((\n{compiled}\n) AS DOUBLE)"))
+            }
+        }
+    }
 }
 
 /// Resolved DuckDB `FROM`/`JOIN` plan paired with its compiled `WHERE` filter clause.
@@ -40,6 +124,57 @@ impl<'a> QueryContext<'a> {
             .ok_or_else(|| CoreError::DatasetNotFound(field_ref.dataset_id.clone()))?;
         let col = resolve_dataset_column(entry.summary, &field_ref.column)?;
         Ok((entry.summary, col))
+    }
+
+    pub fn resolve_measure(&self, measure_id: &str) -> Result<ResolvedValueSpec<'a>, CoreError> {
+        let measure = self
+            .measures
+            .iter()
+            .find(|m| m.id == measure_id)
+            .ok_or_else(|| CoreError::MeasureNotFound(measure_id.to_string()))?;
+        let entry = self
+            .datasets
+            .get(&measure.dataset_id)
+            .ok_or_else(|| CoreError::DatasetNotFound(measure.dataset_id.clone()))?;
+        Ok(ResolvedValueSpec {
+            dataset: entry.summary,
+            source: ResolvedValueSource::Measure { measure },
+        })
+    }
+
+    pub fn resolve_value_field(&self, vf: &ValueField) -> Result<ResolvedValueSpec<'a>, CoreError> {
+        if let Some(mid) = vf.measure_id_str() {
+            return self.resolve_measure(mid);
+        }
+        let (dataset, col) = self.resolve_field(&vf.field)?;
+        validate_aggregation(col, vf.aggregation)?;
+        Ok(ResolvedValueSpec {
+            dataset,
+            source: ResolvedValueSource::Column {
+                col,
+                aggregation: vf.aggregation,
+            },
+        })
+    }
+
+    pub fn resolve_single_value(
+        &self,
+        field: Option<&FieldRef>,
+        measure_id: Option<&str>,
+        aggregation: Aggregation,
+    ) -> Result<Option<ResolvedValueSpec<'a>>, CoreError> {
+        if let Some(mid) = measure_id.map(str::trim).filter(|s| !s.is_empty()) {
+            return Ok(Some(self.resolve_measure(mid)?));
+        }
+        let Some(f) = field.filter(|f| f.is_non_empty()) else {
+            return Ok(None);
+        };
+        let (dataset, col) = self.resolve_field(f)?;
+        validate_aggregation(col, aggregation)?;
+        Ok(Some(ResolvedValueSpec {
+            dataset,
+            source: ResolvedValueSource::Column { col, aggregation },
+        }))
     }
 
     pub fn finish_plan(&self, plan: JoinPlan) -> PlannedQuery {
@@ -209,17 +344,21 @@ pub(super) fn cmp_key_tuple(a: &[String], b: &[String], direction: SortDirection
     a.len().cmp(&b.len())
 }
 
+pub(super) fn sanitize_opt_f64(val: Option<f64>) -> Option<f64> {
+    val.filter(|v| v.is_finite())
+}
+
 pub(super) fn cmp_opt_f64_nulls_last(
     a: Option<f64>,
     b: Option<f64>,
     direction: SortDirection,
 ) -> Ordering {
-    match (a, b) {
+    match (sanitize_opt_f64(a), sanitize_opt_f64(b)) {
         (None, None) => Ordering::Equal,
         (None, Some(_)) => Ordering::Greater,
         (Some(_), None) => Ordering::Less,
         (Some(x), Some(y)) => {
-            let ord = x.partial_cmp(&y).unwrap_or(Ordering::Equal);
+            let ord = x.total_cmp(&y);
             match direction {
                 SortDirection::Asc => ord,
                 SortDirection::Desc => ord.reverse(),

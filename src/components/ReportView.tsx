@@ -7,6 +7,7 @@ import type {
   DatasetSummary,
   FieldRef,
   GridLayout,
+  Measure,
   Report,
   SchemaDriftWarning,
   Visual,
@@ -16,6 +17,7 @@ import type {
 } from "../lib/ipc";
 import {
   assignFieldToVisualWell,
+  assignMeasureToVisualWell,
   convertVisualKind,
   createDefaultVisualConfig,
   defaultActiveWellForConfig,
@@ -33,6 +35,7 @@ import {
 interface ReportViewProps {
   reports: Report[];
   datasets: DatasetSummary[];
+  measures?: Measure[];
   warnings?: SchemaDriftWarning[];
   dataVersion: number;
   pageFiltersByKey?: Record<string, CrossFilter[]>;
@@ -60,11 +63,14 @@ interface ReportViewProps {
     pageId: string,
     visualIds: string[],
   ) => Promise<void>;
+  onNewMeasure?: (datasetId?: string) => void;
+  onEditMeasure?: (measure: Measure) => void;
 }
 
 export function ReportView({
   reports,
   datasets,
+  measures = [],
   warnings = [],
   dataVersion,
   pageFiltersByKey: controlledFilters,
@@ -76,6 +82,8 @@ export function ReportView({
   onSaveVisual,
   onDeleteVisual,
   onReorderVisuals,
+  onNewMeasure,
+  onEditMeasure,
 }: ReportViewProps) {
   const [selectedReportId, setSelectedReportId] = useState<string>(
     reports[0]?.id ?? "",
@@ -169,6 +177,9 @@ export function ReportView({
   }, [selectedVisual?.id, selectedVisual?.config.kind]);
 
   const visualWarnings = warnings.filter((w) => w.targetKind === "visual");
+  const brokenMeasureIds = new Set(
+    warnings.filter((w) => w.targetKind === "measure").map((w) => w.targetId),
+  );
 
   useEffect(() => {
     if (activeReport && activeReport.id !== selectedReportId) {
@@ -346,6 +357,38 @@ export function ReportView({
     }
 
     await handleAssignWell(activeWell, target);
+  };
+
+  const handleAssignMeasureWell = async (
+    well: ActiveWell,
+    measure: Measure,
+  ) => {
+    const current = latestVisualRef.current;
+    if (!current) return;
+    const assigned = assignMeasureToVisualWell(current.config, well, measure);
+    if (!assigned) return;
+    setActiveWell(assigned.nextWell);
+    await handleUpdateSelectedVisual({ config: assigned.config });
+  };
+
+  const handleQuickAssignMeasure = async (measure: Measure) => {
+    const current = latestVisualRef.current;
+    if (!current) {
+      const config: VisualConfig = {
+        kind: "kpiCard",
+        valueField: null,
+        measureId: measure.id,
+        aggregation: "sum",
+        format: "auto",
+        decimals: null,
+        prefix: null,
+        suffix: null,
+      };
+      setActiveWell("valueField");
+      await handleAddVisual("kpiCard", config);
+      return;
+    }
+    await handleAssignMeasureWell(activeWell, measure);
   };
 
   const handleToggleTableColumn = async (field: FieldRef) => {
@@ -739,6 +782,8 @@ export function ReportView({
           }
           visual={selectedVisual}
           datasets={datasets}
+          measures={measures}
+          brokenMeasureIds={brokenMeasureIds}
           activeWell={activeWell}
           onSelectWell={setActiveWell}
           onPickVisualKind={(kind) => void handlePickVisualKind(kind)}
@@ -748,10 +793,19 @@ export function ReportView({
         {/* Far-Right: Expandable Data Model Fields Tree */}
         <DataFieldsPane
           datasets={datasets}
+          measures={measures}
           selectedVisual={selectedVisual}
           onQuickAssignField={(target) => void handleQuickAssignField(target)}
           onAssignWell={(well, target) => void handleAssignWell(well, target)}
+          onQuickAssignMeasure={(measure) =>
+            void handleQuickAssignMeasure(measure)
+          }
+          onAssignMeasureWell={(well, measure) =>
+            void handleAssignMeasureWell(well, measure)
+          }
           onToggleTableColumn={(field) => void handleToggleTableColumn(field)}
+          onNewMeasure={onNewMeasure}
+          onEditMeasure={onEditMeasure}
         />
       </div>
     </div>

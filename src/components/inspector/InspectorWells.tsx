@@ -5,15 +5,18 @@ import type {
   DatasetSummary,
   FieldRef,
   GridLayout,
+  Measure,
   NumberFormat,
   SortDirection,
   ValueField,
   VisualConfig,
 } from "../../lib/ipc";
 import {
+  isMeasureValueField,
   isNumericDuckDbType,
   moveListItem,
   resolveFieldMeta,
+  resolveMeasureMeta,
   type ActiveWell,
 } from "../../lib/visualFields";
 
@@ -21,6 +24,8 @@ export interface InspectorSectionProps<T extends VisualConfig> {
   visualId: string;
   config: T;
   datasets: DatasetSummary[];
+  measures: Measure[];
+  brokenMeasureIds?: ReadonlySet<string>;
   activeWell: ActiveWell;
   onSelectWell: (well: ActiveWell) => void;
   onUpdateConfig: (config: VisualConfig) => void;
@@ -55,7 +60,10 @@ export function SingleFieldWell({
   active,
   onActivate,
   datasets,
+  measures = [],
+  brokenMeasureIds,
   fieldRef,
+  measureId = null,
   prefix,
   onRemove,
   children,
@@ -65,7 +73,10 @@ export function SingleFieldWell({
   active: boolean;
   onActivate: () => void;
   datasets: DatasetSummary[];
+  measures?: Measure[];
+  brokenMeasureIds?: ReadonlySet<string>;
   fieldRef: FieldRef | null;
+  measureId?: string | null;
   prefix?: string;
   onRemove: () => void;
   children?: ReactNode;
@@ -85,7 +96,15 @@ export function SingleFieldWell({
         </span>
         {active && <span className="text-[10px] text-sky-400">Target</span>}
       </div>
-      {fieldRef ? (
+      {measureId ? (
+        <MeasureChip
+          datasets={datasets}
+          measures={measures}
+          broken={Boolean(brokenMeasureIds?.has(measureId))}
+          measureId={measureId}
+          onRemove={onRemove}
+        />
+      ) : fieldRef ? (
         <FieldChip
           datasets={datasets}
           fieldRef={fieldRef}
@@ -209,6 +228,8 @@ export function MultiValueWell({
   active,
   onActivate,
   datasets,
+  measures,
+  brokenMeasureIds,
   values,
   onChange,
 }: {
@@ -217,6 +238,8 @@ export function MultiValueWell({
   active: boolean;
   onActivate: () => void;
   datasets: DatasetSummary[];
+  measures: Measure[];
+  brokenMeasureIds?: ReadonlySet<string>;
   values: ValueField[];
   onChange: (next: ValueField[]) => void;
 }) {
@@ -242,6 +265,80 @@ export function MultiValueWell({
       ) : (
         <ul className="mt-1.5 space-y-1.5">
           {values.map((vf, idx) => {
+            if (isMeasureValueField(vf) && vf.measureId) {
+              const mMeta = resolveMeasureMeta(measures, datasets, vf.measureId);
+              const isBroken = Boolean(brokenMeasureIds?.has(vf.measureId));
+              const isAlert = mMeta.missing || isBroken;
+              return (
+                <li
+                  key={`m-${vf.measureId}-${idx}`}
+                  className={`rounded-md border p-1.5 text-[11px] ${
+                    isAlert
+                      ? "border-amber-500/60 bg-amber-500/15 text-amber-200"
+                      : "border-emerald-500/40 bg-emerald-500/15 text-emerald-100"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="min-w-0 truncate">
+                      <span
+                        className={`mr-1 font-semibold ${isAlert ? "text-amber-300" : "text-emerald-300"}`}
+                      >
+                        Σ
+                      </span>
+                      <span className="font-medium">{mMeta.name}</span>
+                      {mMeta.datasetName && (
+                        <span className="ml-1 text-[10px] text-slate-400">
+                          ({mMeta.datasetName})
+                        </span>
+                      )}
+                      {mMeta.missing ? (
+                        <span className="ml-1 text-[10px]">(missing)</span>
+                      ) : isBroken ? (
+                        <span className="ml-1 text-[10px]">(broken)</span>
+                      ) : null}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        aria-label={`Move ${mMeta.name} up`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onChange(moveListItem(values, idx, -1));
+                        }}
+                        className="rounded px-1 text-[10px] text-slate-300 hover:text-white disabled:opacity-30"
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === values.length - 1}
+                        aria-label={`Move ${mMeta.name} down`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onChange(moveListItem(values, idx, 1));
+                        }}
+                        className="rounded px-1 text-[10px] text-slate-300 hover:text-white disabled:opacity-30"
+                      >
+                        ↓
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${mMeta.name} value`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onChange(values.filter((_, i) => i !== idx));
+                        }}
+                        className="rounded px-1 text-slate-300 hover:text-rose-300"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </div>
+                </li>
+              );
+            }
+
             const meta = resolveFieldMeta(datasets, vf.field);
             const nonNumeric =
               meta.duckdbType != null && !isNumericDuckDbType(meta.duckdbType);
@@ -628,6 +725,62 @@ export function LayoutControls({
           </button>
         ))}
       </div>
+    </div>
+  );
+}
+
+function MeasureChip({
+  datasets,
+  measures,
+  broken = false,
+  measureId,
+  onRemove,
+}: {
+  datasets: DatasetSummary[];
+  measures: Measure[];
+  broken?: boolean;
+  measureId: string;
+  onRemove: () => void;
+}) {
+  const meta = resolveMeasureMeta(measures, datasets, measureId);
+  const isAlert = meta.missing || broken;
+  return (
+    <div
+      className={`mt-1.5 flex items-center justify-between gap-1.5 rounded-md border px-2 py-1 text-[11px] ${
+        isAlert
+          ? "border-amber-500/60 bg-amber-500/15 text-amber-200"
+          : "border-emerald-500/40 bg-emerald-500/15 text-emerald-100"
+      }`}
+    >
+      <span className="min-w-0 truncate">
+        <span
+          className={`mr-1 font-semibold ${isAlert ? "text-amber-300" : "text-emerald-300"}`}
+        >
+          Σ
+        </span>
+        <span className="font-medium">{meta.name}</span>
+        {meta.datasetName && (
+          <span className="ml-1 text-[10px] text-slate-400">
+            ({meta.datasetName})
+          </span>
+        )}
+        {meta.missing ? (
+          <span className="ml-1 text-[10px]">(missing)</span>
+        ) : broken ? (
+          <span className="ml-1 text-[10px]">(broken)</span>
+        ) : null}
+      </span>
+      <button
+        type="button"
+        aria-label={`Clear ${meta.name}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onRemove();
+        }}
+        className="shrink-0 rounded px-1 text-slate-300 hover:bg-slate-800 hover:text-rose-300"
+      >
+        ×
+      </button>
     </div>
   );
 }

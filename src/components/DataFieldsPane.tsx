@@ -1,5 +1,11 @@
 import { useState } from "react";
-import type { DatasetSummary, FieldRef, Visual, VisualConfig } from "../lib/ipc";
+import type {
+  DatasetSummary,
+  FieldRef,
+  Measure,
+  Visual,
+  VisualConfig,
+} from "../lib/ipc";
 import {
   fieldRefMatches,
   isCartesianConfig,
@@ -12,10 +18,15 @@ import {
 
 interface DataFieldsPaneProps {
   datasets: DatasetSummary[];
+  measures?: Measure[];
   selectedVisual: Visual | null;
   onQuickAssignField: (target: DatasetField) => void;
   onAssignWell: (well: ActiveWell, target: DatasetField) => void;
+  onQuickAssignMeasure?: (measure: Measure) => void;
+  onAssignMeasureWell?: (well: ActiveWell, measure: Measure) => void;
   onToggleTableColumn: (field: FieldRef) => void;
+  onNewMeasure?: (datasetId?: string) => void;
+  onEditMeasure?: (measure: Measure) => void;
 }
 
 interface QuickBindAction {
@@ -236,6 +247,108 @@ function quickBindActionsForVisual(
   return [];
 }
 
+function quickBindActionsForMeasure(
+  config: VisualConfig | null,
+  measureId: string,
+): QuickBindAction[] {
+  if (!config || config.kind === "table") return [];
+
+  if (config.kind === "barChart") {
+    return [
+      {
+        well: "valueField",
+        shortLabel: "Y",
+        ariaPrefix: "as Y-Axis",
+        active: config.measureId === measureId,
+        tone: "emerald",
+      },
+    ];
+  }
+
+  if (isCartesianConfig(config)) {
+    return [
+      {
+        well: "values",
+        shortLabel: "V",
+        ariaPrefix: "as Value",
+        active: config.values.some((v) => v.measureId === measureId),
+        tone: "emerald",
+      },
+    ];
+  }
+
+  if (config.kind === "combo") {
+    return [
+      {
+        well: "columnValues",
+        shortLabel: "Col",
+        ariaPrefix: "as Column Value",
+        active: config.columnValues.some((v) => v.measureId === measureId),
+        tone: "emerald",
+      },
+      {
+        well: "lineValues",
+        shortLabel: "Ln",
+        ariaPrefix: "as Line Value",
+        active: config.lineValues.some((v) => v.measureId === measureId),
+        tone: "amber",
+      },
+    ];
+  }
+
+  if (config.kind === "kpiCard" || isDistributionConfig(config)) {
+    return [
+      {
+        well: "valueField",
+        shortLabel: "Val",
+        ariaPrefix: "as Value",
+        active: config.measureId === measureId,
+        tone: "emerald",
+      },
+    ];
+  }
+
+  if (config.kind === "scatter") {
+    return [
+      {
+        well: "xField",
+        shortLabel: "X",
+        ariaPrefix: "as X-Axis",
+        active: config.xField?.measureId === measureId,
+        tone: "sky",
+      },
+      {
+        well: "yField",
+        shortLabel: "Y",
+        ariaPrefix: "as Y-Axis",
+        active: config.yField?.measureId === measureId,
+        tone: "emerald",
+      },
+      {
+        well: "sizeField",
+        shortLabel: "Sz",
+        ariaPrefix: "as Size",
+        active: config.sizeField?.measureId === measureId,
+        tone: "amber",
+      },
+    ];
+  }
+
+  if (config.kind === "matrix") {
+    return [
+      {
+        well: "matrixValues",
+        shortLabel: "V",
+        ariaPrefix: "as Matrix Value",
+        active: config.values.some((v) => v.measureId === measureId),
+        tone: "emerald",
+      },
+    ];
+  }
+
+  return [];
+}
+
 const ACTIVE_TONE_CLASS: Record<QuickBindAction["tone"], string> = {
   sky: "bg-sky-600 text-white",
   emerald: "bg-emerald-600 text-white",
@@ -245,10 +358,15 @@ const ACTIVE_TONE_CLASS: Record<QuickBindAction["tone"], string> = {
 
 export function DataFieldsPane({
   datasets,
+  measures = [],
   selectedVisual,
   onQuickAssignField,
   onAssignWell,
+  onQuickAssignMeasure,
+  onAssignMeasureWell,
   onToggleTableColumn,
+  onNewMeasure,
+  onEditMeasure,
 }: DataFieldsPaneProps) {
   const [search, setSearch] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -261,6 +379,17 @@ export function DataFieldsPane({
 
   const filteredDatasets = datasets
     .map((ds) => {
+      const dsMeasures = measures.filter((m) => m.datasetId === ds.id);
+      const matchingMeasures = query
+        ? dsMeasures.filter((m) => {
+            const qualified = `${ds.name}.${m.name}`.toLowerCase();
+            return (
+              m.name.toLowerCase().includes(query) ||
+              ds.name.toLowerCase().includes(query) ||
+              qualified.includes(query)
+            );
+          })
+        : dsMeasures;
       const matchingCols = query
         ? ds.columns.filter((c) => {
             const qualified = `${ds.name}.${c.name}`.toLowerCase();
@@ -271,9 +400,12 @@ export function DataFieldsPane({
             );
           })
         : ds.columns;
-      return { ds, matchingCols };
+      return { ds, matchingMeasures, matchingCols };
     })
-    .filter(({ matchingCols }) => !query || matchingCols.length > 0);
+    .filter(
+      ({ matchingMeasures, matchingCols }) =>
+        !query || matchingMeasures.length > 0 || matchingCols.length > 0,
+    );
 
   return (
     <aside
@@ -281,15 +413,26 @@ export function DataFieldsPane({
       className="flex w-60 shrink-0 flex-col border-l border-slate-800 bg-slate-950/70 text-xs"
     >
       <div className="shrink-0 border-b border-slate-800 p-3">
-        <h3 className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-          Data ({datasets.length})
-        </h3>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            Data ({datasets.length})
+          </h3>
+          {onNewMeasure && datasets.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onNewMeasure()}
+              className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-200 hover:bg-emerald-500/25"
+            >
+              + Measure
+            </button>
+          )}
+        </div>
         <input
           aria-label="Search Data fields"
           type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search Datasets & fields…"
+          placeholder="Search Datasets, Measures & fields…"
           className="mt-2 w-full rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
         />
       </div>
@@ -306,8 +449,9 @@ export function DataFieldsPane({
           </p>
         ) : (
           <div className="space-y-1.5">
-            {filteredDatasets.map(({ ds, matchingCols }) => {
+            {filteredDatasets.map(({ ds, matchingMeasures, matchingCols }) => {
               const isOpen = query ? true : !collapsed[ds.id];
+              const isTableVisual = selectedVisual?.config.kind === "table";
 
               return (
                 <div
@@ -326,12 +470,83 @@ export function DataFieldsPane({
                       {ds.name}
                     </span>
                     <span className="shrink-0 font-mono text-[10px] text-slate-500">
-                      {matchingCols.length}
+                      {matchingMeasures.length + matchingCols.length}
                     </span>
                   </button>
 
                   {isOpen && (
                     <ul className="space-y-0.5 border-t border-slate-800/60 px-1.5 py-1.5">
+                      {matchingMeasures.map((m) => {
+                        const mActions = quickBindActionsForMeasure(
+                          selectedVisual?.config ?? null,
+                          m.id,
+                        );
+                        const isBound = mActions.some((a) => a.active);
+                        return (
+                          <li
+                            key={`measure-${m.id}`}
+                            className={`group flex items-center justify-between gap-1 rounded px-1.5 py-1 text-[11px] transition ${
+                              isBound
+                                ? "bg-emerald-500/15 text-emerald-100"
+                                : "text-emerald-200/90 hover:bg-slate-800/60"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              disabled={isTableVisual}
+                              title={
+                                isTableVisual
+                                  ? "Table Visuals are row-level; Measures bind to aggregated Visuals"
+                                  : `Measure ${m.name} = ${m.expression}`
+                              }
+                              onClick={() => onQuickAssignMeasure?.(m)}
+                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left disabled:cursor-not-allowed disabled:opacity-45"
+                            >
+                              <span
+                                aria-hidden="true"
+                                className="flex h-4 w-5 shrink-0 items-center justify-center rounded bg-emerald-500/20 font-mono text-[10px] font-bold text-emerald-300"
+                              >
+                                Σ
+                              </span>
+                              <span className="truncate font-medium">
+                                {m.name}
+                              </span>
+                            </button>
+
+                            <div className="flex shrink-0 items-center gap-0.5">
+                              {onEditMeasure && (
+                                <button
+                                  type="button"
+                                  title={`Edit Measure ${m.name}`}
+                                  aria-label={`Edit Measure ${m.name}`}
+                                  onClick={() => onEditMeasure(m)}
+                                  className="rounded px-1 py-0.5 text-[9px] text-slate-400 hover:bg-slate-700 hover:text-slate-100"
+                                >
+                                  ✎
+                                </button>
+                              )}
+                              {mActions.map((act) => (
+                                <button
+                                  key={act.well}
+                                  type="button"
+                                  title={`Bind Measure ${m.name} ${act.ariaPrefix}`}
+                                  aria-label={`Set Measure ${m.name} ${act.ariaPrefix}`}
+                                  onClick={() =>
+                                    onAssignMeasureWell?.(act.well, m)
+                                  }
+                                  className={`rounded px-1 py-0.5 text-[9px] font-semibold transition ${
+                                    act.active
+                                      ? ACTIVE_TONE_CLASS[act.tone]
+                                      : "bg-slate-800/80 text-slate-400 hover:bg-slate-700 hover:text-slate-100"
+                                  }`}
+                                >
+                                  {act.shortLabel}
+                                </button>
+                              ))}
+                            </div>
+                          </li>
+                        );
+                      })}
                       {matchingCols.map((col) => {
                         const ref: FieldRef = {
                           datasetId: ds.id,

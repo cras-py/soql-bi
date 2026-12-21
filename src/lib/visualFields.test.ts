@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { DatasetSummary, Visual, VisualConfig } from "./ipc";
+import type { DatasetSummary, Measure, Visual, VisualConfig } from "./ipc";
 import {
   assignFieldToVisualWell,
+  assignMeasureToVisualWell,
   convertVisualKind,
   createDefaultVisualConfig,
   formatMeasureNumber,
@@ -282,5 +283,114 @@ describe("visualFields conversions and bindings", () => {
     expect(formatMeasureNumber(12000, "compact", 2)).toBe("12.00K");
     expect(formatMeasureNumber(null, "currency", 2)).toBe("—");
     expect(formatMeasureNumber(42, "number", 0, "~", " deals")).toBe("~42 deals");
+  });
+
+  it("binds Measures into aggregated Visual wells, preserves them across Visual type switches, and rejects row-level Tables", () => {
+    const winRate: Measure = {
+      id: "m-win-rate",
+      name: "Win Rate",
+      datasetId: "ds-opp",
+      expression: '100.0 * SUM("Amount") / NULLIF(COUNT(*), 0)',
+      numberFormat: "percent",
+      decimals: 1,
+    };
+
+    // Table Visuals reject Measure binding
+    const tableCfg = createDefaultVisualConfig("table");
+    expect(assignMeasureToVisualWell(tableCfg, "columns", winRate)).toBeNull();
+
+    // KPI Card binds Measure and resets format to auto so Measure formatting inherits
+    const kpiAssigned = assignMeasureToVisualWell(
+      createDefaultVisualConfig("kpiCard"),
+      "valueField",
+      winRate,
+    );
+    expect(kpiAssigned?.config).toMatchObject({
+      kind: "kpiCard",
+      valueField: null,
+      measureId: "m-win-rate",
+      format: "auto",
+      decimals: null,
+    });
+
+    // KPI Card -> Clustered Column -> Pie -> Matrix preserves Measure binding
+    const colCfg = convertVisualKind(
+      makeVisual(kpiAssigned!.config),
+      "clusteredColumn",
+      DATASETS,
+    );
+    expect(colCfg).toMatchObject({
+      kind: "clusteredColumn",
+      values: [expect.objectContaining({ measureId: "m-win-rate" })],
+    });
+
+    const pieCfg = convertVisualKind(makeVisual(colCfg), "pie", DATASETS);
+    expect(pieCfg).toMatchObject({
+      kind: "pie",
+      valueField: null,
+      measureId: "m-win-rate",
+    });
+
+    const matrixCfg = convertVisualKind(makeVisual(pieCfg), "matrix", DATASETS);
+    expect(matrixCfg).toMatchObject({
+      kind: "matrix",
+      values: [expect.objectContaining({ measureId: "m-win-rate" })],
+    });
+
+    // Converting to Table strips Measure-only ValueFields rather than adding empty FieldRefs
+    const toTable = convertVisualKind(makeVisual(matrixCfg), "table", DATASETS);
+    expect(toTable).toMatchObject({
+      kind: "table",
+      columns: [],
+      sortBy: null,
+    });
+
+    // Combo, Scatter (smart fallback when activeWell is detail), BarChart, and overwrite with physical column
+    const combo1 = assignMeasureToVisualWell(
+      createDefaultVisualConfig("combo"),
+      "dimension",
+      winRate,
+    );
+    expect(combo1?.config).toMatchObject({
+      kind: "combo",
+      columnValues: [expect.objectContaining({ measureId: "m-win-rate" })],
+      lineValues: [],
+    });
+    const combo2 = assignMeasureToVisualWell(combo1!.config, "lineValues", winRate);
+    expect(combo2?.config).toMatchObject({
+      kind: "combo",
+      lineValues: [expect.objectContaining({ measureId: "m-win-rate" })],
+    });
+    // Deduplication prevents adding duplicate Measure in the same well
+    const comboDup = assignMeasureToVisualWell(combo2!.config, "lineValues", winRate);
+    expect(comboDup?.config).toMatchObject({
+      kind: "combo",
+      lineValues: [expect.objectContaining({ measureId: "m-win-rate" })],
+    });
+
+    // Scatter picks first empty axis when activeWell is "detail"
+    let scatterCfg = createDefaultVisualConfig("scatter");
+    scatterCfg = assignMeasureToVisualWell(scatterCfg, "xField", winRate)!.config;
+    scatterCfg = assignMeasureToVisualWell(scatterCfg, "detail", winRate)!.config;
+    expect(scatterCfg).toMatchObject({
+      kind: "scatter",
+      xField: expect.objectContaining({ measureId: "m-win-rate" }),
+      yField: expect.objectContaining({ measureId: "m-win-rate" }),
+    });
+
+    // Overwriting a Measure-bound KPI Card with a physical column clears measureId
+    const overwrittenKpi = assignFieldToVisualWell(
+      kpiAssigned!.config,
+      "valueField",
+      {
+        field: { datasetId: "ds-opp", column: "Amount" },
+        column: DATASETS[1].columns[3],
+      },
+    );
+    expect(overwrittenKpi.config).toMatchObject({
+      kind: "kpiCard",
+      valueField: { datasetId: "ds-opp", column: "Amount" },
+      measureId: null,
+    });
   });
 });

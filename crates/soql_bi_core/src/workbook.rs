@@ -11,6 +11,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::data_model::Relationship;
 use crate::derived_tables::DerivedTableDefinition;
 use crate::duckdb_loader::{create_empty_table, quote_ident};
+use crate::measures::Measure;
 use crate::reporting::Report;
 use crate::sf_cli::{discover_sf_orgs, CliRunner, DiscoveredSfOrg};
 use crate::{
@@ -79,6 +80,8 @@ pub struct WorkbookManifest {
     pub queries: Vec<QueryDefinition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub derived_tables: Vec<DerivedTableDefinition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub measures: Vec<Measure>,
     #[serde(default)]
     pub datasets: Vec<SavedDatasetManifest>,
     #[serde(default)]
@@ -329,6 +332,7 @@ fn write_archive_to_path(
         org_connections: saved_orgs,
         queries: session.list_queries(),
         derived_tables: saved_derived_tables,
+        measures: session.list_measures(),
         datasets: dataset_manifests,
         relationships: session.relationships.clone(),
         reports: session.reports.clone(),
@@ -506,6 +510,12 @@ pub(crate) fn open_workbook_from_path(
             session.derived_table_order.push(dt.id.clone());
         }
         session.derived_tables.insert(dt.id.clone(), dt);
+    }
+    for measure in manifest.measures {
+        if !session.measures.contains_key(&measure.id) {
+            session.measure_order.push(measure.id.clone());
+        }
+        session.measures.insert(measure.id.clone(), measure);
     }
     session.relationships = manifest.relationships;
     session.reports = manifest.reports;

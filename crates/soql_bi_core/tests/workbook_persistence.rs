@@ -312,6 +312,7 @@ fn saves_and_reopens_soqlbi_archive_without_secrets_and_supports_offline_explora
                 config: VisualConfig::BarChart {
                     dimension: Some(FieldRef::new(&acc_q.id, "Name")),
                     value_field: Some(FieldRef::new(&opp_q.id, "Amount")),
+                    measure_id: None,
                     aggregation: Aggregation::Sum,
                     sort_direction: SortDirection::Desc,
                     limit: 25,
@@ -767,6 +768,7 @@ fn exports_and_opens_no_data_soqlbit_template_with_scrubbed_orgs_and_empty_typed
                 config: VisualConfig::BarChart {
                     dimension: Some(FieldRef::new(&acc_q.id, "Name")),
                     value_field: Some(FieldRef::new(&opp_q.id, "Amount")),
+                    measure_id: None,
                     aggregation: Aggregation::Sum,
                     sort_direction: SortDirection::Desc,
                     limit: 25,

@@ -205,6 +205,7 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
                 config: VisualConfig::BarChart {
                     dimension: None,
                     value_field: None,
+                    measure_id: None,
                     aggregation: Aggregation::Sum,
                     sort_direction: SortDirection::Desc,
                     limit: 25,
@@ -307,6 +308,7 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
                 config: VisualConfig::BarChart {
                     dimension: Some(FieldRef::new(&opp_q.id, "StageName")),
                     value_field: Some(FieldRef::new(&opp_q.id, "Amount")),
+                    measure_id: None,
                     aggregation: Aggregation::Sum,
                     sort_direction: SortDirection::Desc,
                     limit: 10,
@@ -359,6 +361,7 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
                     config: VisualConfig::BarChart {
                         dimension: Some(FieldRef::new(&opp_q.id, "StageName")),
                         value_field: Some(FieldRef::new(&opp_q.id, "Amount")),
+                        measure_id: None,
                         aggregation: agg,
                         sort_direction: SortDirection::Desc,
                         limit: 10,
@@ -392,6 +395,7 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
                 config: VisualConfig::BarChart {
                     dimension: Some(FieldRef::new(&opp_q.id, "StageName")),
                     value_field: Some(FieldRef::new(&opp_q.id, "Name")),
+                    measure_id: None,
                     aggregation: Aggregation::Sum,
                     sort_direction: SortDirection::Desc,
                     limit: 5,
@@ -671,6 +675,7 @@ fn executes_multi_hop_cross_dataset_visuals_over_relationships() {
                 config: VisualConfig::BarChart {
                     dimension: Some(FieldRef::new(&acc_q.id, "Name")),
                     value_field: Some(FieldRef::new(&line_q.id, "New_ARR__c")),
+                    measure_id: None,
                     aggregation: Aggregation::Sum,
                     sort_direction: SortDirection::Desc,
                     limit: 25,
@@ -803,6 +808,7 @@ fn executes_multi_hop_cross_dataset_visuals_over_relationships() {
                 config: VisualConfig::BarChart {
                     dimension: Some(FieldRef::new(&line_q.id, "Name")),
                     value_field: Some(FieldRef::new(&acc_q.id, "AnnualRevenue")),
+                    measure_id: None,
                     aggregation: Aggregation::Sum,
                     sort_direction: SortDirection::Desc,
                     limit: 10,
@@ -856,6 +862,7 @@ fn executes_multi_hop_cross_dataset_visuals_over_relationships() {
                 config: VisualConfig::BarChart {
                     dimension: Some(FieldRef::new(&case_q.id, "Subject")),
                     value_field: Some(FieldRef::new(&line_q.id, "New_ARR__c")),
+                    measure_id: None,
                     aggregation: Aggregation::Sum,
                     sort_direction: SortDirection::Desc,
                     limit: 10,
@@ -1183,6 +1190,7 @@ fn propagates_cross_filters_across_single_multi_hop_and_bidirectional_relationsh
                 config: VisualConfig::BarChart {
                     dimension: Some(FieldRef::new(&acc_q.id, "Name")),
                     value_field: Some(FieldRef::new(&acc_q.id, "AnnualRevenue")),
+                    measure_id: None,
                     aggregation: Aggregation::Sum,
                     sort_direction: SortDirection::Desc,
                     limit: 10,
@@ -1201,6 +1209,7 @@ fn propagates_cross_filters_across_single_multi_hop_and_bidirectional_relationsh
                 config: VisualConfig::BarChart {
                     dimension: Some(FieldRef::new(&opp_q.id, "StageName")),
                     value_field: Some(FieldRef::new(&opp_q.id, "Id")),
+                    measure_id: None,
                     aggregation: Aggregation::Count,
                     sort_direction: SortDirection::Desc,
                     limit: 10,
@@ -1219,6 +1228,7 @@ fn propagates_cross_filters_across_single_multi_hop_and_bidirectional_relationsh
                 config: VisualConfig::BarChart {
                     dimension: Some(FieldRef::new(&line_q.id, "Name")),
                     value_field: Some(FieldRef::new(&line_q.id, "New_ARR__c")),
+                    measure_id: None,
                     aggregation: Aggregation::Sum,
                     sort_direction: SortDirection::Desc,
                     limit: 10,
@@ -1542,6 +1552,7 @@ fn propagates_cross_filters_across_single_multi_hop_and_bidirectional_relationsh
                 config: VisualConfig::BarChart {
                     dimension: Some(FieldRef::new(&acc_q.id, "Name")),
                     value_field: Some(FieldRef::new(&line_q.id, "New_ARR__c")),
+                    measure_id: None,
                     aggregation: Aggregation::Sum,
                     sort_direction: SortDirection::Desc,
                     limit: 10,
@@ -1872,6 +1883,7 @@ fn executes_expanded_visualizations_multi_measure_legend_combo_kpi_scatter_matri
                 },
                 config: VisualConfig::KpiCard {
                     value_field: Some(FieldRef::new(&opp_q.id, "Amount")),
+                    measure_id: None,
                     aggregation: Aggregation::Sum,
                     format: NumberFormat::Currency,
                     decimals: Some(0),
@@ -2118,6 +2130,7 @@ fn executes_expanded_visualizations_multi_measure_legend_combo_kpi_scatter_matri
                     dimension: Some(FieldRef::new(&acc_q.id, "Industry")),
                     legend: Some(FieldRef::new(&opp_q.id, "StageName")),
                     value_field: Some(FieldRef::new(&opp_q.id, "Amount")),
+                    measure_id: None,
                     aggregation: Aggregation::Sum,
                     sort_direction: SortDirection::Desc,
                     limit: 25,

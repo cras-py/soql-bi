@@ -12,6 +12,7 @@ use duckdb::Connection;
 
 use crate::data_model::Relationship;
 use crate::join_planner::DatasetTableRef;
+use crate::measures::Measure;
 use crate::{BrokenReferenceKind, CoreError, DatasetSummary, SchemaDriftWarning};
 
 pub use types::{
@@ -31,6 +32,7 @@ pub fn execute_visual_query(
     visual: &Visual,
     datasets: &HashMap<String, DatasetTableRef<'_>>,
     relationships: &[Relationship],
+    measures: &[Measure],
     filters: &[CrossFilter],
     offset: usize,
 ) -> Result<VisualData, CoreError> {
@@ -39,6 +41,7 @@ pub fn execute_visual_query(
         visual_id: &visual.id,
         datasets,
         relationships,
+        measures,
         filters,
     };
 
@@ -61,6 +64,7 @@ pub fn execute_visual_query(
         VisualConfigView::BarChart {
             dimension,
             value_field,
+            measure_id,
             aggregation,
             sort_direction,
             limit,
@@ -68,6 +72,7 @@ pub fn execute_visual_query(
             &ctx,
             dimension,
             value_field,
+            measure_id,
             aggregation,
             sort_direction,
             limit,
@@ -134,15 +139,20 @@ pub fn execute_visual_query(
             dimension,
             legend,
             value_field,
+            measure_id,
             aggregation,
             sort_direction,
             limit,
             is_treemap,
         } => {
-            let single = value_field
-                .filter(|f| f.is_non_empty())
-                .map(|f| vec![ValueField::new(f.clone(), aggregation)])
-                .unwrap_or_default();
+            let single = if let Some(mid) = measure_id {
+                vec![ValueField::new_measure(mid)]
+            } else {
+                value_field
+                    .filter(|f| f.is_non_empty())
+                    .map(|f| vec![ValueField::new(f.clone(), aggregation)])
+                    .unwrap_or_default()
+            };
             let incomplete_message = if is_treemap {
                 "Bind a Category field and a Value field to render this Treemap Visual."
             } else {
@@ -165,6 +175,7 @@ pub fn execute_visual_query(
         }
         VisualConfigView::KpiCard {
             value_field,
+            measure_id,
             aggregation,
             format,
             decimals,
@@ -173,6 +184,7 @@ pub fn execute_visual_query(
         } => kpi::execute_kpi_card_visual(
             &ctx,
             value_field,
+            measure_id,
             aggregation,
             format,
             decimals,
@@ -221,8 +233,12 @@ pub fn execute_visual_query(
 pub fn compute_visual_schema_drift_warnings(
     reports: &[Report],
     datasets: &HashMap<String, DatasetSummary>,
+    measures: &[Measure],
+    broken_measure_ids: &HashSet<String>,
 ) -> Vec<SchemaDriftWarning> {
     let mut warnings = Vec::new();
+    let measure_by_id: HashMap<&str, &Measure> =
+        measures.iter().map(|m| (m.id.as_str(), m)).collect();
 
     for report in reports {
         for page in &report.pages {
@@ -264,6 +280,42 @@ pub fn compute_visual_schema_drift_warnings(
                                 });
                             }
                         }
+                    }
+                }
+
+                for measure_id in visual.config.referenced_measure_ids() {
+                    match measure_by_id.get(measure_id) {
+                        None => {
+                            warnings.push(SchemaDriftWarning {
+                                target_kind: BrokenReferenceKind::Visual,
+                                target_id: visual.id.clone(),
+                                dataset_id: String::new(),
+                                dataset_name: String::new(),
+                                missing_column: String::new(),
+                                message: format!(
+                                    "Visual `{}` references missing Measure `{measure_id}`",
+                                    visual.title
+                                ),
+                            });
+                        }
+                        Some(measure) if broken_measure_ids.contains(measure.id.as_str()) => {
+                            let ds_name = datasets
+                                .get(&measure.dataset_id)
+                                .map(|d| d.name.clone())
+                                .unwrap_or_else(|| measure.dataset_id.clone());
+                            warnings.push(SchemaDriftWarning {
+                                target_kind: BrokenReferenceKind::Visual,
+                                target_id: visual.id.clone(),
+                                dataset_id: measure.dataset_id.clone(),
+                                dataset_name: ds_name,
+                                missing_column: String::new(),
+                                message: format!(
+                                    "Visual `{}` references broken Measure `{}`",
+                                    visual.title, measure.name
+                                ),
+                            });
+                        }
+                        Some(_) => {}
                     }
                 }
             }

@@ -8,7 +8,7 @@ pub const DEFAULT_MATRIX_ROW_LIMIT: usize = 100;
 pub const DEFAULT_MATRIX_COL_LIMIT: usize = 25;
 pub(super) const MAX_LEGEND_SERIES: usize = 25;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FieldRef {
     pub dataset_id: String,
@@ -58,18 +58,40 @@ impl Aggregation {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ValueField {
+    #[serde(default)]
     pub field: FieldRef,
     #[serde(default)]
     pub aggregation: Aggregation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measure_id: Option<String>,
 }
 
 impl ValueField {
     pub fn new(field: FieldRef, aggregation: Aggregation) -> Self {
-        Self { field, aggregation }
+        Self {
+            field,
+            aggregation,
+            measure_id: None,
+        }
+    }
+
+    pub fn new_measure(measure_id: impl Into<String>) -> Self {
+        Self {
+            field: FieldRef::default(),
+            aggregation: Aggregation::Sum,
+            measure_id: Some(measure_id.into()),
+        }
+    }
+
+    pub fn measure_id_str(&self) -> Option<&str> {
+        self.measure_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     }
 
     pub fn is_non_empty(&self) -> bool {
-        self.field.is_non_empty()
+        self.measure_id_str().is_some() || self.field.is_non_empty()
     }
 }
 
@@ -159,6 +181,8 @@ pub enum VisualConfig {
         dimension: Option<FieldRef>,
         #[serde(default)]
         value_field: Option<FieldRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        measure_id: Option<String>,
         #[serde(default)]
         aggregation: Aggregation,
         #[serde(default)]
@@ -277,6 +301,8 @@ pub enum VisualConfig {
     KpiCard {
         #[serde(default)]
         value_field: Option<FieldRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        measure_id: Option<String>,
         #[serde(default)]
         aggregation: Aggregation,
         #[serde(default)]
@@ -294,6 +320,8 @@ pub enum VisualConfig {
         dimension: Option<FieldRef>,
         #[serde(default)]
         value_field: Option<FieldRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        measure_id: Option<String>,
         #[serde(default)]
         aggregation: Aggregation,
         #[serde(default)]
@@ -307,6 +335,8 @@ pub enum VisualConfig {
         dimension: Option<FieldRef>,
         #[serde(default)]
         value_field: Option<FieldRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        measure_id: Option<String>,
         #[serde(default)]
         aggregation: Aggregation,
         #[serde(default)]
@@ -320,6 +350,8 @@ pub enum VisualConfig {
         dimension: Option<FieldRef>,
         #[serde(default)]
         value_field: Option<FieldRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        measure_id: Option<String>,
         #[serde(default)]
         aggregation: Aggregation,
         #[serde(default)]
@@ -335,6 +367,8 @@ pub enum VisualConfig {
         legend: Option<FieldRef>,
         #[serde(default)]
         value_field: Option<FieldRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        measure_id: Option<String>,
         #[serde(default)]
         aggregation: Aggregation,
         #[serde(default)]
@@ -416,6 +450,7 @@ pub(super) enum VisualConfigView<'a> {
     BarChart {
         dimension: Option<&'a FieldRef>,
         value_field: Option<&'a FieldRef>,
+        measure_id: Option<&'a str>,
         aggregation: Aggregation,
         sort_direction: SortDirection,
         limit: usize,
@@ -440,6 +475,7 @@ pub(super) enum VisualConfigView<'a> {
     },
     KpiCard {
         value_field: Option<&'a FieldRef>,
+        measure_id: Option<&'a str>,
         aggregation: Aggregation,
         format: NumberFormat,
         decimals: Option<u8>,
@@ -450,6 +486,7 @@ pub(super) enum VisualConfigView<'a> {
         dimension: Option<&'a FieldRef>,
         legend: Option<&'a FieldRef>,
         value_field: Option<&'a FieldRef>,
+        measure_id: Option<&'a str>,
         aggregation: Aggregation,
         sort_direction: SortDirection,
         limit: usize,
@@ -494,12 +531,14 @@ impl VisualConfig {
             Self::BarChart {
                 dimension,
                 value_field,
+                measure_id,
                 aggregation,
                 sort_direction,
                 limit,
             } => VisualConfigView::BarChart {
                 dimension: dimension.as_ref(),
                 value_field: value_field.as_ref(),
+                measure_id: measure_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
                 aggregation: *aggregation,
                 sort_direction: *sort_direction,
                 limit: *limit,
@@ -587,6 +626,7 @@ impl VisualConfig {
             },
             Self::KpiCard {
                 value_field,
+                measure_id,
                 aggregation,
                 format,
                 decimals,
@@ -594,6 +634,7 @@ impl VisualConfig {
                 suffix,
             } => VisualConfigView::KpiCard {
                 value_field: value_field.as_ref(),
+                measure_id: measure_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
                 aggregation: *aggregation,
                 format: *format,
                 decimals: *decimals,
@@ -603,6 +644,7 @@ impl VisualConfig {
             Self::Pie {
                 dimension,
                 value_field,
+                measure_id,
                 aggregation,
                 sort_direction,
                 limit,
@@ -610,6 +652,7 @@ impl VisualConfig {
             | Self::Donut {
                 dimension,
                 value_field,
+                measure_id,
                 aggregation,
                 sort_direction,
                 limit,
@@ -617,6 +660,7 @@ impl VisualConfig {
             | Self::Funnel {
                 dimension,
                 value_field,
+                measure_id,
                 aggregation,
                 sort_direction,
                 limit,
@@ -624,6 +668,7 @@ impl VisualConfig {
                 dimension: dimension.as_ref(),
                 legend: None,
                 value_field: value_field.as_ref(),
+                measure_id: measure_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
                 aggregation: *aggregation,
                 sort_direction: *sort_direction,
                 limit: *limit,
@@ -633,6 +678,7 @@ impl VisualConfig {
                 dimension,
                 legend,
                 value_field,
+                measure_id,
                 aggregation,
                 sort_direction,
                 limit,
@@ -640,6 +686,7 @@ impl VisualConfig {
                 dimension: dimension.as_ref(),
                 legend: legend.as_ref(),
                 value_field: value_field.as_ref(),
+                measure_id: measure_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
                 aggregation: *aggregation,
                 sort_direction: *sort_direction,
                 limit: *limit,
@@ -696,7 +743,9 @@ impl VisualConfig {
         }
         fn push_values<'a>(refs: &mut Vec<&'a FieldRef>, values: &'a [ValueField]) {
             for v in values {
-                push_unique(refs, &v.field);
+                if v.measure_id_str().is_none() {
+                    push_unique(refs, &v.field);
+                }
             }
         }
 
@@ -712,10 +761,13 @@ impl VisualConfig {
             VisualConfigView::BarChart {
                 dimension,
                 value_field,
+                measure_id,
                 ..
             } => {
                 push_opt(&mut refs, dimension);
-                push_opt(&mut refs, value_field);
+                if measure_id.is_none() {
+                    push_opt(&mut refs, value_field);
+                }
             }
             VisualConfigView::Cartesian {
                 dimension,
@@ -739,18 +791,27 @@ impl VisualConfig {
                 push_values(&mut refs, column_values);
                 push_values(&mut refs, line_values);
             }
-            VisualConfigView::KpiCard { value_field, .. } => {
-                push_opt(&mut refs, value_field);
+            VisualConfigView::KpiCard {
+                value_field,
+                measure_id,
+                ..
+            } => {
+                if measure_id.is_none() {
+                    push_opt(&mut refs, value_field);
+                }
             }
             VisualConfigView::Distribution {
                 dimension,
                 legend,
                 value_field,
+                measure_id,
                 ..
             } => {
                 push_opt(&mut refs, dimension);
                 push_opt(&mut refs, legend);
-                push_opt(&mut refs, value_field);
+                if measure_id.is_none() {
+                    push_opt(&mut refs, value_field);
+                }
             }
             VisualConfigView::Scatter {
                 detail,
@@ -762,9 +823,24 @@ impl VisualConfig {
             } => {
                 push_opt(&mut refs, detail);
                 push_opt(&mut refs, legend);
-                push_opt(&mut refs, x_field.map(|v| &v.field));
-                push_opt(&mut refs, y_field.map(|v| &v.field));
-                push_opt(&mut refs, size_field.map(|v| &v.field));
+                push_opt(
+                    &mut refs,
+                    x_field
+                        .filter(|v| v.measure_id_str().is_none())
+                        .map(|v| &v.field),
+                );
+                push_opt(
+                    &mut refs,
+                    y_field
+                        .filter(|v| v.measure_id_str().is_none())
+                        .map(|v| &v.field),
+                );
+                push_opt(
+                    &mut refs,
+                    size_field
+                        .filter(|v| v.measure_id_str().is_none())
+                        .map(|v| &v.field),
+                );
             }
             VisualConfigView::Matrix {
                 rows,
@@ -782,6 +858,54 @@ impl VisualConfig {
             }
         }
         refs
+    }
+
+    pub fn referenced_measure_ids(&self) -> Vec<&str> {
+        let mut ids: Vec<&str> = Vec::new();
+        fn push_unique<'a>(ids: &mut Vec<&'a str>, id: Option<&'a str>) {
+            if let Some(m) = id {
+                if !m.is_empty() && !ids.contains(&m) {
+                    ids.push(m);
+                }
+            }
+        }
+        fn push_values<'a>(ids: &mut Vec<&'a str>, values: &'a [ValueField]) {
+            for v in values {
+                push_unique(ids, v.measure_id_str());
+            }
+        }
+
+        match self.as_view() {
+            VisualConfigView::Table { .. } => {}
+            VisualConfigView::BarChart { measure_id, .. }
+            | VisualConfigView::KpiCard { measure_id, .. }
+            | VisualConfigView::Distribution { measure_id, .. } => {
+                push_unique(&mut ids, measure_id);
+            }
+            VisualConfigView::Cartesian { values, .. }
+            | VisualConfigView::Matrix { values, .. } => {
+                push_values(&mut ids, values);
+            }
+            VisualConfigView::Combo {
+                column_values,
+                line_values,
+                ..
+            } => {
+                push_values(&mut ids, column_values);
+                push_values(&mut ids, line_values);
+            }
+            VisualConfigView::Scatter {
+                x_field,
+                y_field,
+                size_field,
+                ..
+            } => {
+                push_unique(&mut ids, x_field.and_then(ValueField::measure_id_str));
+                push_unique(&mut ids, y_field.and_then(ValueField::measure_id_str));
+                push_unique(&mut ids, size_field.and_then(ValueField::measure_id_str));
+            }
+        }
+        ids
     }
 }
 
@@ -851,6 +975,10 @@ pub struct ChartSeries {
     /// `0` = primary Y-axis, `1` = secondary Y-axis.
     pub y_axis_index: u8,
     pub values: Vec<Option<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number_format: Option<NumberFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimals: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -876,6 +1004,12 @@ pub struct MatrixValueSpec {
     pub label: String,
     pub field: FieldRef,
     pub aggregation: Aggregation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measure_id: Option<String>,
+    #[serde(default)]
+    pub number_format: NumberFormat,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimals: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -911,6 +1045,10 @@ pub enum VisualData {
         value_label: String,
         categories: Vec<String>,
         values: Vec<Option<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number_format: Option<NumberFormat>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decimals: Option<u8>,
         applied_filter_count: usize,
     },
     #[serde(rename_all = "camelCase")]
@@ -942,6 +1080,18 @@ pub enum VisualData {
         detail_label: Option<String>,
         legend_label: Option<String>,
         series: Vec<ScatterSeries>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x_format: Option<NumberFormat>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x_decimals: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y_format: Option<NumberFormat>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y_decimals: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size_format: Option<NumberFormat>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size_decimals: Option<u8>,
         applied_filter_count: usize,
     },
     #[serde(rename_all = "camelCase")]

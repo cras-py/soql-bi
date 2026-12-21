@@ -8,6 +8,7 @@ import {
   TreemapChart,
 } from "echarts/charts";
 import type { ChartSeries, VisualKind } from "../lib/ipc";
+import { formatMeasureNumber } from "../lib/visualFields";
 import {
   CHART_PALETTE,
   DIMMED_ALPHA,
@@ -79,6 +80,21 @@ export function SeriesChartVisual({
 
     const legendConfig = showLegend ? ECHARTS_LEGEND_STYLE : undefined;
 
+    const primaryHasFormat = (s: ChartSeries | undefined) =>
+      Boolean(
+        s &&
+          ((s.numberFormat && s.numberFormat !== "auto") || s.decimals != null),
+      );
+    const fmtSeriesVal = (s: ChartSeries | undefined, val: unknown): string => {
+      if (typeof val !== "number" || !Number.isFinite(val)) return "—";
+      if (!primaryHasFormat(s)) return val.toLocaleString();
+      return formatMeasureNumber(
+        val,
+        s?.numberFormat ?? "auto",
+        s?.decimals ?? null,
+      );
+    };
+
     if (visualKind === "pie" || visualKind === "donut") {
       const primary = series[0];
       const data = categories
@@ -107,7 +123,15 @@ export function SeriesChartVisual({
         tooltip: {
           ...ECHARTS_TOOLTIP_BASE,
           trigger: "item",
-          formatter: "{b}: {c} ({d}%)",
+          formatter: (params: unknown) => {
+            const p = params as {
+              name?: string;
+              value?: number;
+              percent?: number;
+            };
+            const valText = fmtSeriesVal(primary, p.value);
+            return `${p.name ?? ""}: ${valText} (${p.percent ?? 0}%)`;
+          },
         },
         legend: legendConfig,
         series: [
@@ -158,7 +182,10 @@ export function SeriesChartVisual({
         tooltip: {
           ...ECHARTS_TOOLTIP_BASE,
           trigger: "item",
-          formatter: "{b}: {c}",
+          formatter: (params: unknown) => {
+            const p = params as { name?: string; value?: number };
+            return `${p.name ?? ""}: ${fmtSeriesVal(primary, p.value)}`;
+          },
         },
         legend: legendConfig,
         series: [
@@ -177,7 +204,10 @@ export function SeriesChartVisual({
               position: "inside",
               color: "#f8fafc",
               fontSize: 11,
-              formatter: "{b}: {c}",
+              formatter: (params: unknown) => {
+                const p = params as { name?: string; value?: number };
+                return `${p.name ?? ""}: ${fmtSeriesVal(primary, p.value)}`;
+              },
             },
             data,
           },
@@ -244,11 +274,16 @@ export function SeriesChartVisual({
         })
         .filter(Boolean);
 
+      const primaryTreemap = series[0];
       return {
         backgroundColor: "transparent",
         tooltip: {
           ...ECHARTS_TOOLTIP_BASE,
           trigger: "item",
+          formatter: (params: unknown) => {
+            const p = params as { name?: string; value?: number };
+            return `${p.name ?? ""}: ${fmtSeriesVal(primaryTreemap, p.value)}`;
+          },
         },
         series: [
           {
@@ -301,12 +336,25 @@ export function SeriesChartVisual({
       },
     };
 
+    const primaryFormat = series.find(
+      (s) => s.yAxisIndex === 0 && primaryHasFormat(s),
+    );
+    const secondaryFormat = series.find(
+      (s) => s.yAxisIndex === 1 && primaryHasFormat(s),
+    );
+
     const primaryValueAxis = {
       type: "value" as const,
       name: valueLabels.length === 1 ? valueLabels[0] : "",
       nameTextStyle: { color: "#94a3b8", fontSize: 10 },
       splitLine: { lineStyle: { color: "#1e293b" } },
-      axisLabel: { color: "#94a3b8", fontSize: 11 },
+      axisLabel: {
+        color: "#94a3b8",
+        fontSize: 11,
+        formatter: primaryFormat
+          ? (val: number) => fmtSeriesVal(primaryFormat, val)
+          : undefined,
+      },
     };
 
     const yAxes = hasDualAxis
@@ -318,7 +366,13 @@ export function SeriesChartVisual({
               secondaryValueLabels.length === 1 ? secondaryValueLabels[0] : "",
             nameTextStyle: { color: "#fbbf24", fontSize: 10 },
             splitLine: { show: false },
-            axisLabel: { color: "#fbbf24", fontSize: 11 },
+            axisLabel: {
+              color: "#fbbf24",
+              fontSize: 11,
+              formatter: secondaryFormat
+                ? (val: number) => fmtSeriesVal(secondaryFormat, val)
+                : undefined,
+            },
           },
         ]
       : primaryValueAxis;
@@ -366,6 +420,9 @@ export function SeriesChartVisual({
           showSymbol: categories.length <= 60,
           symbolSize: 6,
           cursor: clickable ? "pointer" : "default",
+          tooltip: primaryHasFormat(s)
+            ? { valueFormatter: (val: unknown) => fmtSeriesVal(s, val) }
+            : undefined,
           lineStyle: { color: baseColor, width: 2 },
           itemStyle: { color: baseColor },
           areaStyle:
@@ -383,6 +440,9 @@ export function SeriesChartVisual({
         yAxisIndex: hasDualAxis ? s.yAxisIndex : 0,
         barMaxWidth: series.length > 3 ? 22 : 42,
         cursor: clickable ? "pointer" : "default",
+        tooltip: primaryHasFormat(s)
+          ? { valueFormatter: (val: unknown) => fmtSeriesVal(s, val) }
+          : undefined,
         itemStyle: { color: baseColor },
         data,
       };

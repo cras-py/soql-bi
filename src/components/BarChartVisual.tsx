@@ -1,6 +1,8 @@
 import { useMemo } from "react";
 import * as echarts from "echarts/core";
 import { BarChart } from "echarts/charts";
+import type { NumberFormat } from "../lib/ipc";
+import { formatMeasureNumber } from "../lib/visualFields";
 import {
   CHART_PALETTE,
   DIMMED_ALPHA,
@@ -16,6 +18,8 @@ interface BarChartVisualProps {
   valueLabel: string;
   categories: string[];
   values: Array<number | null>;
+  numberFormat?: NumberFormat | null;
+  decimals?: number | null;
   activeSelection?: { value: string | null } | null;
   onBarClick?: (value: string | null) => void;
 }
@@ -25,6 +29,8 @@ export function BarChartVisual({
   valueLabel,
   categories,
   values,
+  numberFormat = null,
+  decimals = null,
   activeSelection = null,
   onBarClick,
 }: BarChartVisualProps) {
@@ -51,12 +57,21 @@ export function BarChartVisual({
       };
     });
 
+    const hasCustomFormat = Boolean(
+      (numberFormat && numberFormat !== "auto") || decimals != null,
+    );
+    const fmtVal = (v: unknown) =>
+      typeof v === "number"
+        ? formatMeasureNumber(v, numberFormat ?? "auto", decimals ?? null)
+        : "—";
+
     return {
       backgroundColor: "transparent",
       tooltip: {
         ...ECHARTS_TOOLTIP_BASE,
         trigger: "axis",
         axisPointer: { type: "shadow" },
+        valueFormatter: hasCustomFormat ? fmtVal : undefined,
       },
       grid: {
         left: 16,
@@ -81,7 +96,11 @@ export function BarChartVisual({
         name: valueLabel,
         nameTextStyle: { color: "#94a3b8", fontSize: 11 },
         splitLine: { lineStyle: { color: "#1e293b" } },
-        axisLabel: { color: "#94a3b8", fontSize: 11 },
+        axisLabel: {
+          color: "#94a3b8",
+          fontSize: 11,
+          formatter: hasCustomFormat ? (val: number) => fmtVal(val) : undefined,
+        },
       },
       series: [
         {
@@ -93,7 +112,15 @@ export function BarChartVisual({
         },
       ],
     };
-  }, [categories, values, valueLabel, activeSelection, clickable]);
+  }, [
+    categories,
+    values,
+    valueLabel,
+    numberFormat,
+    decimals,
+    activeSelection,
+    clickable,
+  ]);
 
   const containerRef = useECharts(option, (params) => {
     if (!onBarClick) return;

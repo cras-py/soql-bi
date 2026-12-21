@@ -21,6 +21,7 @@ interface CodeMirrorSqlEditorProps {
   ariaLabel: string;
   dialect?: SQLDialect;
   completionSource: CompletionSource;
+  heightClassName?: string;
 }
 
 const COMPLETION_KEYMAP = [
@@ -35,6 +36,7 @@ export function CodeMirrorSqlEditor({
   ariaLabel,
   dialect,
   completionSource,
+  heightClassName = "h-44",
 }: CodeMirrorSqlEditorProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -139,7 +141,7 @@ export function CodeMirrorSqlEditor({
     <div
       ref={containerRef}
       aria-label={ariaLabel}
-      className="h-44 overflow-hidden rounded-lg border border-slate-800 bg-[#282c34]"
+      className={`${heightClassName} overflow-hidden rounded-lg border border-slate-800 bg-[#282c34]`}
     />
   );
 }

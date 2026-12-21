@@ -1007,4 +1007,208 @@ describe("App shell, SOQL query workflow, and Data Model", () => {
     );
     expect(await screen.findByText("Derived Tables (0)")).toBeInTheDocument();
   });
+
+  it("authors, validates, edits, binds in a KPI Card (hiding raw aggregation pills), and deletes a Measure", async () => {
+    let measures: Array<Record<string, unknown>> = [];
+    let reports: Array<Record<string, unknown>> = [
+      {
+        id: "rep-1",
+        name: "Executive",
+        pages: [
+          {
+            id: "page-1",
+            name: "Page 1",
+            visuals: [
+              {
+                id: "vis-kpi",
+                title: "KPI 1",
+                layout: { colSpan: 4, rowSpan: 1 },
+                config: {
+                  kind: "kpiCard",
+                  valueField: null,
+                  measureId: null,
+                  aggregation: "sum",
+                  format: "auto",
+                  decimals: null,
+                  prefix: null,
+                  suffix: null,
+                },
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    const datasets = [
+      {
+        id: "ds-opp",
+        name: "Opportunities",
+        orgConnectionId: "org-1",
+        soql: "SELECT Id, Amount, StageName FROM Opportunity",
+        maxRows: 150000,
+        rowCount: 3,
+        columns: [
+          { name: "Id", duckdbType: "VARCHAR", salesforceType: "id" },
+          {
+            name: "Amount",
+            duckdbType: "DECIMAL(18,2)",
+            salesforceType: "currency",
+          },
+          {
+            name: "StageName",
+            duckdbType: "VARCHAR",
+            salesforceType: "picklist",
+          },
+        ],
+      },
+    ];
+
+    let warnings: Array<Record<string, unknown>> = [];
+
+    mockIpc({
+      get_data_model_snapshot: () => ({
+        queries: [],
+        derivedTables: [],
+        measures,
+        datasets,
+        relationships: [],
+        warnings,
+        queryLimitWarning: null,
+      }),
+      list_reports: () => reports,
+      validate_measure: (payload) => {
+        const input = payload?.input as { expression: string };
+        if (input.expression.includes("BAD")) {
+          return {
+            valid: false,
+            resolvedSql: null,
+            error: "invalid Measure: column BAD not found",
+          };
+        }
+        return {
+          valid: true,
+          resolvedSql: `SUM(t0.${input.expression})`,
+          error: null,
+        };
+      },
+      create_measure: (payload) => {
+        const input = payload?.input as Record<string, unknown>;
+        const created = { id: "m-win-rate", ...input };
+        measures = [created];
+        return created;
+      },
+      update_measure: (payload) => {
+        const input = payload?.input as Record<string, unknown>;
+        const updated = { id: "m-win-rate", ...input };
+        measures = [updated];
+        return updated;
+      },
+      delete_measure: () => {
+        measures = [];
+        warnings = [];
+      },
+      save_visual: (payload) => {
+        const v = payload?.visual as Record<string, unknown>;
+        const saved = { id: (v.id as string) ?? "vis-kpi", ...v };
+        reports = [
+          {
+            ...reports[0],
+            pages: [{ id: "page-1", name: "Page 1", visuals: [saved] }],
+          },
+        ];
+        return saved;
+      },
+      query_visual: () => {
+        const currentPage = (reports[0].pages as Array<Record<string, unknown>>)[0];
+        const currentVis = (currentPage.visuals as Array<Record<string, unknown>>)[0];
+        const cfg = currentVis.config as {
+          measureId?: string | null;
+          format?: string;
+        };
+        if (!cfg.measureId) {
+          return { kind: "incomplete", message: "Bind a Value field or Measure." };
+        }
+        return {
+          kind: "kpiCard",
+          valueLabel: "Win Rate",
+          value: 62.5,
+          recordCount: 3,
+          format: cfg.format === "currency" ? "currency" : "percent",
+          decimals: 1,
+          prefix: null,
+          suffix: null,
+          appliedFilterCount: 0,
+        };
+      },
+    });
+
+    render(<App />);
+
+    // Open Data Model -> + New Measure modal
+    fireEvent.click(await screen.findByRole("button", { name: /Data Model/i }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "+ New Measure" }),
+    );
+
+    const nameInput = await screen.findByLabelText("Measure Name");
+    fireEvent.change(nameInput, { target: { value: "Win Rate" } });
+
+    // Click column quick-insert chip to populate expression
+    fireEvent.click(screen.getByRole("button", { name: "Amount" }));
+    fireEvent.click(screen.getByRole("button", { name: "Percent" }));
+
+    // Validate live
+    fireEvent.click(screen.getByRole("button", { name: "Validate" }));
+    expect(
+      await screen.findByText(/Valid DuckDB aggregate expression/i),
+    ).toBeInTheDocument();
+
+    // Save Measure -> appears grouped under Opportunities in Data Model Measures section
+    fireEvent.click(screen.getByRole("button", { name: "Save Measure" }));
+    expect(await screen.findByText("Measures (1)")).toBeInTheDocument();
+    expect(screen.getByText("1 Measure")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "+ Measure on Opportunities" }),
+    ).toBeInTheDocument();
+
+    // Edit existing Measure via Data Model Edit button
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit Measure Win Rate" }),
+    );
+    const editName = await screen.findByLabelText("Measure Name");
+    fireEvent.change(editName, { target: { value: "Win Rate %" } });
+    fireEvent.click(screen.getByRole("button", { name: "Update Measure" }));
+    expect(await screen.findByText("Win Rate %")).toBeInTheDocument();
+
+    // Switch to Reports -> bind Win Rate % Measure to KPI Card
+    fireEvent.click(screen.getByRole("button", { name: /Reports \(1\)/i }));
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Set Measure Win Rate % as Value",
+      }),
+    );
+
+    // KPI Card renders inherited Percent format (62.5%) and hides raw SUM/CNT/AVG/MIN/MAX aggregation group!
+    expect(await screen.findByText("62.5%")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Aggregation" })).toBeNull();
+    expect(screen.getByText(/Inherits percent/i)).toBeInTheDocument();
+
+    // Overriding KPI format to Currency works on a Measure-bound KPI Card
+    fireEvent.click(screen.getByRole("button", { name: "Currency" }));
+    expect(await screen.findByText("$62.5")).toBeInTheDocument();
+
+    // Switching to Table Visual disables Measure quick-bind (Table remains row-level)
+    fireEvent.click(screen.getByRole("button", { name: "Table" }));
+    const measureBtnInDataPane = await screen.findByRole("button", {
+      name: "Win Rate %",
+    });
+    expect(measureBtnInDataPane).toBeDisabled();
+
+    // Delete Measure from Data Model view
+    fireEvent.click(screen.getByRole("button", { name: /Data Model/i }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Delete Measure Win Rate %" }),
+    );
+    expect(await screen.findByText("Measures (0)")).toBeInTheDocument();
+  });
 });

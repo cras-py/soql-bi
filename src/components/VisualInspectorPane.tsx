@@ -16,6 +16,7 @@ import {
 import type {
   DatasetSummary,
   GridLayout,
+  Measure,
   Visual,
   VisualConfig,
   VisualKind,
@@ -30,6 +31,8 @@ import {
 interface VisualInspectorPaneProps {
   visual: Visual | null;
   datasets: DatasetSummary[];
+  measures: Measure[];
+  brokenMeasureIds?: ReadonlySet<string>;
   activeWell: ActiveWell;
   onSelectWell: (well: ActiveWell) => void;
   onPickVisualKind: (kind: VisualKind) => void;
@@ -43,6 +46,8 @@ interface VisualInspectorPaneProps {
 export function VisualInspectorPane({
   visual,
   datasets,
+  measures,
+  brokenMeasureIds,
   activeWell,
   onSelectWell,
   onPickVisualKind,
@@ -160,6 +165,8 @@ export function VisualInspectorPane({
           {renderInspectorSection(
             visual,
             datasets,
+            measures,
+            brokenMeasureIds,
             activeWell,
             onSelectWell,
             updateConfig,
@@ -178,6 +185,8 @@ export function VisualInspectorPane({
 function renderInspectorSection(
   visual: Visual,
   datasets: DatasetSummary[],
+  measures: Measure[],
+  brokenMeasureIds: ReadonlySet<string> | undefined,
   activeWell: ActiveWell,
   onSelectWell: (well: ActiveWell) => void,
   onUpdateConfig: (config: VisualConfig) => void,
@@ -186,6 +195,8 @@ function renderInspectorSection(
   const common = {
     visualId: visual.id,
     datasets,
+    measures,
+    brokenMeasureIds,
     activeWell,
     onSelectWell,
     onUpdateConfig,

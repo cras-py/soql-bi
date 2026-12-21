@@ -19,11 +19,21 @@ interface MatrixVisualProps {
   onCellFilterClick?: (field: FieldRef, value: string | null) => void;
 }
 
-function formatMatrixValue(value: number | null | undefined): string {
+function formatMatrixValue(
+  value: number | null | undefined,
+  spec?: MatrixValueSpec,
+): string {
   if (value === null || value === undefined || !Number.isFinite(value)) {
     return "—";
   }
-  return formatMeasureNumber(value, "number", Number.isInteger(value) ? 0 : 2);
+  if (spec?.numberFormat && spec.numberFormat !== "auto") {
+    return formatMeasureNumber(value, spec.numberFormat, spec.decimals ?? null);
+  }
+  return formatMeasureNumber(
+    value,
+    "number",
+    spec?.decimals ?? (Number.isInteger(value) ? 0 : 2),
+  );
 }
 
 export function MatrixVisual({
@@ -237,23 +247,23 @@ export function MatrixVisual({
 
                   {Array.from({ length: effectiveColSlots }).map((_, cIdx) => {
                     const cellVals = row.cells[cIdx] ?? [];
-                    return valueSpecs.map((__, vIdx) => (
+                    return valueSpecs.map((spec, vIdx) => (
                       <td
                         key={`mc-${rIdx}-${cIdx}-${vIdx}`}
                         className="whitespace-nowrap border-r border-slate-800/40 px-3 py-1.5 text-right font-mono text-slate-200 tabular-nums last:border-r-0"
                       >
-                        {formatMatrixValue(cellVals[vIdx])}
+                        {formatMatrixValue(cellVals[vIdx], spec)}
                       </td>
                     ));
                   })}
 
                   {displayRowTotals &&
-                    valueSpecs.map((_, vIdx) => (
+                    valueSpecs.map((spec, vIdx) => (
                       <td
                         key={`rt-${rIdx}-${vIdx}`}
                         className="whitespace-nowrap border-l border-slate-700 bg-slate-900/40 px-3 py-1.5 text-right font-mono font-semibold text-sky-200 tabular-nums"
                       >
-                        {formatMatrixValue(row.rowTotals[vIdx])}
+                        {formatMatrixValue(row.rowTotals[vIdx], spec)}
                       </td>
                     ))}
                 </tr>
@@ -272,22 +282,22 @@ export function MatrixVisual({
                 </td>
                 {Array.from({ length: effectiveColSlots }).map((_, cIdx) => {
                   const colTot = columnTotals[cIdx] ?? [];
-                  return valueSpecs.map((__, vIdx) => (
+                  return valueSpecs.map((spec, vIdx) => (
                     <td
                       key={`ct-${cIdx}-${vIdx}`}
                       className="whitespace-nowrap border-r border-slate-800/50 px-3 py-2 text-right font-mono text-sky-200 tabular-nums last:border-r-0"
                     >
-                      {formatMatrixValue(colTot[vIdx])}
+                      {formatMatrixValue(colTot[vIdx], spec)}
                     </td>
                   ));
                 })}
                 {displayRowTotals &&
-                  valueSpecs.map((_, vIdx) => (
+                  valueSpecs.map((spec, vIdx) => (
                     <td
                       key={`gt-${vIdx}`}
                       className="whitespace-nowrap border-l border-slate-700 bg-slate-800/60 px-3 py-2 text-right font-mono font-bold text-sky-100 tabular-nums"
                     >
-                      {formatMatrixValue(grandTotals[vIdx])}
+                      {formatMatrixValue(grandTotals[vIdx], spec)}
                     </td>
                   ))}
               </tr>
