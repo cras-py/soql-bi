@@ -344,9 +344,9 @@ export function VisualCard({
           e.dataTransfer.setData("text/plain", visual.id);
           onDragStartVisual(index);
         }}
-        className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 px-3.5 py-2"
+        className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-slate-800 px-3 py-2"
       >
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-[8rem] flex-1 items-center gap-1.5 overflow-hidden">
           {onDragStartVisual && (
             <span
               title="Drag to reorder Visual"
@@ -387,7 +387,7 @@ export function VisualCard({
             )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1 text-[11px]">
+        <div className="ml-auto flex min-w-0 flex-wrap items-center gap-1 text-[11px]">
           {onExportCsv && (
             <button
               type="button"
