@@ -15,6 +15,8 @@ const PDF_MARGIN_PT: f64 = 24.0;
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n'];
 const MAX_SNAPSHOT_DIMENSION: u32 = 16_384;
 const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_REPORT_PDF_PAGES: usize = 100;
+const MAX_REPORT_PDF_BYTES: usize = 256 * 1024 * 1024;
 const MAX_DATA_URL_PREFIX_LEN: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +25,14 @@ pub struct PageSnapshotExportResult {
     pub path: String,
     pub width: u32,
     pub height: u32,
+    pub bytes_written: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportPdfExportResult {
+    pub path: String,
+    pub page_count: usize,
     pub bytes_written: usize,
 }
 
@@ -452,68 +462,55 @@ pub fn write_page_png_base64(
     write_page_png(&bytes, path)
 }
 
-/// Assembles a self-contained single-page US Letter Landscape PDF (`792 x 612` pt) embedding
-/// the provided high-DPI JPEG or RGB/Grayscale PNG snapshot image with aspect-preserving fit.
-pub fn build_landscape_pdf_from_image(
-    image_bytes: &[u8],
+/// Assembles a self-contained multi-page US Letter Landscape PDF (`792 x 612` pt per page)
+/// embedding each provided high-DPI JPEG or RGB/Grayscale PNG snapshot image with
+/// aspect-preserving fit. Returns `(pdf_bytes, first_page_width, first_page_height)`.
+pub fn build_landscape_pdf_from_images(
+    images: &[&[u8]],
     title: &str,
 ) -> Result<(Vec<u8>, u32, u32), CoreError> {
-    let payload = parse_pdf_image_payload(image_bytes)?;
-    let (img_width, img_height, color_space, filter_dict, stream_bytes): (
-        u32,
-        u32,
-        &'static str,
-        String,
-        &[u8],
-    ) = match &payload {
-        PdfImagePayload::Jpeg {
-            width,
-            height,
-            components,
-            data,
-        } => {
-            let cs = if *components == 1 {
-                "/DeviceGray"
-            } else {
-                "/DeviceRGB"
-            };
-            (*width, *height, cs, "/Filter /DCTDecode".to_string(), data)
+    if images.is_empty() {
+        return Err(CoreError::Export("cannot build PDF with zero pages".into()));
+    }
+    if images.len() > MAX_REPORT_PDF_PAGES {
+        return Err(CoreError::Export(format!(
+            "report PDF exceeds {MAX_REPORT_PDF_PAGES}-page safety limit"
+        )));
+    }
+
+    let mut payloads = Vec::with_capacity(images.len());
+    let mut total_stream_bytes = 0usize;
+    for image_bytes in images {
+        let payload = parse_pdf_image_payload(image_bytes)?;
+        let stream_len = match &payload {
+            PdfImagePayload::Jpeg { data, .. } => data.len(),
+            PdfImagePayload::FlatePng { idat, .. } => idat.len(),
+        };
+        total_stream_bytes = total_stream_bytes
+            .checked_add(stream_len)
+            .ok_or_else(|| CoreError::Export("report PDF exceeds 256 MiB safety limit".into()))?;
+        if total_stream_bytes > MAX_REPORT_PDF_BYTES {
+            return Err(CoreError::Export(
+                "report PDF exceeds 256 MiB safety limit".into(),
+            ));
         }
-        PdfImagePayload::FlatePng {
-            width,
-            height,
-            components,
-            idat,
-        } => {
-            let cs = if *components == 1 {
-                "/DeviceGray"
-            } else {
-                "/DeviceRGB"
-            };
-            let filter = format!(
-                "/Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors {components} /BitsPerComponent 8 /Columns {width} >>"
-            );
-            (*width, *height, cs, filter, idat.as_slice())
-        }
+        payloads.push(payload);
+    }
+
+    let (first_width, first_height) = match &payloads[0] {
+        PdfImagePayload::Jpeg { width, height, .. }
+        | PdfImagePayload::FlatePng { width, height, .. } => (*width, *height),
     };
 
-    let usable_w = LANDSCAPE_PDF_WIDTH_PT - 2.0 * PDF_MARGIN_PT;
-    let usable_h = LANDSCAPE_PDF_HEIGHT_PT - 2.0 * PDF_MARGIN_PT;
-    let scale = (usable_w / f64::from(img_width)).min(usable_h / f64::from(img_height));
-    let draw_w = f64::from(img_width) * scale;
-    let draw_h = f64::from(img_height) * scale;
-    let draw_x = (LANDSCAPE_PDF_WIDTH_PT - draw_w) / 2.0;
-    let draw_y = (LANDSCAPE_PDF_HEIGHT_PT - draw_h) / 2.0;
+    let page_count = payloads.len();
+    let info_obj_id = 3 + page_count * 3;
+    let total_objects = info_obj_id; // 1..=info_obj_id
 
-    let content_stream = format!(
-        "q\n0.059 0.090 0.165 rg\n0 0 {LANDSCAPE_PDF_WIDTH_PT:.2} {LANDSCAPE_PDF_HEIGHT_PT:.2} re f\nQ\nq\n{draw_w:.2} 0 0 {draw_h:.2} {draw_x:.2} {draw_y:.2} cm\n/Im0 Do\nQ\n"
-    );
-
-    let mut pdf: Vec<u8> = Vec::with_capacity(stream_bytes.len() + 2048);
+    let mut pdf: Vec<u8> = Vec::with_capacity(total_stream_bytes + page_count * 1024 + 1024);
     // PDF 1.4 header with binary comment marker
     pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
 
-    let mut offsets: Vec<usize> = Vec::with_capacity(7);
+    let mut offsets: Vec<usize> = Vec::with_capacity(total_objects + 1);
     offsets.push(0); // Object 0 (free entry)
 
     // 1: Catalog
@@ -522,42 +519,105 @@ pub fn build_landscape_pdf_from_image(
 
     // 2: Pages
     offsets.push(pdf.len());
-    pdf.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+    let kids = (0..page_count)
+        .map(|i| format!("{} 0 R", 3 + i * 3))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let pages_obj =
+        format!("2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {page_count} >>\nendobj\n");
+    pdf.extend_from_slice(pages_obj.as_bytes());
 
-    // 3: Single landscape Page
-    offsets.push(pdf.len());
-    let page_obj = format!(
-        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {LANDSCAPE_PDF_WIDTH_PT:.0} {LANDSCAPE_PDF_HEIGHT_PT:.0}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n"
-    );
-    pdf.extend_from_slice(page_obj.as_bytes());
+    let usable_w = LANDSCAPE_PDF_WIDTH_PT - 2.0 * PDF_MARGIN_PT;
+    let usable_h = LANDSCAPE_PDF_HEIGHT_PT - 2.0 * PDF_MARGIN_PT;
 
-    // 4: Image XObject
-    offsets.push(pdf.len());
-    let img_header = format!(
-        "4 0 obj\n<< /Type /XObject /Subtype /Image /Width {img_width} /Height {img_height} /ColorSpace {color_space} /BitsPerComponent 8 {filter_dict} /Length {} >>\nstream\n",
-        stream_bytes.len()
-    );
-    pdf.extend_from_slice(img_header.as_bytes());
-    pdf.extend_from_slice(stream_bytes);
-    pdf.extend_from_slice(b"\nendstream\nendobj\n");
+    for (idx, payload) in payloads.iter().enumerate() {
+        let page_obj_id = 3 + idx * 3;
+        let img_obj_id = 4 + idx * 3;
+        let content_obj_id = 5 + idx * 3;
 
-    // 5: Page content stream
-    offsets.push(pdf.len());
-    let content_obj = format!(
-        "5 0 obj\n<< /Length {} >>\nstream\n{content_stream}endstream\nendobj\n",
-        content_stream.len()
-    );
-    pdf.extend_from_slice(content_obj.as_bytes());
+        let (img_width, img_height, color_space, filter_dict, stream_bytes): (
+            u32,
+            u32,
+            &'static str,
+            String,
+            &[u8],
+        ) = match payload {
+            PdfImagePayload::Jpeg {
+                width,
+                height,
+                components,
+                data,
+            } => {
+                let cs = if *components == 1 {
+                    "/DeviceGray"
+                } else {
+                    "/DeviceRGB"
+                };
+                (*width, *height, cs, "/Filter /DCTDecode".to_string(), data)
+            }
+            PdfImagePayload::FlatePng {
+                width,
+                height,
+                components,
+                idat,
+            } => {
+                let cs = if *components == 1 {
+                    "/DeviceGray"
+                } else {
+                    "/DeviceRGB"
+                };
+                let filter = format!(
+                    "/Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors {components} /BitsPerComponent 8 /Columns {width} >>"
+                );
+                (*width, *height, cs, filter, idat.as_slice())
+            }
+        };
 
-    // 6: Document Info dictionary
+        let scale = (usable_w / f64::from(img_width)).min(usable_h / f64::from(img_height));
+        let draw_w = f64::from(img_width) * scale;
+        let draw_h = f64::from(img_height) * scale;
+        let draw_x = (LANDSCAPE_PDF_WIDTH_PT - draw_w) / 2.0;
+        let draw_y = (LANDSCAPE_PDF_HEIGHT_PT - draw_h) / 2.0;
+
+        let content_stream = format!(
+            "q\n0.059 0.090 0.165 rg\n0 0 {LANDSCAPE_PDF_WIDTH_PT:.2} {LANDSCAPE_PDF_HEIGHT_PT:.2} re f\nQ\nq\n{draw_w:.2} 0 0 {draw_h:.2} {draw_x:.2} {draw_y:.2} cm\n/Im0 Do\nQ\n"
+        );
+
+        // Page object
+        offsets.push(pdf.len());
+        let page_obj = format!(
+            "{page_obj_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {LANDSCAPE_PDF_WIDTH_PT:.0} {LANDSCAPE_PDF_HEIGHT_PT:.0}] /Resources << /XObject << /Im0 {img_obj_id} 0 R >> >> /Contents {content_obj_id} 0 R >>\nendobj\n"
+        );
+        pdf.extend_from_slice(page_obj.as_bytes());
+
+        // Image XObject
+        offsets.push(pdf.len());
+        let img_header = format!(
+            "{img_obj_id} 0 obj\n<< /Type /XObject /Subtype /Image /Width {img_width} /Height {img_height} /ColorSpace {color_space} /BitsPerComponent 8 {filter_dict} /Length {} >>\nstream\n",
+            stream_bytes.len()
+        );
+        pdf.extend_from_slice(img_header.as_bytes());
+        pdf.extend_from_slice(stream_bytes);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n");
+
+        // Page content stream
+        offsets.push(pdf.len());
+        let content_obj = format!(
+            "{content_obj_id} 0 obj\n<< /Length {} >>\nstream\n{content_stream}endstream\nendobj\n",
+            content_stream.len()
+        );
+        pdf.extend_from_slice(content_obj.as_bytes());
+    }
+
+    // Document Info dictionary
     offsets.push(pdf.len());
     let title_pdf = format_pdf_text_string(if title.trim().is_empty() {
-        "soql-bi Report Page"
+        "soql-bi Report"
     } else {
         title.trim()
     });
     let info_obj = format!(
-        "6 0 obj\n<< /Title {title_pdf} /Creator (soql-bi) /Producer (soql-bi) >>\nendobj\n"
+        "{info_obj_id} 0 obj\n<< /Title {title_pdf} /Creator (soql-bi) /Producer (soql-bi) >>\nendobj\n"
     );
     pdf.extend_from_slice(info_obj.as_bytes());
 
@@ -571,12 +631,26 @@ pub fn build_landscape_pdf_from_image(
     }
 
     let trailer = format!(
-        "trailer\n<< /Size {} /Root 1 0 R /Info 6 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
+        "trailer\n<< /Size {} /Root 1 0 R /Info {info_obj_id} 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
         offsets.len()
     );
     pdf.extend_from_slice(trailer.as_bytes());
 
-    Ok((pdf, img_width, img_height))
+    Ok((pdf, first_width, first_height))
+}
+
+/// Assembles a self-contained single-page US Letter Landscape PDF (`792 x 612` pt) embedding
+/// the provided high-DPI JPEG or RGB/Grayscale PNG snapshot image with aspect-preserving fit.
+pub fn build_landscape_pdf_from_image(
+    image_bytes: &[u8],
+    title: &str,
+) -> Result<(Vec<u8>, u32, u32), CoreError> {
+    let default_title = if title.trim().is_empty() {
+        "soql-bi Report Page"
+    } else {
+        title
+    };
+    build_landscape_pdf_from_images(&[image_bytes], default_title)
 }
 
 /// Assembles and writes a single-page landscape PDF embedding the provided image to `path`.
@@ -612,4 +686,61 @@ pub fn write_page_pdf_base64(
 ) -> Result<PageSnapshotExportResult, CoreError> {
     let bytes = decode_base64(image_base64)?;
     write_page_pdf(&bytes, title, path)
+}
+
+/// Assembles and writes a multi-page landscape PDF (one page per image) to `path`.
+pub fn write_report_pdf(
+    images: &[&[u8]],
+    title: &str,
+    path: &Path,
+) -> Result<ReportPdfExportResult, CoreError> {
+    let (pdf_bytes, _, _) = build_landscape_pdf_from_images(images, title)?;
+    let file = File::create(path)
+        .map_err(|err| CoreError::Export(format!("failed to create PDF file: {err}")))?;
+    let mut writer = BufWriter::new(file);
+    writer
+        .write_all(&pdf_bytes)
+        .map_err(|err| CoreError::Export(format!("failed to write PDF file: {err}")))?;
+    writer
+        .flush()
+        .map_err(|err| CoreError::Export(format!("failed to flush PDF file: {err}")))?;
+
+    Ok(ReportPdfExportResult {
+        path: path.to_string_lossy().into_owned(),
+        page_count: images.len(),
+        bytes_written: pdf_bytes.len(),
+    })
+}
+
+/// Decodes a list of Base64-encoded JPEG/RGB PNG images and writes a multi-page landscape PDF.
+pub fn write_report_pdf_base64(
+    images_base64: &[String],
+    title: &str,
+    path: &Path,
+) -> Result<ReportPdfExportResult, CoreError> {
+    if images_base64.is_empty() {
+        return Err(CoreError::Export("cannot build PDF with zero pages".into()));
+    }
+    if images_base64.len() > MAX_REPORT_PDF_PAGES {
+        return Err(CoreError::Export(format!(
+            "report PDF exceeds {MAX_REPORT_PDF_PAGES}-page safety limit"
+        )));
+    }
+
+    let mut decoded: Vec<Vec<u8>> = Vec::with_capacity(images_base64.len());
+    let mut total_bytes = 0usize;
+    for b64 in images_base64 {
+        let remaining = MAX_REPORT_PDF_BYTES.saturating_sub(total_bytes);
+        if remaining == 0 {
+            return Err(CoreError::Export(
+                "report PDF exceeds 256 MiB safety limit".into(),
+            ));
+        }
+        let bytes = decode_base64_with_limit(b64, MAX_SNAPSHOT_BYTES.min(remaining))?;
+        total_bytes += bytes.len();
+        decoded.push(bytes);
+    }
+
+    let slices: Vec<&[u8]> = decoded.iter().map(Vec::as_slice).collect();
+    write_report_pdf(&slices, title, path)
 }

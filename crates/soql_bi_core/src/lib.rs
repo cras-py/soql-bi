@@ -31,9 +31,10 @@ pub use export::{sanitize_xlsx_sheet_name, ExportResult, MAX_EXPORT_ROWS};
 pub use join_planner::{FilterPredicate, FilterSpec};
 pub use measures::{Measure, MeasureValidationResult, SaveMeasureInput};
 pub use page_snapshot::{
-    build_landscape_pdf_from_image, write_page_pdf, write_page_pdf_base64, write_page_png,
-    write_page_png_base64, PageSnapshotExportResult, LANDSCAPE_PDF_HEIGHT_PT,
-    LANDSCAPE_PDF_WIDTH_PT,
+    build_landscape_pdf_from_image, build_landscape_pdf_from_images, write_page_pdf,
+    write_page_pdf_base64, write_page_png, write_page_png_base64, write_report_pdf,
+    write_report_pdf_base64, PageSnapshotExportResult, ReportPdfExportResult,
+    LANDSCAPE_PDF_HEIGHT_PT, LANDSCAPE_PDF_WIDTH_PT,
 };
 pub use reporting::{
     date_bucket_to_iso_range, Aggregation, CategoricalSlicerOption, ChartSeries, ChartSortBy,

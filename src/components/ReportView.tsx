@@ -8,12 +8,14 @@ import {
   exportPagePdf,
   exportPagePng,
   exportPageXlsx,
+  exportReportPdf,
   exportVisualCsv,
   exportVisualXlsx,
   pickExportCsvPath,
   pickExportPdfPath,
   pickExportPngPath,
   pickExportXlsxPath,
+  queryVisual,
   type CrossFilter,
   type DatasetSummary,
   type FieldRef,
@@ -27,13 +29,17 @@ import {
   type SlicerInput,
   type Visual,
   type VisualConfig,
+  type VisualData,
   type VisualFilter,
   type VisualInput,
   type VisualKind,
 } from "../lib/ipc";
 import { isSlicerSelectionActive } from "../lib/slicerPresets";
+import { renderOffscreenChartDataUrl } from "../lib/offscreenChartRenderer";
 import {
   composePageSnapshot,
+  computePageSnapshotLayout,
+  SNAPSHOT_CARD_HEADER_HEIGHT,
   type VisualSnapshotSource,
 } from "../lib/pageSnapshotCompositor";
 import {
@@ -186,8 +192,12 @@ export function ReportView({
   const [error, setError] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [exportingKind, setExportingKind] = useState<
-    "data" | "png" | "pdf" | null
+    "data" | "png" | "pdf" | "reportPdf" | null
   >(null);
+  const [reportExportProgress, setReportExportProgress] = useState<{
+    current: number;
+    total: number;
+  } | null>(null);
   const exporting = exportingKind !== null;
   const snapshotSourcesRef = useRef<Map<string, VisualSnapshotSource>>(
     new Map(),
@@ -661,7 +671,7 @@ export function ReportView({
   };
 
   const runExport = async (
-    kind: "data" | "png" | "pdf",
+    kind: "data" | "png" | "pdf" | "reportPdf",
     task: (reportId: string, pageId: string) => Promise<string | null>,
   ) => {
     if (!activeReport || !activePage || exporting) return;
@@ -675,6 +685,7 @@ export function ReportView({
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setExportingKind(null);
+      setReportExportProgress(null);
     }
   };
 
@@ -797,6 +808,161 @@ export function ReportView({
       return format === "png"
         ? `Exported "${pageName}" (${res.width}×${res.height} PNG) to ${fileLabel}.`
         : `Exported "${pageName}" as landscape PDF to ${fileLabel}.`;
+    });
+  };
+
+  const handleExportReportPdf = async () => {
+    if (!activeReport || !activePage) return;
+    const reportId = activeReport.id;
+    const reportName = activeReport.name;
+    const pagesSnapshot = activeReport.pages;
+    const activePageId = activePage.id;
+    const filtersByKeySnapshot = { ...pageFiltersByKey };
+    const defaultName = sanitizeExportFileName(reportName, "pdf");
+
+    // Capture live active-Page Visual data & ECharts images before opening the OS save dialog
+    // so switching Pages while the dialog is open cannot clear or race the active Page snapshot.
+    const capturedActiveSources = new Map<string, VisualSnapshotSource>();
+    for (const [id, src] of snapshotSourcesRef.current.entries()) {
+      const staticChartUrl = src.getChartDataUrl();
+      capturedActiveSources.set(id, {
+        visual: src.visual,
+        data: src.data,
+        error: src.error ?? null,
+        getChartDataUrl: () => staticChartUrl,
+      });
+    }
+
+    await runExport("reportPdf", async () => {
+      const path = await pickExportPdfPath(defaultName);
+      if (!path) return null;
+
+      const exportedAt = new Date();
+      const pageImages: string[] = [];
+
+      for (let pageIdx = 0; pageIdx < pagesSnapshot.length; pageIdx++) {
+        const page = pagesSnapshot[pageIdx];
+        setReportExportProgress({
+          current: pageIdx + 1,
+          total: pagesSnapshot.length,
+        });
+
+        const pageSlicers = page.slicers ?? [];
+        const rawPageFilters =
+          filtersByKeySnapshot[`${reportId}:${page.id}`] ?? [];
+        const validPageFilters = rawPageFilters.filter((f) => {
+          const sourceVisual = page.visuals.find(
+            (v) => v.id === f.sourceVisualId,
+          );
+          if (!sourceVisual) return false;
+          if (resolveFieldMeta(datasets, f.field).missing) return false;
+          return isCrossFilterValidForVisual(sourceVisual.config, f.field);
+        });
+
+        const sources = new Map<string, VisualSnapshotSource>();
+        const pageLayout = computePageSnapshotLayout({
+          reportName,
+          pageName: page.name,
+          visuals: page.visuals,
+          slicers: pageSlicers,
+          crossFilters: validPageFilters,
+          datasets,
+          exportedAt,
+          pageNumber: pageIdx + 1,
+          totalPages: pagesSnapshot.length,
+        });
+        const cardDimsByVisualId = new Map(
+          pageLayout.cards.map((c) => [
+            c.visual.id,
+            {
+              width: Math.max(240, c.width - 2),
+              height: Math.max(160, c.height - SNAPSHOT_CARD_HEADER_HEIGHT - 2),
+            },
+          ]),
+        );
+
+        const missingVisuals: Visual[] = [];
+        for (const visual of page.visuals) {
+          if (page.id === activePageId && capturedActiveSources.has(visual.id)) {
+            const liveSource = capturedActiveSources.get(visual.id);
+            if (liveSource) {
+              sources.set(visual.id, liveSource);
+              continue;
+            }
+          }
+          missingVisuals.push(visual);
+        }
+
+        if (missingVisuals.length > 0) {
+          const fetched = await Promise.all(
+            missingVisuals.map(async (visual) => {
+              const siblingFilters = validPageFilters.filter(
+                (f) => f.sourceVisualId !== visual.id,
+              );
+              const ownFilter = validPageFilters.find(
+                (f) =>
+                  f.sourceVisualId === visual.id &&
+                  isCrossFilterValidForVisual(visual.config, f.field),
+              );
+              let data: VisualData | null = null;
+              let queryErr: string | null = null;
+              try {
+                data = await queryVisual(
+                  reportId,
+                  page.id,
+                  visual.id,
+                  0,
+                  siblingFilters,
+                );
+              } catch (err) {
+                queryErr = err instanceof Error ? err.message : String(err);
+              }
+              const dims = cardDimsByVisualId.get(visual.id) ?? {
+                width: 640,
+                height: 240,
+              };
+              const source: VisualSnapshotSource = {
+                visual,
+                data,
+                error: queryErr,
+                getChartDataUrl: () =>
+                  renderOffscreenChartDataUrl(
+                    visual,
+                    data,
+                    ownFilter ? { value: ownFilter.value } : null,
+                    dims.width,
+                    dims.height,
+                  ),
+              };
+              return [visual.id, source] as const;
+            }),
+          );
+          for (const [id, src] of fetched) {
+            sources.set(id, src);
+          }
+        }
+
+        const snapshot = await composePageSnapshot({
+          reportName,
+          pageName: page.name,
+          visuals: page.visuals,
+          sources,
+          slicers: pageSlicers,
+          crossFilters: validPageFilters,
+          datasets,
+          format: "jpeg",
+          exportedAt,
+          pageNumber: pageIdx + 1,
+          totalPages: pagesSnapshot.length,
+        });
+        pageImages.push(snapshot.dataUrl);
+      }
+
+      const res = await exportReportPdf(pageImages, reportName, path);
+      const fileLabel = extractFileName(res.path);
+      return `Exported "${reportName}" (${res.pageCount} ${
+        res.pageCount === 1 ? "page" : "pages"
+      } PDF) to ${fileLabel}.`;
     });
   };
 
@@ -1069,6 +1235,24 @@ export function ReportView({
             className="rounded-md border border-violet-500/50 bg-violet-500/15 px-2.5 py-1.5 font-medium text-violet-200 hover:bg-violet-500/25 disabled:cursor-not-allowed disabled:opacity-40"
           >
             {exportingKind === "pdf" ? "Exporting PDF…" : "Export PDF"}
+          </button>
+          <button
+            type="button"
+            aria-busy={exportingKind === "reportPdf"}
+            disabled={
+              exporting ||
+              activeReport.pages.length === 0 ||
+              !activeReport.pages.some((p) => p.visuals.length > 0)
+            }
+            onClick={() => void handleExportReportPdf()}
+            title="Export all Pages in this Report to a single multi-page landscape PDF"
+            className="rounded-md border border-fuchsia-500/50 bg-fuchsia-500/15 px-2.5 py-1.5 font-medium text-fuchsia-200 hover:bg-fuchsia-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {exportingKind === "reportPdf"
+              ? reportExportProgress
+                ? `Exporting Report PDF (${reportExportProgress.current}/${reportExportProgress.total})…`
+                : "Exporting Report PDF…"
+              : "Export Report PDF"}
           </button>
         </div>
       </div>

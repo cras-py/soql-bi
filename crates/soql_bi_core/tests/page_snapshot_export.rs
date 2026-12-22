@@ -1,8 +1,9 @@
 use std::fs;
 
 use soql_bi_core::{
-    build_landscape_pdf_from_image, write_page_pdf_base64, write_page_png, write_page_png_base64,
-    CoreError, LANDSCAPE_PDF_HEIGHT_PT, LANDSCAPE_PDF_WIDTH_PT,
+    build_landscape_pdf_from_image, build_landscape_pdf_from_images, write_page_pdf_base64,
+    write_page_png, write_page_png_base64, write_report_pdf_base64, CoreError,
+    LANDSCAPE_PDF_HEIGHT_PT, LANDSCAPE_PDF_WIDTH_PT,
 };
 
 fn crc32(data: &[u8]) -> u32 {
@@ -218,4 +219,80 @@ fn generates_valid_single_page_landscape_pdf_from_jpeg_and_rgb_png() {
     assert!(png_pdf_text.contains("/Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns 32"));
     assert!(png_pdf_text.contains("/Title (Sales \\(Q1\\))"));
     assert!(png_pdf_text.ends_with("%%EOF\n"));
+}
+
+#[test]
+fn generates_valid_multi_page_landscape_pdf_for_full_report() {
+    let pid = std::process::id();
+    let pdf_path = std::env::temp_dir().join(format!("soql-bi-report-snapshot-{pid}.pdf"));
+
+    // Empty page slice is rejected cleanly
+    assert!(matches!(
+        build_landscape_pdf_from_images(&[], "Empty"),
+        Err(CoreError::Export(_))
+    ));
+    assert!(matches!(
+        write_report_pdf_base64(&[], "Empty", &pdf_path),
+        Err(CoreError::Export(_))
+    ));
+
+    // Mixed 3-page deck (2 JPEGs + 1 RGB PNG) with distinct dimensions
+    let page1 = make_minimal_jpeg(2880, 1620);
+    let page2 = make_minimal_rgb_png(64, 36);
+    let page3 = make_minimal_jpeg(1440, 1080);
+
+    let payloads = vec![
+        format!("data:image/jpeg;base64,{}", encode_base64(&page1)),
+        format!("data:image/png;base64,{}", encode_base64(&page2)),
+        format!("data:image/jpeg;base64,{}", encode_base64(&page3)),
+    ];
+
+    let res = write_report_pdf_base64(&payloads, "Executive Q1 — Full Report", &pdf_path)
+        .expect("write multi-page report pdf");
+    assert_eq!(res.page_count, 3);
+    assert!(res.bytes_written > page1.len() + page3.len());
+
+    let pdf_bytes = fs::read(&pdf_path).expect("read multi-page pdf");
+    let pdf_text = String::from_utf8_lossy(&pdf_bytes);
+    assert!(pdf_bytes.starts_with(b"%PDF-1.4\n"));
+    assert!(pdf_text.contains("/Kids [3 0 R 6 0 R 9 0 R] /Count 3"));
+    assert!(pdf_text.contains("/Subtype /Image /Width 2880 /Height 1620"));
+    assert!(pdf_text.contains("/Subtype /Image /Width 64 /Height 36"));
+    assert!(pdf_text.contains("/Subtype /Image /Width 1440 /Height 1080"));
+    assert!(pdf_text.contains("/Filter /DCTDecode"));
+    assert!(pdf_text.contains("/Filter /FlateDecode"));
+    assert!(pdf_text.contains("/Title <FEFF"));
+    // 1 Catalog + 1 Pages + 3 * (Page + Image + Content) + 1 Info = 12 objects -> xref 0 13
+    assert!(pdf_text.contains("\nxref\n0 13\n"));
+    assert!(pdf_text.contains("\ntrailer\n<< /Size 13 /Root 1 0 R /Info 12 0 R >>\nstartxref\n"));
+    assert!(pdf_text.ends_with("%%EOF\n"));
+
+    // Verify startxref and every single object offset in the xref table
+    let startxref_pos =
+        pdf_text.rfind("startxref\n").expect("startxref marker") + "startxref\n".len();
+    let xref_offset: usize = pdf_text[startxref_pos..]
+        .lines()
+        .next()
+        .expect("xref offset line")
+        .parse()
+        .expect("numeric xref offset");
+    assert_eq!(&pdf_bytes[xref_offset..xref_offset + 5], b"xref\n");
+
+    let xref_section = std::str::from_utf8(&pdf_bytes[xref_offset..]).expect("ASCII xref section");
+    let mut lines = xref_section.lines();
+    assert_eq!(lines.next(), Some("xref"));
+    assert_eq!(lines.next(), Some("0 13"));
+    assert_eq!(lines.next(), Some("0000000000 65535 f "));
+    for obj_id in 1..=12usize {
+        let entry = lines.next().expect("xref object entry");
+        let off: usize = entry[..10].parse().expect("object byte offset");
+        let expected_header = format!("{obj_id} 0 obj\n");
+        assert_eq!(
+            &pdf_bytes[off..off + expected_header.len()],
+            expected_header.as_bytes(),
+            "xref offset mismatch for object {obj_id}"
+        );
+    }
+
+    let _ = fs::remove_file(&pdf_path);
 }

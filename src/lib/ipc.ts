@@ -49,6 +49,12 @@ export interface PageSnapshotExportResult {
   bytesWritten: number;
 }
 
+export interface ReportPdfExportResult {
+  path: string;
+  pageCount: number;
+  bytesWritten: number;
+}
+
 export interface WorkbookOpenResult {
   status: WorkbookFileStatus;
   isTemplate?: boolean;
@@ -1085,6 +1091,18 @@ export async function exportPagePdf(
 ): Promise<PageSnapshotExportResult> {
   return invoke<PageSnapshotExportResult>("export_page_pdf", {
     imageBase64,
+    title,
+    path,
+  });
+}
+
+export async function exportReportPdf(
+  imagesBase64: string[],
+  title: string,
+  path: string,
+): Promise<ReportPdfExportResult> {
+  return invoke<ReportPdfExportResult>("export_report_pdf", {
+    imagesBase64,
     title,
     path,
   });

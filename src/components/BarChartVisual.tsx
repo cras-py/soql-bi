@@ -13,6 +13,102 @@ import {
 
 echarts.use([BarChart]);
 
+export interface BarChartOptionInput {
+  valueLabel: string;
+  categories: string[];
+  values: Array<number | null>;
+  numberFormat?: NumberFormat | null;
+  decimals?: number | null;
+  activeSelection?: { value: string | null } | null;
+  clickable?: boolean;
+}
+
+export function buildBarChartOption({
+  valueLabel,
+  categories,
+  values,
+  numberFormat = null,
+  decimals = null,
+  activeSelection = null,
+  clickable = false,
+}: BarChartOptionInput): echarts.EChartsCoreOption | null {
+  if (categories.length === 0) return null;
+
+  const baseColor = CHART_PALETTE[0];
+  const seriesData = values.map((val, idx) => {
+    const cat = categories[idx];
+    const catValue = cat === "(Blank)" ? null : cat;
+    const isSelected =
+      activeSelection !== null && activeSelection.value === catValue;
+    const dimmed = activeSelection !== null && !isSelected;
+    return {
+      value: val,
+      itemStyle: {
+        color: dimmed ? hexToRgba(baseColor, DIMMED_ALPHA) : baseColor,
+        borderColor: isSelected ? "#e0f2fe" : "transparent",
+        borderWidth: isSelected ? 1.5 : 0,
+        borderRadius: [4, 4, 0, 0],
+      },
+    };
+  });
+
+  const hasCustomFormat = Boolean(
+    (numberFormat && numberFormat !== "auto") || decimals != null,
+  );
+  const fmtVal = (v: unknown) =>
+    typeof v === "number"
+      ? formatMeasureNumber(v, numberFormat ?? "auto", decimals ?? null)
+      : "—";
+
+  return {
+    backgroundColor: "transparent",
+    tooltip: {
+      ...ECHARTS_TOOLTIP_BASE,
+      trigger: "axis",
+      axisPointer: { type: "shadow" },
+      valueFormatter: hasCustomFormat ? fmtVal : undefined,
+    },
+    grid: {
+      left: 16,
+      right: 16,
+      top: 32,
+      bottom: 24,
+      outerBoundsMode: "same",
+    },
+    xAxis: {
+      type: "category",
+      data: categories,
+      axisLine: { lineStyle: { color: "#334155" } },
+      axisLabel: {
+        color: "#94a3b8",
+        fontSize: 11,
+        overflow: "truncate",
+        width: 84,
+      },
+    },
+    yAxis: {
+      type: "value",
+      name: valueLabel,
+      nameTextStyle: { color: "#94a3b8", fontSize: 11 },
+      splitLine: { lineStyle: { color: "#1e293b" } },
+      axisLabel: {
+        color: "#94a3b8",
+        fontSize: 11,
+        formatter: hasCustomFormat ? (val: number) => fmtVal(val) : undefined,
+      },
+    },
+    series: [
+      {
+        name: valueLabel,
+        type: "bar",
+        cursor: clickable ? "pointer" : "default",
+        data: seriesData,
+        barMaxWidth: 44,
+      },
+    ],
+  };
+}
+
 interface BarChartVisualProps {
   dimensionLabel: string;
   valueLabel: string;
@@ -36,91 +132,27 @@ export function BarChartVisual({
 }: BarChartVisualProps) {
   const clickable = Boolean(onBarClick);
 
-  const option = useMemo<echarts.EChartsCoreOption | null>(() => {
-    if (categories.length === 0) return null;
-
-    const baseColor = CHART_PALETTE[0];
-    const seriesData = values.map((val, idx) => {
-      const cat = categories[idx];
-      const catValue = cat === "(Blank)" ? null : cat;
-      const isSelected =
-        activeSelection !== null && activeSelection.value === catValue;
-      const dimmed = activeSelection !== null && !isSelected;
-      return {
-        value: val,
-        itemStyle: {
-          color: dimmed ? hexToRgba(baseColor, DIMMED_ALPHA) : baseColor,
-          borderColor: isSelected ? "#e0f2fe" : "transparent",
-          borderWidth: isSelected ? 1.5 : 0,
-          borderRadius: [4, 4, 0, 0],
-        },
-      };
-    });
-
-    const hasCustomFormat = Boolean(
-      (numberFormat && numberFormat !== "auto") || decimals != null,
-    );
-    const fmtVal = (v: unknown) =>
-      typeof v === "number"
-        ? formatMeasureNumber(v, numberFormat ?? "auto", decimals ?? null)
-        : "—";
-
-    return {
-      backgroundColor: "transparent",
-      tooltip: {
-        ...ECHARTS_TOOLTIP_BASE,
-        trigger: "axis",
-        axisPointer: { type: "shadow" },
-        valueFormatter: hasCustomFormat ? fmtVal : undefined,
-      },
-      grid: {
-        left: 16,
-        right: 16,
-        top: 32,
-        bottom: 24,
-        outerBoundsMode: "same",
-      },
-      xAxis: {
-        type: "category",
-        data: categories,
-        axisLine: { lineStyle: { color: "#334155" } },
-        axisLabel: {
-          color: "#94a3b8",
-          fontSize: 11,
-          overflow: "truncate",
-          width: 84,
-        },
-      },
-      yAxis: {
-        type: "value",
-        name: valueLabel,
-        nameTextStyle: { color: "#94a3b8", fontSize: 11 },
-        splitLine: { lineStyle: { color: "#1e293b" } },
-        axisLabel: {
-          color: "#94a3b8",
-          fontSize: 11,
-          formatter: hasCustomFormat ? (val: number) => fmtVal(val) : undefined,
-        },
-      },
-      series: [
-        {
-          name: valueLabel,
-          type: "bar",
-          cursor: clickable ? "pointer" : "default",
-          data: seriesData,
-          barMaxWidth: 44,
-        },
-      ],
-    };
-  }, [
-    categories,
-    values,
-    valueLabel,
-    numberFormat,
-    decimals,
-    activeSelection,
-    clickable,
-  ]);
+  const option = useMemo<echarts.EChartsCoreOption | null>(
+    () =>
+      buildBarChartOption({
+        valueLabel,
+        categories,
+        values,
+        numberFormat,
+        decimals,
+        activeSelection,
+        clickable,
+      }),
+    [
+      categories,
+      values,
+      valueLabel,
+      numberFormat,
+      decimals,
+      activeSelection,
+      clickable,
+    ],
+  );
 
   const containerRef = useECharts(option, (params) => {
     if (!onBarClick) return;

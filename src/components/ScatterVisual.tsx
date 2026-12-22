@@ -22,7 +22,7 @@ function escapeHtml(raw: string): string {
     .replaceAll("'", "&#39;");
 }
 
-interface ScatterVisualProps {
+export interface ScatterChartOptionInput {
   xLabel: string;
   yLabel: string;
   sizeLabel: string | null;
@@ -36,10 +36,10 @@ interface ScatterVisualProps {
   sizeFormat?: NumberFormat | null;
   sizeDecimals?: number | null;
   activeSelection?: { value: string | null } | null;
-  onPointClick?: (value: string | null) => void;
+  clickable?: boolean;
 }
 
-export function ScatterVisual({
+export function buildScatterChartOption({
   xLabel,
   yLabel,
   sizeLabel,
@@ -53,13 +53,10 @@ export function ScatterVisual({
   sizeFormat = null,
   sizeDecimals = null,
   activeSelection = null,
-  onPointClick,
-}: ScatterVisualProps) {
+  clickable = false,
+}: ScatterChartOptionInput): echarts.EChartsCoreOption | null {
   const totalPoints = series.reduce((sum, s) => sum + s.points.length, 0);
-  const clickable = Boolean(onPointClick);
-
-  const option = useMemo<echarts.EChartsCoreOption | null>(() => {
-    if (totalPoints === 0) return null;
+  if (totalPoints === 0) return null;
 
     const allSizes = series.flatMap((s) =>
       s.points
@@ -184,23 +181,79 @@ export function ScatterVisual({
         };
       }),
     };
-  }, [
-    xLabel,
-    yLabel,
-    sizeLabel,
-    detailLabel,
-    legendLabel,
-    series,
-    xFormat,
-    xDecimals,
-    yFormat,
-    yDecimals,
-    sizeFormat,
-    sizeDecimals,
-    activeSelection,
-    totalPoints,
-    clickable,
-  ]);
+}
+
+interface ScatterVisualProps {
+  xLabel: string;
+  yLabel: string;
+  sizeLabel: string | null;
+  detailLabel: string | null;
+  legendLabel: string | null;
+  series: ScatterSeries[];
+  xFormat?: NumberFormat | null;
+  xDecimals?: number | null;
+  yFormat?: NumberFormat | null;
+  yDecimals?: number | null;
+  sizeFormat?: NumberFormat | null;
+  sizeDecimals?: number | null;
+  activeSelection?: { value: string | null } | null;
+  onPointClick?: (value: string | null) => void;
+}
+
+export function ScatterVisual({
+  xLabel,
+  yLabel,
+  sizeLabel,
+  detailLabel,
+  legendLabel,
+  series,
+  xFormat = null,
+  xDecimals = null,
+  yFormat = null,
+  yDecimals = null,
+  sizeFormat = null,
+  sizeDecimals = null,
+  activeSelection = null,
+  onPointClick,
+}: ScatterVisualProps) {
+  const totalPoints = series.reduce((sum, s) => sum + s.points.length, 0);
+  const clickable = Boolean(onPointClick);
+
+  const option = useMemo<echarts.EChartsCoreOption | null>(
+    () =>
+      buildScatterChartOption({
+        xLabel,
+        yLabel,
+        sizeLabel,
+        detailLabel,
+        legendLabel,
+        series,
+        xFormat,
+        xDecimals,
+        yFormat,
+        yDecimals,
+        sizeFormat,
+        sizeDecimals,
+        activeSelection,
+        clickable,
+      }),
+    [
+      xLabel,
+      yLabel,
+      sizeLabel,
+      detailLabel,
+      legendLabel,
+      series,
+      xFormat,
+      xDecimals,
+      yFormat,
+      yDecimals,
+      sizeFormat,
+      sizeDecimals,
+      activeSelection,
+      clickable,
+    ],
+  );
 
   const containerRef = useECharts(option, (params) => {
     if (!onPointClick) return;

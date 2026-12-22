@@ -35,7 +35,7 @@ export type SeriesVisualKind = Extract<
   | "treemap"
 >;
 
-interface SeriesChartVisualProps {
+export interface SeriesChartOptionInput {
   visualKind: SeriesVisualKind;
   dimensionLabel: string;
   legendLabel: string | null;
@@ -44,10 +44,10 @@ interface SeriesChartVisualProps {
   categories: string[];
   series: ChartSeries[];
   activeSelection?: { value: string | null } | null;
-  onCategoryClick?: (value: string | null) => void;
+  clickable?: boolean;
 }
 
-export function SeriesChartVisual({
+export function buildSeriesChartOption({
   visualKind,
   dimensionLabel,
   legendLabel,
@@ -56,27 +56,20 @@ export function SeriesChartVisual({
   categories,
   series,
   activeSelection = null,
-  onCategoryClick,
-}: SeriesChartVisualProps) {
+  clickable = false,
+}: SeriesChartOptionInput): echarts.EChartsCoreOption | null {
+  if (categories.length === 0 || series.length === 0) return null;
+
   const isHorizontal =
     visualKind === "clusteredBar" || visualKind === "stackedBar";
   const isStacked =
     visualKind === "stackedColumn" || visualKind === "stackedBar";
-  const isDistribution =
+
+  const showLegend =
+    series.length > 1 ||
     visualKind === "pie" ||
     visualKind === "donut" ||
-    visualKind === "funnel" ||
-    visualKind === "treemap";
-  const clickable = Boolean(onCategoryClick);
-
-  const option = useMemo<echarts.EChartsCoreOption | null>(() => {
-    if (categories.length === 0 || series.length === 0) return null;
-
-    const showLegend =
-      series.length > 1 ||
-      visualKind === "pie" ||
-      visualKind === "donut" ||
-      visualKind === "funnel";
+    visualKind === "funnel";
 
     const legendConfig = showLegend ? ECHARTS_LEGEND_STYLE : undefined;
 
@@ -470,19 +463,63 @@ export function SeriesChartVisual({
       yAxis: isHorizontal ? categoryAxis : yAxes,
       series: echartsSeries,
     };
-  }, [
-    visualKind,
-    dimensionLabel,
-    legendLabel,
-    valueLabels,
-    secondaryValueLabels,
-    categories,
-    series,
-    activeSelection,
-    isHorizontal,
-    isStacked,
-    clickable,
-  ]);
+}
+
+interface SeriesChartVisualProps {
+  visualKind: SeriesVisualKind;
+  dimensionLabel: string;
+  legendLabel: string | null;
+  valueLabels: string[];
+  secondaryValueLabels: string[];
+  categories: string[];
+  series: ChartSeries[];
+  activeSelection?: { value: string | null } | null;
+  onCategoryClick?: (value: string | null) => void;
+}
+
+export function SeriesChartVisual({
+  visualKind,
+  dimensionLabel,
+  legendLabel,
+  valueLabels,
+  secondaryValueLabels,
+  categories,
+  series,
+  activeSelection = null,
+  onCategoryClick,
+}: SeriesChartVisualProps) {
+  const isDistribution =
+    visualKind === "pie" ||
+    visualKind === "donut" ||
+    visualKind === "funnel" ||
+    visualKind === "treemap";
+  const clickable = Boolean(onCategoryClick);
+
+  const option = useMemo<echarts.EChartsCoreOption | null>(
+    () =>
+      buildSeriesChartOption({
+        visualKind,
+        dimensionLabel,
+        legendLabel,
+        valueLabels,
+        secondaryValueLabels,
+        categories,
+        series,
+        activeSelection,
+        clickable,
+      }),
+    [
+      visualKind,
+      dimensionLabel,
+      legendLabel,
+      valueLabels,
+      secondaryValueLabels,
+      categories,
+      series,
+      activeSelection,
+      clickable,
+    ],
+  );
 
   const containerRef = useECharts(option, (params) => {
     if (!onCategoryClick) return;

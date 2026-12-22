@@ -1950,6 +1950,243 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
     }
   });
 
+  it("exports multi-Page full Report to landscape PDF including inactive Pages without switching view", async () => {
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+    const origImage = globalThis.Image;
+    const fillTextHistory: string[] = [];
+    const loadedImageSrcs: string[] = [];
+
+    class FakeImage {
+      naturalWidth = 640;
+      naturalHeight = 240;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(value: string) {
+        loadedImageSrcs.push(value);
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+    globalThis.Image = FakeImage as unknown as typeof Image;
+
+    const stubCtx = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      scale: vi.fn(),
+      fillRect: vi.fn(),
+      rect: vi.fn(),
+      clip: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      closePath: vi.fn(),
+      fill: vi.fn(),
+      stroke: vi.fn(),
+      setLineDash: vi.fn(),
+      measureText: (t: string) => ({ width: t.length * 6 }),
+      fillText: vi.fn((text: string) => {
+        fillTextHistory.push(text);
+      }),
+      drawImage: vi.fn(),
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      font: "",
+      textAlign: "left",
+      textBaseline: "top",
+    } as unknown as CanvasRenderingContext2D;
+
+    HTMLCanvasElement.prototype.getContext = vi.fn(
+      () => stubCtx,
+    ) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    let encodedCount = 0;
+    HTMLCanvasElement.prototype.toDataURL = vi.fn((type?: string) => {
+      encodedCount += 1;
+      return type === "image/jpeg"
+        ? `data:image/jpeg;base64,/9j/PAGE${encodedCount}`
+        : `data:image/png;base64,iVBORPAGE${encodedCount}`;
+    }) as unknown as typeof HTMLCanvasElement.prototype.toDataURL;
+
+    try {
+      const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+      let pdfPickCount = 0;
+
+      invokeMock.mockImplementation(async (cmd, args) => {
+        const record = (args ?? {}) as Record<string, unknown>;
+        calls.push({ cmd, args: record });
+
+        if (cmd === "query_visual") {
+          if (record.pageId === "page-1") {
+            return {
+              kind: "kpiCard",
+              valueLabel: "SUM(Amount)",
+              value: 4200,
+              recordCount: 4,
+              format: "currency",
+              decimals: 0,
+              prefix: null,
+              suffix: null,
+              appliedFilterCount: 0,
+            };
+          }
+          if (record.pageId === "page-2") {
+            return {
+              kind: "barChart",
+              dimensionLabel: "Industry",
+              valueLabel: "COUNT(Name)",
+              categories: ["Tech", "Finance"],
+              values: [10, 5],
+              appliedFilterCount: 1,
+            };
+          }
+        }
+        if (cmd === "pick_export_pdf_path") {
+          pdfPickCount += 1;
+          return pdfPickCount === 1 ? null : "/tmp/Executive_Sales.pdf";
+        }
+        if (cmd === "export_report_pdf") {
+          const imgs = record.imagesBase64 as string[];
+          return {
+            path: record.path,
+            pageCount: imgs.length,
+            bytesWritten: 98765,
+          };
+        }
+        throw new Error(`unexpected cmd: ${cmd}`);
+      });
+
+      const reports: Report[] = [
+        {
+          id: "rep-multi",
+          name: "Executive Sales",
+          pages: [
+            {
+              id: "page-1",
+              name: "Overview",
+              visuals: [
+                {
+                  id: "vis-kpi",
+                  title: "Pipeline KPI",
+                  layout: { colSpan: 6, rowSpan: 1 },
+                  config: {
+                    kind: "kpiCard",
+                    valueField: { datasetId: "ds-acc", column: "Name" },
+                    measureId: null,
+                    aggregation: "count",
+                    format: "number",
+                    decimals: 0,
+                    prefix: null,
+                    suffix: null,
+                  },
+                },
+              ],
+            },
+            {
+              id: "page-2",
+              name: "Industry Breakdown",
+              slicers: [
+                {
+                  id: "sl-ind",
+                  title: "Industry",
+                  field: { datasetId: "ds-acc", column: "Industry" },
+                  mode: "categorical",
+                  selection: {
+                    kind: "categorical",
+                    values: ["Tech"],
+                    includeNull: false,
+                  },
+                },
+              ],
+              visuals: [
+                {
+                  id: "vis-bar",
+                  title: "Accounts by Industry",
+                  layout: { colSpan: 8, rowSpan: 1 },
+                  config: {
+                    kind: "barChart",
+                    dimension: { datasetId: "ds-acc", column: "Industry" },
+                    valueField: { datasetId: "ds-acc", column: "Name" },
+                    measureId: null,
+                    aggregation: "count",
+                    sortDirection: "desc",
+                    limit: 25,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ];
+
+      render(
+        <ReportView
+          reports={reports}
+          datasets={SAMPLE_DATASETS}
+          dataVersion={1}
+          onCreateReport={vi.fn()}
+          onDeleteReport={vi.fn()}
+          onCreatePage={vi.fn()}
+          onDeletePage={vi.fn()}
+          onSaveVisual={vi.fn()}
+          onDeleteVisual={vi.fn()}
+          onReorderVisuals={vi.fn()}
+        />,
+      );
+
+      await screen.findByText("$4,200");
+
+      // Cancelled dialog does not query inactive Page 2 or invoke export_report_pdf
+      fireEvent.click(
+        screen.getByRole("button", { name: "Export Report PDF" }),
+      );
+      await waitFor(() => expect(pdfPickCount).toBe(1));
+      expect(
+        calls.some((c) => c.cmd === "query_visual" && c.args.pageId === "page-2"),
+      ).toBe(false);
+      expect(calls.some((c) => c.cmd === "export_report_pdf")).toBe(false);
+
+      // Confirmed dialog renders both Pages (including querying inactive Page 2) into a 2-page PDF
+      fireEvent.click(
+        screen.getByRole("button", { name: "Export Report PDF" }),
+      );
+      expect(await screen.findByRole("status")).toHaveTextContent(
+        /Exported "Executive Sales" \(2 pages PDF\) to Executive_Sales\.pdf/i,
+      );
+
+      expect(
+        calls.some(
+          (c) =>
+            c.cmd === "query_visual" &&
+            c.args.pageId === "page-2" &&
+            c.args.visualId === "vis-bar",
+        ),
+      ).toBe(true);
+      expect(
+        calls.some(
+          (c) =>
+            c.cmd === "export_report_pdf" &&
+            c.args.path === "/tmp/Executive_Sales.pdf" &&
+            c.args.title === "Executive Sales" &&
+            Array.isArray(c.args.imagesBase64) &&
+            (c.args.imagesBase64 as string[]).length === 2,
+        ),
+      ).toBe(true);
+
+      // Page numbers rendered in multi-Page headers, offscreen ECharts SVG drawn on Page 2,
+      // and active Page stays on Overview
+      expect(fillTextHistory.some((t) => t.startsWith("Page 1 of 2 · Exported "))).toBe(true);
+      expect(fillTextHistory.some((t) => t.startsWith("Page 2 of 2 · Exported "))).toBe(true);
+      expect(loadedImageSrcs.some((src) => src.startsWith("data:image/svg+xml"))).toBe(true);
+      expect(stubCtx.drawImage).toHaveBeenCalledTimes(1);
+      expect(screen.getByText("$4,200")).toBeInTheDocument();
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      HTMLCanvasElement.prototype.toDataURL = origToDataURL;
+      globalThis.Image = origImage;
+    }
+  });
+
   it("supports Report/Page rename & reorder, Visual duplicate, drag/resize snap grid, and Undo/Redo shortcuts", async () => {
     invokeMock.mockImplementation(async (cmd) => {
       if (cmd === "query_visual") {

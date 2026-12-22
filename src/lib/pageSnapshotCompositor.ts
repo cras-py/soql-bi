@@ -21,12 +21,13 @@ import {
 
 export const PAGE_SNAPSHOT_WIDTH = 1440;
 export const PAGE_SNAPSHOT_PIXEL_RATIO = 2;
+export const SNAPSHOT_CARD_HEADER_HEIGHT = 38;
 
 const GRID_COLUMNS = 12;
 const OUTER_PADDING = 32;
 const GRID_GAP = 16;
 const BASE_ROW_HEIGHT = 280;
-const CARD_HEADER_HEIGHT = 38;
+const CARD_HEADER_HEIGHT = SNAPSHOT_CARD_HEADER_HEIGHT;
 const TITLE_BLOCK_HEIGHT = 50;
 const CHIP_ROW_HEIGHT = 26;
 const HEADER_BOTTOM_GAP = 18;
@@ -68,6 +69,8 @@ export interface PageSnapshotLayout {
   reportName: string;
   pageName: string;
   timestampLabel: string;
+  pageNumber?: number;
+  totalPages?: number;
   chips: SnapshotChip[];
   cards: SnapshotCardRect[];
 }
@@ -83,6 +86,8 @@ export interface ComposePageSnapshotInput {
   format: "png" | "jpeg";
   pixelRatio?: number;
   exportedAt?: Date;
+  pageNumber?: number;
+  totalPages?: number;
   loadImage?: (src: string) => Promise<CanvasImageSource | null>;
   createCanvas?: (width: number, height: number) => HTMLCanvasElement;
 }
@@ -162,6 +167,8 @@ export function computePageSnapshotLayout(params: {
   crossFilters: CrossFilter[];
   datasets: DatasetSummary[];
   exportedAt?: Date;
+  pageNumber?: number;
+  totalPages?: number;
   width?: number;
 }): PageSnapshotLayout {
   const width = params.width ?? PAGE_SNAPSHOT_WIDTH;
@@ -267,6 +274,8 @@ export function computePageSnapshotLayout(params: {
     reportName: params.reportName,
     pageName: params.pageName,
     timestampLabel: formatExportTimestamp(params.exportedAt),
+    pageNumber: params.pageNumber,
+    totalPages: params.totalPages,
     chips,
     cards,
   };
@@ -345,8 +354,14 @@ function renderHeader(
   const contentWidth = layout.width - OUTER_PADDING * 2;
   let y = OUTER_PADDING;
 
-  // Measure export timestamp and Page badge first so Report name never collides with either.
-  const timestampText = `Exported ${layout.timestampLabel}`;
+  // Measure export timestamp (plus optional Page X of Y badge for multi-Page PDFs)
+  // and Page badge first so Report name never collides with either.
+  const timestampText =
+    layout.pageNumber != null &&
+    layout.totalPages != null &&
+    layout.totalPages > 1
+      ? `Page ${layout.pageNumber} of ${layout.totalPages} · Exported ${layout.timestampLabel}`
+      : `Exported ${layout.timestampLabel}`;
   ctx.font = `500 12px ${FONT_MONO}`;
   const timestampW = Math.ceil(ctx.measureText(timestampText).width);
 
@@ -976,6 +991,8 @@ export async function composePageSnapshot(
     crossFilters: input.crossFilters,
     datasets: input.datasets,
     exportedAt: input.exportedAt,
+    pageNumber: input.pageNumber,
+    totalPages: input.totalPages,
   });
 
   // Clamp pixelRatio so tall Pages never exceed browser or Rust 16,384 px limits.
@@ -1010,6 +1027,17 @@ export async function composePageSnapshot(
   ctx.fillRect(0, 0, layout.width, layout.height);
 
   renderHeader(ctx, layout);
+
+  if (layout.cards.length === 0) {
+    renderPlaceholderBody(
+      ctx,
+      "No Visuals on this Page",
+      OUTER_PADDING,
+      OUTER_PADDING + layout.headerHeight,
+      layout.width - OUTER_PADDING * 2,
+      160,
+    );
+  }
 
   for (const card of layout.cards) {
     // Card container (no selection highlight or hover buttons)

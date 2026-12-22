@@ -393,4 +393,33 @@ describe("pageSnapshotCompositor", () => {
     expect(fake.fillTextCalls).not.toContain("CSV");
     expect(fake.fillTextCalls).not.toContain("XLSX");
   });
+
+  it("renders multi-Page numbering and empty-Page placeholder for full-Report PDF snapshots", async () => {
+    const fake = makeFakeCanvas();
+    const res = await composePageSnapshot({
+      reportName: "Executive Deck",
+      pageName: "Appendix",
+      visuals: [],
+      sources: new Map(),
+      slicers: [],
+      crossFilters: [],
+      datasets: DATASETS,
+      format: "jpeg",
+      exportedAt: new Date(2026, 2, 10, 14, 30),
+      pageNumber: 2,
+      totalPages: 3,
+      createCanvas: (w, h) => {
+        fake.canvas.width = w;
+        fake.canvas.height = h;
+        return fake.canvas;
+      },
+    });
+
+    expect(res.dataUrl).toBe("data:image/jpeg;base64,/9j/FAKE");
+    expect(fake.toDataUrlCalls).toEqual([{ type: "image/jpeg", quality: 0.96 }]);
+    expect(fake.fillTextCalls).toContain("Executive Deck");
+    expect(fake.fillTextCalls).toContain("Appendix");
+    expect(fake.fillTextCalls).toContain("Page 2 of 3 · Exported 2026-03-10 14:30");
+    expect(fake.fillTextCalls).toContain("No Visuals on this Page");
+  });
 });
