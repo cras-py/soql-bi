@@ -13,6 +13,7 @@ pub mod duckdb_loader;
 pub mod export;
 pub mod join_planner;
 pub mod measures;
+pub mod page_snapshot;
 pub mod reporting;
 pub mod salesforce;
 pub mod sf_cli;
@@ -29,6 +30,11 @@ pub use derived_tables::{DerivedTableDefinition, DerivedTableSaveResult, SaveDer
 pub use export::{sanitize_xlsx_sheet_name, ExportResult, MAX_EXPORT_ROWS};
 pub use join_planner::{FilterPredicate, FilterSpec};
 pub use measures::{Measure, MeasureValidationResult, SaveMeasureInput};
+pub use page_snapshot::{
+    build_landscape_pdf_from_image, write_page_pdf, write_page_pdf_base64, write_page_png,
+    write_page_png_base64, PageSnapshotExportResult, LANDSCAPE_PDF_HEIGHT_PT,
+    LANDSCAPE_PDF_WIDTH_PT,
+};
 pub use reporting::{
     date_bucket_to_iso_range, Aggregation, CategoricalSlicerOption, ChartSeries, ChartSortBy,
     CrossFilter, DateGranularity, FieldRef, GridLayout, MatrixRow, MatrixValueSpec, NumberFormat,

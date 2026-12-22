@@ -42,6 +42,13 @@ export interface ExportResult {
   truncated: boolean;
 }
 
+export interface PageSnapshotExportResult {
+  path: string;
+  width: number;
+  height: number;
+  bytesWritten: number;
+}
+
 export interface WorkbookOpenResult {
   status: WorkbookFileStatus;
   isTemplate?: boolean;
@@ -945,6 +952,22 @@ export async function pickExportXlsxPath(
   });
 }
 
+export async function pickExportPngPath(
+  defaultName?: string | null,
+): Promise<string | null> {
+  return invoke<string | null>("pick_export_png_path", {
+    defaultName: defaultName ?? null,
+  });
+}
+
+export async function pickExportPdfPath(
+  defaultName?: string | null,
+): Promise<string | null> {
+  return invoke<string | null>("pick_export_pdf_path", {
+    defaultName: defaultName ?? null,
+  });
+}
+
 export async function exportVisualCsv(
   reportId: string,
   pageId: string,
@@ -987,6 +1010,28 @@ export async function exportPageXlsx(
     reportId,
     pageId,
     filters,
+    path,
+  });
+}
+
+export async function exportPagePng(
+  pngBase64: string,
+  path: string,
+): Promise<PageSnapshotExportResult> {
+  return invoke<PageSnapshotExportResult>("export_page_png", {
+    pngBase64,
+    path,
+  });
+}
+
+export async function exportPagePdf(
+  imageBase64: string,
+  title: string,
+  path: string,
+): Promise<PageSnapshotExportResult> {
+  return invoke<PageSnapshotExportResult>("export_page_pdf", {
+    imageBase64,
+    title,
     path,
   });
 }

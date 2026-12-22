@@ -5,14 +5,17 @@ import { VisualCard } from "./VisualCard";
 import { VisualInspectorPane } from "./VisualInspectorPane";
 import {
   DEFAULT_MAX_ROWS,
+  exportPagePdf,
+  exportPagePng,
   exportPageXlsx,
   exportVisualCsv,
   exportVisualXlsx,
   pickExportCsvPath,
+  pickExportPdfPath,
+  pickExportPngPath,
   pickExportXlsxPath,
   type CrossFilter,
   type DatasetSummary,
-  type ExportResult,
   type FieldRef,
   type GridLayout,
   type Measure,
@@ -27,6 +30,10 @@ import {
   type VisualKind,
 } from "../lib/ipc";
 import { isSlicerSelectionActive } from "../lib/slicerPresets";
+import {
+  composePageSnapshot,
+  type VisualSnapshotSource,
+} from "../lib/pageSnapshotCompositor";
 import {
   assignFieldToVisualWell,
   assignMeasureToVisualWell,
@@ -99,6 +106,10 @@ function sanitizeExportFileName(raw: string, ext: string): string {
   return `${cleaned || "Export"}.${ext}`;
 }
 
+function extractFileName(filePath: string): string {
+  return filePath.split(/[\\/]/).pop() ?? filePath;
+}
+
 export function ReportView({
   reports,
   datasets,
@@ -133,7 +144,13 @@ export function ReportView({
   const [newReportName, setNewReportName] = useState("Sales Overview");
   const [error, setError] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
-  const [exporting, setExporting] = useState(false);
+  const [exportingKind, setExportingKind] = useState<
+    "data" | "png" | "pdf" | null
+  >(null);
+  const exporting = exportingKind !== null;
+  const snapshotSourcesRef = useRef<Map<string, VisualSnapshotSource>>(
+    new Map(),
+  );
   const [localFiltersByKey, setLocalFiltersByKey] = useState<
     Record<string, CrossFilter[]>
   >({});
@@ -503,25 +520,20 @@ export function ReportView({
   };
 
   const runExport = async (
-    task: (reportId: string, pageId: string) => Promise<{
-      result: ExportResult;
-      formatNotice: (fileLabel: string, result: ExportResult) => string;
-    } | null>,
+    kind: "data" | "png" | "pdf",
+    task: (reportId: string, pageId: string) => Promise<string | null>,
   ) => {
     if (!activeReport || !activePage || exporting) return;
     setError(null);
     setExportNotice(null);
-    setExporting(true);
+    setExportingKind(kind);
     try {
-      const outcome = await task(activeReport.id, activePage.id);
-      if (!outcome) return;
-      const { result, formatNotice } = outcome;
-      const fileLabel = result.path.split(/[\\/]/).pop() ?? result.path;
-      setExportNotice(formatNotice(fileLabel, result));
+      const notice = await task(activeReport.id, activePage.id);
+      if (notice) setExportNotice(notice);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setExporting(false);
+      setExportingKind(null);
     }
   };
 
@@ -530,7 +542,7 @@ export function ReportView({
     format: "csv" | "xlsx",
   ) => {
     const rowCap = DEFAULT_MAX_ROWS.toLocaleString();
-    await runExport(async (reportId, pageId) => {
+    await runExport("data", async (reportId, pageId) => {
       const defaultName = sanitizeExportFileName(visual.title, format);
       const path =
         format === "csv"
@@ -541,7 +553,7 @@ export function ReportView({
       const filtersForVisual = activePageFilters.filter(
         (f) => f.sourceVisualId !== visual.id,
       );
-      const result =
+      const res =
         format === "csv"
           ? await exportVisualCsv(
               reportId,
@@ -557,13 +569,9 @@ export function ReportView({
               path,
               filtersForVisual,
             );
-      return {
-        result,
-        formatNotice: (fileLabel, res) => {
-          const truncNote = res.truncated ? ` (capped at ${rowCap} rows)` : "";
-          return `Exported ${res.rowsExported.toLocaleString()} rows from "${visual.title}" to ${fileLabel}${truncNote}.`;
-        },
-      };
+      const fileLabel = extractFileName(res.path);
+      const truncNote = res.truncated ? ` (capped at ${rowCap} rows)` : "";
+      return `Exported ${res.rowsExported.toLocaleString()} rows from "${visual.title}" to ${fileLabel}${truncNote}.`;
     });
   };
 
@@ -574,26 +582,80 @@ export function ReportView({
       "xlsx",
     );
     const rowCap = DEFAULT_MAX_ROWS.toLocaleString();
-    await runExport(async (reportId, pageId) => {
+    await runExport("data", async (reportId, pageId) => {
       const path = await pickExportXlsxPath(defaultName);
       if (!path) return null;
-      const result = await exportPageXlsx(
+      const res = await exportPageXlsx(
         reportId,
         pageId,
         path,
         activePageFilters,
       );
-      return {
-        result,
-        formatNotice: (fileLabel, res) => {
-          const truncNote = res.truncated
-            ? ` (some Table Visuals capped at ${rowCap} rows)`
-            : "";
-          return `Exported ${res.rowsExported.toLocaleString()} rows across ${res.sheetCount} ${
-            res.sheetCount === 1 ? "worksheet" : "worksheets"
-          } to ${fileLabel}${truncNote}.`;
-        },
-      };
+      const fileLabel = extractFileName(res.path);
+      const truncNote = res.truncated
+        ? ` (some Table Visuals capped at ${rowCap} rows)`
+        : "";
+      return `Exported ${res.rowsExported.toLocaleString()} rows across ${res.sheetCount} ${
+        res.sheetCount === 1 ? "worksheet" : "worksheets"
+      } to ${fileLabel}${truncNote}.`;
+    });
+  };
+
+  const handleExportPageSnapshot = async (format: "png" | "pdf") => {
+    if (!activeReport || !activePage) return;
+    const reportName = activeReport.name;
+    const pageName = activePage.name;
+    const visuals = activePage.visuals;
+    const slicersSnapshot = activePageSlicers;
+    const filtersSnapshot = activePageFilters;
+    const defaultName = sanitizeExportFileName(
+      `${reportName}_${pageName}`,
+      format,
+    );
+
+    // Capture live Visual data and ECharts images before opening the OS save dialog
+    // so switching Pages while the dialog is open cannot clear or race the snapshot.
+    const capturedSources = new Map<string, VisualSnapshotSource>();
+    for (const [id, src] of snapshotSourcesRef.current.entries()) {
+      const staticChartUrl = src.getChartDataUrl();
+      capturedSources.set(id, {
+        visual: src.visual,
+        data: src.data,
+        error: src.error ?? null,
+        getChartDataUrl: () => staticChartUrl,
+      });
+    }
+
+    await runExport(format, async () => {
+      const path =
+        format === "png"
+          ? await pickExportPngPath(defaultName)
+          : await pickExportPdfPath(defaultName);
+      if (!path) return null;
+
+      const snapshot = await composePageSnapshot({
+        reportName,
+        pageName,
+        visuals,
+        sources: capturedSources,
+        slicers: slicersSnapshot,
+        crossFilters: filtersSnapshot,
+        datasets,
+        format: format === "png" ? "png" : "jpeg",
+      });
+
+      const res =
+        format === "png"
+          ? await exportPagePng(snapshot.dataUrl, path)
+          : await exportPagePdf(
+              snapshot.dataUrl,
+              `${reportName} — ${pageName}`,
+              path,
+            );
+      const fileLabel = extractFileName(res.path);
+      return format === "png"
+        ? `Exported "${pageName}" (${res.width}×${res.height} PNG) to ${fileLabel}.`
+        : `Exported "${pageName}" as landscape PDF to ${fileLabel}.`;
     });
   };
 
@@ -738,6 +800,28 @@ export function ReportView({
             className="rounded-md border border-emerald-500/50 bg-emerald-500/15 px-2.5 py-1.5 font-medium text-emerald-200 hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
           >
             Export Page (.xlsx)
+          </button>
+          <button
+            type="button"
+            aria-busy={exportingKind === "png"}
+            disabled={
+              exporting || !activePage || activePage.visuals.length === 0
+            }
+            onClick={() => void handleExportPageSnapshot("png")}
+            className="rounded-md border border-indigo-500/50 bg-indigo-500/15 px-2.5 py-1.5 font-medium text-indigo-200 hover:bg-indigo-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {exportingKind === "png" ? "Exporting PNG…" : "Export PNG"}
+          </button>
+          <button
+            type="button"
+            aria-busy={exportingKind === "pdf"}
+            disabled={
+              exporting || !activePage || activePage.visuals.length === 0
+            }
+            onClick={() => void handleExportPageSnapshot("pdf")}
+            className="rounded-md border border-violet-500/50 bg-violet-500/15 px-2.5 py-1.5 font-medium text-violet-200 hover:bg-violet-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {exportingKind === "pdf" ? "Exporting PDF…" : "Export PDF"}
           </button>
         </div>
       </div>
@@ -934,6 +1018,7 @@ export function ReportView({
                       onExportCsv={(v) => void handleExportVisual(v, "csv")}
                       onExportXlsx={(v) => void handleExportVisual(v, "xlsx")}
                       exporting={exporting}
+                      snapshotSourcesRef={snapshotSourcesRef}
                     />
                   ))}
                 </div>

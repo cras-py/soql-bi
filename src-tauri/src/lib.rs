@@ -5,12 +5,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use soql_bi_core::{
     discover_sf_orgs as core_discover_sf_orgs, fetch_query_data, fetch_queryable_sobjects,
-    fetch_refresh_batch, fetch_sobject_schema, CrossFilter, DataModelSnapshot, DatasetPreview,
-    DatasetSummary, DerivedTableSaveResult, DiscoveredSfOrg, EngineHealth, ExportResult, FieldRef,
-    Measure, MeasureValidationResult, OrgConnection, Page, PageSlicer, QueryDefinition,
-    QueryRequest, QuerySaveResult, RefreshAllOutcome, Relationship, RelationshipInput, Report,
-    SObjectSchema, SObjectSummary, SaveDerivedTableInput, SaveMeasureInput, SaveQueryInput,
-    SlicerInput, SlicerMode, SlicerOptions, SystemSfCliRunner, Visual, VisualData, VisualInput,
+    fetch_refresh_batch, fetch_sobject_schema, write_page_pdf_base64, write_page_png_base64,
+    CrossFilter, DataModelSnapshot, DatasetPreview, DatasetSummary, DerivedTableSaveResult,
+    DiscoveredSfOrg, EngineHealth, ExportResult, FieldRef, Measure, MeasureValidationResult,
+    OrgConnection, Page, PageSlicer, PageSnapshotExportResult, QueryDefinition, QueryRequest,
+    QuerySaveResult, RefreshAllOutcome, Relationship, RelationshipInput, Report, SObjectSchema,
+    SObjectSummary, SaveDerivedTableInput, SaveMeasureInput, SaveQueryInput, SlicerInput,
+    SlicerMode, SlicerOptions, SystemSfCliRunner, Visual, VisualData, VisualInput,
     WorkbookFileStatus, WorkbookOpenResult, WorkbookSession, DEFAULT_REFRESH_CONCURRENCY,
 };
 use tauri::{AppHandle, Emitter, State};
@@ -716,6 +717,22 @@ async fn pick_export_xlsx_path(
     pick_save_path_with_extension(app, "Excel Workbook", "xlsx", "Export.xlsx", default_name).await
 }
 
+#[tauri::command]
+async fn pick_export_png_path(
+    app: AppHandle,
+    default_name: Option<String>,
+) -> Result<Option<String>, String> {
+    pick_save_path_with_extension(app, "PNG Image", "png", "Page.png", default_name).await
+}
+
+#[tauri::command]
+async fn pick_export_pdf_path(
+    app: AppHandle,
+    default_name: Option<String>,
+) -> Result<Option<String>, String> {
+    pick_save_path_with_extension(app, "PDF Document", "pdf", "Page.pdf", default_name).await
+}
+
 async fn run_blocking_session<T, F>(
     state: &State<'_, AppState>,
     task_label: &'static str,
@@ -784,6 +801,33 @@ async fn export_page_xlsx(
         session.export_page_xlsx(&report_id, &page_id, &active_filters, &target)
     })
     .await
+}
+
+#[tauri::command]
+async fn export_page_png(
+    png_base64: String,
+    path: String,
+) -> Result<PageSnapshotExportResult, String> {
+    let target = PathBuf::from(path);
+    tauri::async_runtime::spawn_blocking(move || {
+        write_page_png_base64(&png_base64, &target).map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("export Page PNG task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn export_page_pdf(
+    image_base64: String,
+    title: String,
+    path: String,
+) -> Result<PageSnapshotExportResult, String> {
+    let target = PathBuf::from(path);
+    tauri::async_runtime::spawn_blocking(move || {
+        write_page_pdf_base64(&image_base64, &title, &target).map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("export Page PDF task failed: {err}"))?
 }
 
 #[tauri::command]
@@ -893,12 +937,16 @@ pub fn run() {
             pick_export_template_path,
             pick_export_csv_path,
             pick_export_xlsx_path,
+            pick_export_png_path,
+            pick_export_pdf_path,
             pick_open_workbook_path,
             save_workbook,
             export_template,
             export_visual_csv,
             export_visual_xlsx,
             export_page_xlsx,
+            export_page_png,
+            export_page_pdf,
             open_workbook,
             get_data_model_snapshot,
             create_query,

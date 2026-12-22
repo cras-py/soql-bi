@@ -67,6 +67,7 @@ export function useECharts(
 
     let chart: echarts.ECharts | null = null;
     try {
+      el.setAttribute("data-echarts-host", "true");
       chart = echarts.init(el, undefined, {
         renderer: "svg",
         width: el.clientWidth || 400,
@@ -94,6 +95,7 @@ export function useECharts(
 
     return () => {
       observer?.disconnect();
+      el.removeAttribute("data-echarts-host");
       try {
         chart?.dispose();
       } catch {
@@ -103,4 +105,28 @@ export function useECharts(
   }, [option]);
 
   return containerRef;
+}
+
+/**
+ * Captures a high-DPI image data URL from the ECharts instance mounted inside `rootEl`.
+ * Uses ECharts' native `getDataURL({ type: "png", pixelRatio: 2 })` (which returns an
+ * animation-stopped SVG data URL on the SVG renderer or a 2x PNG on Canvas renderer).
+ */
+export function captureEChartsDataUrl(rootEl: HTMLElement | null): string | null {
+  if (!rootEl) return null;
+  const host = rootEl.matches("[data-echarts-host='true']")
+    ? rootEl
+    : rootEl.querySelector<HTMLElement>("[data-echarts-host='true']");
+  if (!host) return null;
+  const instance = echarts.getInstanceByDom(host);
+  if (!instance) return null;
+  try {
+    return instance.getDataURL({
+      type: "png",
+      pixelRatio: 2,
+      backgroundColor: "#111827",
+    });
+  } catch {
+    return null;
+  }
 }

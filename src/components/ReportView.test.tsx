@@ -1780,4 +1780,173 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
     const failedCall = exportCalls.find((c) => c.cmd === "export_visual_csv");
     expect(failedCall?.args.filters).toEqual([activeFilter]);
   });
+
+  it("exports active Page snapshot to high-DPI PNG and landscape PDF from the toolbar", async () => {
+    const deferredPng: { resolve: ((v: unknown) => void) | null } = {
+      resolve: null,
+    };
+    let pdfPickCount = 0;
+    const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+    invokeMock.mockImplementation(async (cmd, args) => {
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "query_visual") {
+        return {
+          kind: "kpiCard",
+          valueLabel: "SUM(Amount)",
+          value: 4200,
+          recordCount: 4,
+          format: "currency",
+          decimals: 0,
+          prefix: null,
+          suffix: null,
+          appliedFilterCount: 0,
+        };
+      }
+      if (cmd === "pick_export_png_path") return "/tmp/Sales_Page_1.png";
+      if (cmd === "pick_export_pdf_path") {
+        pdfPickCount += 1;
+        return pdfPickCount === 1 ? null : "/tmp/Sales_Page_1.pdf";
+      }
+      if (cmd === "export_page_png") {
+        return new Promise((resolve) => {
+          deferredPng.resolve = resolve;
+        });
+      }
+      if (cmd === "export_page_pdf") {
+        return {
+          path: "/tmp/Sales_Page_1.pdf",
+          width: 2880,
+          height: 820,
+          bytesWritten: 23456,
+        };
+      }
+      throw new Error(`unexpected cmd: ${cmd}`);
+    });
+
+    // Stub 2D canvas in jsdom so the compositor renders cleanly
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
+      save: vi.fn(),
+      restore: vi.fn(),
+      scale: vi.fn(),
+      fillRect: vi.fn(),
+      rect: vi.fn(),
+      clip: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      closePath: vi.fn(),
+      fill: vi.fn(),
+      stroke: vi.fn(),
+      setLineDash: vi.fn(),
+      measureText: (t: string) => ({ width: t.length * 6.5 }),
+      fillText: vi.fn(),
+      drawImage: vi.fn(),
+    })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.toDataURL = vi.fn((type?: string) =>
+      type === "image/jpeg"
+        ? "data:image/jpeg;base64,/9j/TEST"
+        : "data:image/png;base64,iVBORTEST",
+    );
+
+    try {
+      const reports: Report[] = [
+        {
+          id: "rep-snap",
+          name: "Sales",
+          pages: [
+            {
+              id: "page-snap",
+              name: "Page 1",
+              visuals: [
+                {
+                  id: "vis-kpi",
+                  title: "Pipeline KPI",
+                  layout: { colSpan: 6, rowSpan: 1 },
+                  config: {
+                    kind: "kpiCard",
+                    valueField: { datasetId: "ds-acc", column: "Name" },
+                    measureId: null,
+                    aggregation: "count",
+                    format: "number",
+                    decimals: 0,
+                    prefix: null,
+                    suffix: null,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ];
+
+      render(
+        <ReportView
+          reports={reports}
+          datasets={SAMPLE_DATASETS}
+          dataVersion={1}
+          onCreateReport={vi.fn()}
+          onDeleteReport={vi.fn()}
+          onCreatePage={vi.fn()}
+          onDeletePage={vi.fn()}
+          onSaveVisual={vi.fn()}
+          onDeleteVisual={vi.fn()}
+          onReorderVisuals={vi.fn()}
+        />,
+      );
+
+      await screen.findByText("$4,200");
+
+      fireEvent.click(screen.getByRole("button", { name: "Export PNG" }));
+      const busyBtn = await screen.findByRole("button", {
+        name: "Exporting PNG…",
+      });
+      expect(busyBtn).toBeDisabled();
+      expect(busyBtn).toHaveAttribute("aria-busy", "true");
+
+      deferredPng.resolve?.({
+        path: "/tmp/Sales_Page_1.png",
+        width: 2880,
+        height: 820,
+        bytesWritten: 12345,
+      });
+
+      expect(await screen.findByRole("status")).toHaveTextContent(
+        /Exported "Page 1" \(2880×820 PNG\) to Sales_Page_1\.png/i,
+      );
+      expect(
+        calls.some(
+          (c) =>
+            c.cmd === "export_page_png" &&
+            c.args.path === "/tmp/Sales_Page_1.png" &&
+            c.args.pngBase64 === "data:image/png;base64,iVBORTEST",
+        ),
+      ).toBe(true);
+
+      // Cancelled PDF dialog triggers no export_page_pdf call
+      fireEvent.click(screen.getByRole("button", { name: "Export PDF" }));
+      await waitFor(() => expect(pdfPickCount).toBe(1));
+      expect(calls.some((c) => c.cmd === "export_page_pdf")).toBe(false);
+
+      // Confirmed PDF dialog writes landscape PDF
+      fireEvent.click(screen.getByRole("button", { name: "Export PDF" }));
+      expect(await screen.findByRole("status")).toHaveTextContent(
+        /Exported "Page 1" as landscape PDF to Sales_Page_1\.pdf/i,
+      );
+      expect(
+        calls.some(
+          (c) =>
+            c.cmd === "export_page_pdf" &&
+            c.args.path === "/tmp/Sales_Page_1.pdf" &&
+            c.args.title === "Sales — Page 1" &&
+            c.args.imageBase64 === "data:image/jpeg;base64,/9j/TEST",
+        ),
+      ).toBe(true);
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      HTMLCanvasElement.prototype.toDataURL = origToDataURL;
+    }
+  });
 });

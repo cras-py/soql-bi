@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { BarChartVisual } from "./BarChartVisual";
 import { KpiCardVisual } from "./KpiCardVisual";
 import { MatrixVisual } from "./MatrixVisual";
@@ -22,6 +22,8 @@ import {
   isCrossFilterValidForVisual,
   isVisualFilterActive,
 } from "../lib/visualFields";
+import type { VisualSnapshotSource } from "../lib/pageSnapshotCompositor";
+import { captureEChartsDataUrl } from "../lib/useECharts";
 
 interface VisualCardProps {
   reportId: string;
@@ -43,6 +45,7 @@ interface VisualCardProps {
   onExportCsv?: (visual: Visual) => void;
   onExportXlsx?: (visual: Visual) => void;
   exporting?: boolean;
+  snapshotSourcesRef?: MutableRefObject<Map<string, VisualSnapshotSource>>;
 }
 
 const COL_SPAN_CLASS: Record<number, string> = {
@@ -96,7 +99,9 @@ export function VisualCard({
   onExportCsv,
   onExportXlsx,
   exporting = false,
+  snapshotSourcesRef,
 }: VisualCardProps) {
+  const cardRef = useRef<HTMLElement | null>(null);
   const rawSiblingFilters = pageFilters.filter(
     (f) => f.sourceVisualId !== visual.id,
   );
@@ -167,6 +172,20 @@ export function VisualCard({
     siblingFilters,
   ]);
 
+  useEffect(() => {
+    if (!snapshotSourcesRef) return;
+    const registry = snapshotSourcesRef.current;
+    registry.set(visual.id, {
+      visual,
+      data,
+      error,
+      getChartDataUrl: () => captureEChartsDataUrl(cardRef.current),
+    });
+    return () => {
+      registry.delete(visual.id);
+    };
+  }, [snapshotSourcesRef, visual, data, error]);
+
   const spanClass = COL_SPAN_CLASS[visual.layout.colSpan] ?? COL_SPAN_CLASS[6];
   const rowSpanClass = visual.layout.rowSpan >= 2 ? "row-span-2" : "row-span-1";
   const kindMeta = getVisualKindMeta(visual.config.kind);
@@ -186,6 +205,7 @@ export function VisualCard({
 
   return (
     <article
+      ref={cardRef}
       onClick={() => onSelect(visual.id)}
       data-selected={selected ? "true" : "false"}
       className={`${spanClass} ${rowSpanClass} flex h-full cursor-pointer flex-col overflow-hidden rounded-xl border bg-slate-900/60 transition ${
