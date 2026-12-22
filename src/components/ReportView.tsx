@@ -3,21 +3,28 @@ import { DataFieldsPane } from "./DataFieldsPane";
 import { PageSlicerBar } from "./PageSlicerBar";
 import { VisualCard } from "./VisualCard";
 import { VisualInspectorPane } from "./VisualInspectorPane";
-import type {
-  CrossFilter,
-  DatasetSummary,
-  FieldRef,
-  GridLayout,
-  Measure,
-  PageSlicer,
-  Report,
-  SchemaDriftWarning,
-  SlicerInput,
-  Visual,
-  VisualConfig,
-  VisualFilter,
-  VisualInput,
-  VisualKind,
+import {
+  DEFAULT_MAX_ROWS,
+  exportPageXlsx,
+  exportVisualCsv,
+  exportVisualXlsx,
+  pickExportCsvPath,
+  pickExportXlsxPath,
+  type CrossFilter,
+  type DatasetSummary,
+  type ExportResult,
+  type FieldRef,
+  type GridLayout,
+  type Measure,
+  type PageSlicer,
+  type Report,
+  type SchemaDriftWarning,
+  type SlicerInput,
+  type Visual,
+  type VisualConfig,
+  type VisualFilter,
+  type VisualInput,
+  type VisualKind,
 } from "../lib/ipc";
 import { isSlicerSelectionActive } from "../lib/slicerPresets";
 import {
@@ -84,6 +91,14 @@ interface ReportViewProps {
   onEditMeasure?: (measure: Measure) => void;
 }
 
+function sanitizeExportFileName(raw: string, ext: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  return `${cleaned || "Export"}.${ext}`;
+}
+
 export function ReportView({
   reports,
   datasets,
@@ -117,6 +132,8 @@ export function ReportView({
   const [activeWell, setActiveWell] = useState<ActiveWell>("dimension");
   const [newReportName, setNewReportName] = useState("Sales Overview");
   const [error, setError] = useState<string | null>(null);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
   const [localFiltersByKey, setLocalFiltersByKey] = useState<
     Record<string, CrossFilter[]>
   >({});
@@ -485,6 +502,101 @@ export function ReportView({
     }
   };
 
+  const runExport = async (
+    task: (reportId: string, pageId: string) => Promise<{
+      result: ExportResult;
+      formatNotice: (fileLabel: string, result: ExportResult) => string;
+    } | null>,
+  ) => {
+    if (!activeReport || !activePage || exporting) return;
+    setError(null);
+    setExportNotice(null);
+    setExporting(true);
+    try {
+      const outcome = await task(activeReport.id, activePage.id);
+      if (!outcome) return;
+      const { result, formatNotice } = outcome;
+      const fileLabel = result.path.split(/[\\/]/).pop() ?? result.path;
+      setExportNotice(formatNotice(fileLabel, result));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleExportVisual = async (
+    visual: Visual,
+    format: "csv" | "xlsx",
+  ) => {
+    const rowCap = DEFAULT_MAX_ROWS.toLocaleString();
+    await runExport(async (reportId, pageId) => {
+      const defaultName = sanitizeExportFileName(visual.title, format);
+      const path =
+        format === "csv"
+          ? await pickExportCsvPath(defaultName)
+          : await pickExportXlsxPath(defaultName);
+      if (!path) return null;
+
+      const filtersForVisual = activePageFilters.filter(
+        (f) => f.sourceVisualId !== visual.id,
+      );
+      const result =
+        format === "csv"
+          ? await exportVisualCsv(
+              reportId,
+              pageId,
+              visual.id,
+              path,
+              filtersForVisual,
+            )
+          : await exportVisualXlsx(
+              reportId,
+              pageId,
+              visual.id,
+              path,
+              filtersForVisual,
+            );
+      return {
+        result,
+        formatNotice: (fileLabel, res) => {
+          const truncNote = res.truncated ? ` (capped at ${rowCap} rows)` : "";
+          return `Exported ${res.rowsExported.toLocaleString()} rows from "${visual.title}" to ${fileLabel}${truncNote}.`;
+        },
+      };
+    });
+  };
+
+  const handleExportPageXlsx = async () => {
+    if (!activeReport || !activePage) return;
+    const defaultName = sanitizeExportFileName(
+      `${activeReport.name}_${activePage.name}`,
+      "xlsx",
+    );
+    const rowCap = DEFAULT_MAX_ROWS.toLocaleString();
+    await runExport(async (reportId, pageId) => {
+      const path = await pickExportXlsxPath(defaultName);
+      if (!path) return null;
+      const result = await exportPageXlsx(
+        reportId,
+        pageId,
+        path,
+        activePageFilters,
+      );
+      return {
+        result,
+        formatNotice: (fileLabel, res) => {
+          const truncNote = res.truncated
+            ? ` (some Table Visuals capped at ${rowCap} rows)`
+            : "";
+          return `Exported ${res.rowsExported.toLocaleString()} rows across ${res.sheetCount} ${
+            res.sheetCount === 1 ? "worksheet" : "worksheets"
+          } to ${fileLabel}${truncNote}.`;
+        },
+      };
+    });
+  };
+
   if (!activeReport) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-4 p-8 text-center">
@@ -617,6 +729,16 @@ export function ReportView({
           >
             + Table Visual
           </button>
+          <button
+            type="button"
+            disabled={
+              exporting || !activePage || activePage.visuals.length === 0
+            }
+            onClick={() => void handleExportPageXlsx()}
+            className="rounded-md border border-emerald-500/50 bg-emerald-500/15 px-2.5 py-1.5 font-medium text-emerald-200 hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Export Page (.xlsx)
+          </button>
         </div>
       </div>
 
@@ -657,6 +779,23 @@ export function ReportView({
                   })
                 }
               />
+            )}
+
+            {exportNotice && (
+              <div
+                role="status"
+                className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200"
+              >
+                <span>{exportNotice}</span>
+                <button
+                  type="button"
+                  aria-label="Dismiss export notice"
+                  onClick={() => setExportNotice(null)}
+                  className="rounded px-1.5 py-0.5 text-emerald-200 hover:bg-emerald-500/20"
+                >
+                  ×
+                </button>
+              </div>
             )}
 
             {activePageFilters.length > 0 && (
@@ -792,6 +931,9 @@ export function ReportView({
                       }
                       onDelete={(vid) => void handleDeleteVisual(vid)}
                       onToggleCrossFilter={handleToggleCrossFilter}
+                      onExportCsv={(v) => void handleExportVisual(v, "csv")}
+                      onExportXlsx={(v) => void handleExportVisual(v, "xlsx")}
+                      exporting={exporting}
                     />
                   ))}
                 </div>

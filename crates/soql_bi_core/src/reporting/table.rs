@@ -10,14 +10,18 @@ use crate::{CoreError, DatasetColumn, DatasetSummary};
 use super::query::{format_field_label, QueryContext};
 use super::types::{FieldRef, SortDirection, VisualData, VisualTableColumn};
 
+pub(crate) enum TableRowWindow {
+    Paged { page_size: usize, offset: usize },
+    ExportCap { max_rows: usize },
+}
+
 pub(super) fn execute_table_visual(
     ctx: &QueryContext<'_>,
     columns: &[FieldRef],
     sort_by: Option<&FieldRef>,
     sort_direction: SortDirection,
-    page_size: usize,
+    window: TableRowWindow,
     show_totals: bool,
-    offset: usize,
 ) -> Result<VisualData, CoreError> {
     let valid_columns: Vec<&FieldRef> = columns.iter().filter(|f| f.is_non_empty()).collect();
     if valid_columns.is_empty() {
@@ -26,7 +30,10 @@ pub(super) fn execute_table_visual(
         });
     }
 
-    let limit = page_size.clamp(1, 500);
+    let (limit, offset) = match window {
+        TableRowWindow::Paged { page_size, offset } => (page_size.clamp(1, 500), offset),
+        TableRowWindow::ExportCap { max_rows } => (max_rows.max(1), 0),
+    };
     let active_sort = sort_by.filter(|f| f.is_non_empty());
 
     // Resolve all referenced columns before joining so schema drift produces clear errors.

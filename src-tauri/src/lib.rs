@@ -6,11 +6,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use soql_bi_core::{
     discover_sf_orgs as core_discover_sf_orgs, fetch_query_data, fetch_queryable_sobjects,
     fetch_refresh_batch, fetch_sobject_schema, CrossFilter, DataModelSnapshot, DatasetPreview,
-    DatasetSummary, DerivedTableSaveResult, DiscoveredSfOrg, EngineHealth, FieldRef, Measure,
-    MeasureValidationResult, OrgConnection, Page, PageSlicer, QueryDefinition, QueryRequest,
-    QuerySaveResult, RefreshAllOutcome, Relationship, RelationshipInput, Report, SObjectSchema,
-    SObjectSummary, SaveDerivedTableInput, SaveMeasureInput, SaveQueryInput, SlicerInput,
-    SlicerMode, SlicerOptions, SystemSfCliRunner, Visual, VisualData, VisualInput,
+    DatasetSummary, DerivedTableSaveResult, DiscoveredSfOrg, EngineHealth, ExportResult, FieldRef,
+    Measure, MeasureValidationResult, OrgConnection, Page, PageSlicer, QueryDefinition,
+    QueryRequest, QuerySaveResult, RefreshAllOutcome, Relationship, RelationshipInput, Report,
+    SObjectSchema, SObjectSummary, SaveDerivedTableInput, SaveMeasureInput, SaveQueryInput,
+    SlicerInput, SlicerMode, SlicerOptions, SystemSfCliRunner, Visual, VisualData, VisualInput,
     WorkbookFileStatus, WorkbookOpenResult, WorkbookSession, DEFAULT_REFRESH_CONCURRENCY,
 };
 use tauri::{AppHandle, Emitter, State};
@@ -701,6 +701,92 @@ async fn pick_export_template_path(
 }
 
 #[tauri::command]
+async fn pick_export_csv_path(
+    app: AppHandle,
+    default_name: Option<String>,
+) -> Result<Option<String>, String> {
+    pick_save_path_with_extension(app, "CSV File", "csv", "Visual.csv", default_name).await
+}
+
+#[tauri::command]
+async fn pick_export_xlsx_path(
+    app: AppHandle,
+    default_name: Option<String>,
+) -> Result<Option<String>, String> {
+    pick_save_path_with_extension(app, "Excel Workbook", "xlsx", "Export.xlsx", default_name).await
+}
+
+async fn run_blocking_session<T, F>(
+    state: &State<'_, AppState>,
+    task_label: &'static str,
+    f: F,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&WorkbookSession) -> Result<T, soql_bi_core::CoreError> + Send + 'static,
+{
+    let session = Arc::clone(&state.session);
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = session
+            .lock()
+            .map_err(|_| "workbook session lock poisoned".to_string())?;
+        f(&guard).map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("{task_label} task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn export_visual_csv(
+    state: State<'_, AppState>,
+    report_id: String,
+    page_id: String,
+    visual_id: String,
+    filters: Option<Vec<CrossFilter>>,
+    path: String,
+) -> Result<ExportResult, String> {
+    let active_filters = filters.unwrap_or_default();
+    let target = PathBuf::from(path);
+    run_blocking_session(&state, "export CSV", move |session| {
+        session.export_visual_csv(&report_id, &page_id, &visual_id, &active_filters, &target)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn export_visual_xlsx(
+    state: State<'_, AppState>,
+    report_id: String,
+    page_id: String,
+    visual_id: String,
+    filters: Option<Vec<CrossFilter>>,
+    path: String,
+) -> Result<ExportResult, String> {
+    let active_filters = filters.unwrap_or_default();
+    let target = PathBuf::from(path);
+    run_blocking_session(&state, "export Excel", move |session| {
+        session.export_visual_xlsx(&report_id, &page_id, &visual_id, &active_filters, &target)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn export_page_xlsx(
+    state: State<'_, AppState>,
+    report_id: String,
+    page_id: String,
+    filters: Option<Vec<CrossFilter>>,
+    path: String,
+) -> Result<ExportResult, String> {
+    let active_filters = filters.unwrap_or_default();
+    let target = PathBuf::from(path);
+    run_blocking_session(&state, "export Page Excel", move |session| {
+        session.export_page_xlsx(&report_id, &page_id, &active_filters, &target)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn pick_open_workbook_path(app: AppHandle) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let picked = app
@@ -805,9 +891,14 @@ pub fn run() {
             get_workbook_status,
             pick_save_workbook_path,
             pick_export_template_path,
+            pick_export_csv_path,
+            pick_export_xlsx_path,
             pick_open_workbook_path,
             save_workbook,
             export_template,
+            export_visual_csv,
+            export_visual_xlsx,
+            export_page_xlsx,
             open_workbook,
             get_data_model_snapshot,
             create_query,

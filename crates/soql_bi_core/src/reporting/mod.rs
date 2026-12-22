@@ -35,7 +35,14 @@ pub use types::{
 
 use query::QueryContext;
 use series::{SeriesQueryParams, SeriesRenderAs};
+use table::TableRowWindow;
 use types::VisualConfigView;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum TableQueryMode {
+    Paged { offset: usize },
+    ExportCap { max_rows: usize },
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn execute_visual_query(
@@ -47,6 +54,31 @@ pub fn execute_visual_query(
     slicers: &[PageSlicer],
     filters: &[CrossFilter],
     offset: usize,
+) -> Result<VisualData, CoreError> {
+    execute_visual_query_with_mode(
+        conn,
+        visual,
+        datasets,
+        relationships,
+        measures,
+        slicers,
+        filters,
+        TableQueryMode::Paged { offset },
+    )
+}
+
+/// Executes a Visual query with explicit `TableQueryMode` so CSV / `.xlsx` exports can stream
+/// unpaginated Table rows up to `MAX_EXPORT_ROWS` while interactive previews remain paged.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_visual_query_with_mode(
+    conn: &Connection,
+    visual: &Visual,
+    datasets: &HashMap<String, DatasetTableRef<'_>>,
+    relationships: &[Relationship],
+    measures: &[Measure],
+    slicers: &[PageSlicer],
+    filters: &[CrossFilter],
+    table_mode: TableQueryMode,
 ) -> Result<VisualData, CoreError> {
     let mut combined_filters: Vec<FilterSpec> =
         Vec::with_capacity(slicers.len() + filters.len() + visual.filters.len());
@@ -80,15 +112,13 @@ pub fn execute_visual_query(
             sort_direction,
             page_size,
             show_totals,
-        } => table::execute_table_visual(
-            &ctx,
-            columns,
-            sort_by,
-            sort_direction,
-            page_size,
-            show_totals,
-            offset,
-        ),
+        } => {
+            let window = match table_mode {
+                TableQueryMode::Paged { offset } => TableRowWindow::Paged { page_size, offset },
+                TableQueryMode::ExportCap { max_rows } => TableRowWindow::ExportCap { max_rows },
+            };
+            table::execute_table_visual(&ctx, columns, sort_by, sort_direction, window, show_totals)
+        }
         VisualConfigView::BarChart {
             dimension,
             value_field,

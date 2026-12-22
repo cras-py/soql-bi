@@ -35,6 +35,13 @@ export interface WorkbookFileStatus {
   name: string;
 }
 
+export interface ExportResult {
+  path: string;
+  rowsExported: number;
+  sheetCount: number;
+  truncated: boolean;
+}
+
 export interface WorkbookOpenResult {
   status: WorkbookFileStatus;
   isTemplate?: boolean;
@@ -919,6 +926,68 @@ export async function queryVisual(
     visualId,
     filters,
     offset,
+  });
+}
+
+export async function pickExportCsvPath(
+  defaultName?: string | null,
+): Promise<string | null> {
+  return invoke<string | null>("pick_export_csv_path", {
+    defaultName: defaultName ?? null,
+  });
+}
+
+export async function pickExportXlsxPath(
+  defaultName?: string | null,
+): Promise<string | null> {
+  return invoke<string | null>("pick_export_xlsx_path", {
+    defaultName: defaultName ?? null,
+  });
+}
+
+export async function exportVisualCsv(
+  reportId: string,
+  pageId: string,
+  visualId: string,
+  path: string,
+  filters: CrossFilter[] = [],
+): Promise<ExportResult> {
+  return invoke<ExportResult>("export_visual_csv", {
+    reportId,
+    pageId,
+    visualId,
+    filters,
+    path,
+  });
+}
+
+export async function exportVisualXlsx(
+  reportId: string,
+  pageId: string,
+  visualId: string,
+  path: string,
+  filters: CrossFilter[] = [],
+): Promise<ExportResult> {
+  return invoke<ExportResult>("export_visual_xlsx", {
+    reportId,
+    pageId,
+    visualId,
+    filters,
+    path,
+  });
+}
+
+export async function exportPageXlsx(
+  reportId: string,
+  pageId: string,
+  path: string,
+  filters: CrossFilter[] = [],
+): Promise<ExportResult> {
+  return invoke<ExportResult>("export_page_xlsx", {
+    reportId,
+    pageId,
+    filters,
+    path,
   });
 }
 

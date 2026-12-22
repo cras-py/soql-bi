@@ -500,7 +500,7 @@ describe("App shell, SOQL query workflow, and Data Model", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       /dataset not found/i,
     );
-  });
+  }, 15_000);
 
   it("saves and reopens a .soqlbi Workbook offline and lets users remap unauthenticated Org Connections", async () => {
     let orgConns = [

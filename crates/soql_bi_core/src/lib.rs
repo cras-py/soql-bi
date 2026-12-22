@@ -10,6 +10,7 @@ use thiserror::Error;
 pub mod data_model;
 pub mod derived_tables;
 pub mod duckdb_loader;
+pub mod export;
 pub mod join_planner;
 pub mod measures;
 pub mod reporting;
@@ -25,6 +26,7 @@ pub use data_model::{
     MAX_REFRESH_CONCURRENCY, SOFT_QUERY_LIMIT,
 };
 pub use derived_tables::{DerivedTableDefinition, DerivedTableSaveResult, SaveDerivedTableInput};
+pub use export::{sanitize_xlsx_sheet_name, ExportResult, MAX_EXPORT_ROWS};
 pub use join_planner::{FilterPredicate, FilterSpec};
 pub use measures::{Measure, MeasureValidationResult, SaveMeasureInput};
 pub use reporting::{
@@ -145,6 +147,9 @@ pub enum CoreError {
 
     #[error("Slicer not found: {0}")]
     SlicerNotFound(String),
+
+    #[error("export error: {0}")]
+    Export(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1717,6 +1722,78 @@ impl WorkbookSession {
             &page.slicers,
             filters,
             offset,
+        )
+    }
+
+    fn build_visual_export_table(
+        &self,
+        report_id: &str,
+        page_id: &str,
+        visual_id: &str,
+        filters: &[CrossFilter],
+    ) -> Result<export::ExportTable, CoreError> {
+        let page = self.find_page(report_id, page_id)?;
+        let visual = page
+            .visuals
+            .iter()
+            .find(|v| v.id == visual_id)
+            .ok_or_else(|| CoreError::VisualNotFound(visual_id.to_string()))?;
+
+        let dataset_refs = self.dataset_table_refs();
+        let all_measures = self.list_measures();
+        export::build_visual_export_table(
+            &self.conn,
+            visual,
+            &dataset_refs,
+            &self.relationships,
+            &all_measures,
+            &page.slicers,
+            filters,
+        )
+    }
+
+    pub fn export_visual_csv(
+        &self,
+        report_id: &str,
+        page_id: &str,
+        visual_id: &str,
+        filters: &[CrossFilter],
+        path: &Path,
+    ) -> Result<ExportResult, CoreError> {
+        let table = self.build_visual_export_table(report_id, page_id, visual_id, filters)?;
+        export::write_table_to_csv(&table, path)
+    }
+
+    pub fn export_visual_xlsx(
+        &self,
+        report_id: &str,
+        page_id: &str,
+        visual_id: &str,
+        filters: &[CrossFilter],
+        path: &Path,
+    ) -> Result<ExportResult, CoreError> {
+        let table = self.build_visual_export_table(report_id, page_id, visual_id, filters)?;
+        export::write_tables_to_xlsx(&[table], path)
+    }
+
+    pub fn export_page_xlsx(
+        &self,
+        report_id: &str,
+        page_id: &str,
+        filters: &[CrossFilter],
+        path: &Path,
+    ) -> Result<ExportResult, CoreError> {
+        let page = self.find_page(report_id, page_id)?;
+        let dataset_refs = self.dataset_table_refs();
+        let all_measures = self.list_measures();
+        export::export_page_to_xlsx(
+            &self.conn,
+            page,
+            &dataset_refs,
+            &self.relationships,
+            &all_measures,
+            filters,
+            path,
         )
     }
 

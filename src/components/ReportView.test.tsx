@@ -1528,4 +1528,256 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
     rerender(renderView());
     expect(screen.queryByText(/^\d+ Visual Filters?$/)).toBeNull();
   });
+
+  it("exports Visual data to CSV/XLSX and Page data to multi-worksheet XLSX via Tauri IPC", async () => {
+    const exportCalls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+    invokeMock.mockImplementation(async (cmd, args) => {
+      exportCalls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "query_visual") {
+        return {
+          kind: "kpiCard",
+          valueLabel: "SUM(Amount)",
+          value: 4200,
+          recordCount: 4,
+          format: "currency",
+          decimals: 0,
+          prefix: null,
+          suffix: null,
+          appliedFilterCount: 0,
+        };
+      }
+      if (cmd === "pick_export_csv_path") return "/tmp/Pipeline_KPI.csv";
+      if (cmd === "pick_export_xlsx_path") return "/tmp/Sales_Page_1.xlsx";
+      if (cmd === "export_visual_csv") {
+        return {
+          path: "/tmp/Pipeline_KPI.csv",
+          rowsExported: 1,
+          sheetCount: 1,
+          truncated: false,
+        };
+      }
+      if (cmd === "export_visual_xlsx") {
+        return {
+          path: "/tmp/Sales_Page_1.xlsx",
+          rowsExported: 1,
+          sheetCount: 1,
+          truncated: false,
+        };
+      }
+      if (cmd === "export_page_xlsx") {
+        return {
+          path: "/tmp/Sales_Page_1.xlsx",
+          rowsExported: 12,
+          sheetCount: 2,
+          truncated: false,
+        };
+      }
+      throw new Error(`unexpected cmd: ${cmd}`);
+    });
+
+    const reports: Report[] = [
+      {
+        id: "rep-exp",
+        name: "Sales",
+        pages: [
+          {
+            id: "page-exp",
+            name: "Page 1",
+            visuals: [
+              {
+                id: "vis-kpi",
+                title: "Pipeline KPI",
+                layout: { colSpan: 6, rowSpan: 1 },
+                config: {
+                  kind: "kpiCard",
+                  valueField: { datasetId: "ds-acc", column: "Name" },
+                  measureId: null,
+                  aggregation: "count",
+                  format: "number",
+                  decimals: 0,
+                  prefix: null,
+                  suffix: null,
+                },
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    render(
+      <ReportView
+        reports={reports}
+        datasets={SAMPLE_DATASETS}
+        dataVersion={1}
+        onCreateReport={vi.fn()}
+        onDeleteReport={vi.fn()}
+        onCreatePage={vi.fn()}
+        onDeletePage={vi.fn()}
+        onSaveVisual={vi.fn()}
+        onDeleteVisual={vi.fn()}
+        onReorderVisuals={vi.fn()}
+      />,
+    );
+
+    const csvBtn = await screen.findByRole("button", {
+      name: "Export Pipeline KPI to CSV",
+    });
+    await waitFor(() => expect(csvBtn).not.toBeDisabled());
+    fireEvent.click(csvBtn);
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      /Exported 1 rows from "Pipeline KPI" to Pipeline_KPI\.csv/i,
+    );
+    expect(
+      exportCalls.some(
+        (c) =>
+          c.cmd === "export_visual_csv" &&
+          c.args.visualId === "vis-kpi" &&
+          c.args.path === "/tmp/Pipeline_KPI.csv",
+      ),
+    ).toBe(true);
+
+    // Single-Visual Excel export
+    fireEvent.click(
+      screen.getByRole("button", { name: "Export Pipeline KPI to Excel" }),
+    );
+    await waitFor(() =>
+      expect(
+        exportCalls.some(
+          (c) =>
+            c.cmd === "export_visual_xlsx" &&
+            c.args.visualId === "vis-kpi" &&
+            c.args.path === "/tmp/Sales_Page_1.xlsx",
+        ),
+      ).toBe(true),
+    );
+
+    // Multi-worksheet Page Excel export
+    fireEvent.click(screen.getByRole("button", { name: "Export Page (.xlsx)" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      /Exported 12 rows across 2 worksheets to Sales_Page_1\.xlsx/i,
+    );
+    expect(
+      exportCalls.some(
+        (c) =>
+          c.cmd === "export_page_xlsx" &&
+          c.args.pageId === "page-exp" &&
+          c.args.path === "/tmp/Sales_Page_1.xlsx",
+      ),
+    ).toBe(true);
+  });
+
+  it("handles cancelled export dialog, forwards active cross-filters, and surfaces export errors", async () => {
+    const exportCalls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+    let csvPickCount = 0;
+    invokeMock.mockImplementation(async (cmd, args) => {
+      exportCalls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "query_visual") {
+        return {
+          kind: "kpiCard",
+          valueLabel: "SUM(Amount)",
+          value: 4200,
+          recordCount: 4,
+          format: "currency",
+          decimals: 0,
+          prefix: null,
+          suffix: null,
+          appliedFilterCount: 1,
+        };
+      }
+      if (cmd === "pick_export_csv_path") {
+        csvPickCount += 1;
+        return csvPickCount === 1 ? null : "/tmp/Pipeline_KPI.csv";
+      }
+      if (cmd === "export_visual_csv") {
+        throw new Error("export error: permission denied");
+      }
+      throw new Error(`unexpected cmd: ${cmd}`);
+    });
+
+    const reports: Report[] = [
+      {
+        id: "rep-exp",
+        name: "Sales",
+        pages: [
+          {
+            id: "page-exp",
+            name: "Page 1",
+            visuals: [
+              {
+                id: "vis-kpi",
+                title: "Pipeline KPI",
+                layout: { colSpan: 6, rowSpan: 1 },
+                config: {
+                  kind: "kpiCard",
+                  valueField: { datasetId: "ds-acc", column: "Name" },
+                  measureId: null,
+                  aggregation: "count",
+                  format: "number",
+                  decimals: 0,
+                  prefix: null,
+                  suffix: null,
+                },
+              },
+              {
+                id: "vis-other",
+                title: "Account Breakdown",
+                layout: { colSpan: 6, rowSpan: 1 },
+                config: {
+                  kind: "barChart",
+                  dimension: { datasetId: "ds-acc", column: "Name" },
+                  valueField: { datasetId: "ds-acc", column: "Name" },
+                  measureId: null,
+                  aggregation: "count",
+                  sortDirection: "desc",
+                  limit: 25,
+                },
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    const activeFilter = {
+      sourceVisualId: "vis-other",
+      field: { datasetId: "ds-acc", column: "Name" },
+      value: "Acme",
+    };
+
+    render(
+      <ReportView
+        reports={reports}
+        datasets={SAMPLE_DATASETS}
+        dataVersion={1}
+        pageFiltersByKey={{ "rep-exp:page-exp": [activeFilter] }}
+        onCreateReport={vi.fn()}
+        onDeleteReport={vi.fn()}
+        onCreatePage={vi.fn()}
+        onDeletePage={vi.fn()}
+        onSaveVisual={vi.fn()}
+        onDeleteVisual={vi.fn()}
+        onReorderVisuals={vi.fn()}
+      />,
+    );
+
+    const csvBtn = await screen.findByRole("button", {
+      name: "Export Pipeline KPI to CSV",
+    });
+    await waitFor(() => expect(csvBtn).not.toBeDisabled());
+
+    // First click: user cancels file dialog -> no export_visual_csv IPC call
+    fireEvent.click(csvBtn);
+    await waitFor(() => expect(csvPickCount).toBe(1));
+    expect(exportCalls.some((c) => c.cmd === "export_visual_csv")).toBe(false);
+
+    // Second click: dialog returns a path, export fails -> alert banner shown & cross-filter forwarded
+    fireEvent.click(csvBtn);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /permission denied/i,
+    );
+    const failedCall = exportCalls.find((c) => c.cmd === "export_visual_csv");
+    expect(failedCall?.args.filters).toEqual([activeFilter]);
+  });
 });

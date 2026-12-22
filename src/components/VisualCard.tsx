@@ -40,6 +40,9 @@ interface VisualCardProps {
   onSortTable: (visual: Visual, field: FieldRef) => void;
   onDelete: (visualId: string) => void;
   onToggleCrossFilter: (filter: CrossFilter) => void;
+  onExportCsv?: (visual: Visual) => void;
+  onExportXlsx?: (visual: Visual) => void;
+  exporting?: boolean;
 }
 
 const COL_SPAN_CLASS: Record<number, string> = {
@@ -90,6 +93,9 @@ export function VisualCard({
   onSortTable,
   onDelete,
   onToggleCrossFilter,
+  onExportCsv,
+  onExportXlsx,
+  exporting = false,
 }: VisualCardProps) {
   const rawSiblingFilters = pageFilters.filter(
     (f) => f.sourceVisualId !== visual.id,
@@ -222,6 +228,36 @@ export function VisualCard({
         </div>
 
         <div className="flex shrink-0 items-center gap-1 text-[11px]">
+          {onExportCsv && (
+            <button
+              type="button"
+              title={`Export ${visual.title} to CSV`}
+              aria-label={`Export ${visual.title} to CSV`}
+              disabled={exporting || !data || data.kind === "incomplete"}
+              onClick={(e) => {
+                e.stopPropagation();
+                onExportCsv(visual);
+              }}
+              className="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] font-medium text-slate-300 hover:border-sky-500/60 hover:bg-slate-800 hover:text-sky-200 disabled:cursor-not-allowed disabled:opacity-30"
+            >
+              CSV
+            </button>
+          )}
+          {onExportXlsx && (
+            <button
+              type="button"
+              title={`Export ${visual.title} to Excel`}
+              aria-label={`Export ${visual.title} to Excel`}
+              disabled={exporting || !data || data.kind === "incomplete"}
+              onClick={(e) => {
+                e.stopPropagation();
+                onExportXlsx(visual);
+              }}
+              className="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] font-medium text-slate-300 hover:border-emerald-500/60 hover:bg-slate-800 hover:text-emerald-200 disabled:cursor-not-allowed disabled:opacity-30"
+            >
+              XLSX
+            </button>
+          )}
           <button
             type="button"
             title="Move left"
