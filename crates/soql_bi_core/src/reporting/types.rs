@@ -166,7 +166,7 @@ pub enum NumberFormat {
 pub struct GridLayout {
     /// Width in a 12-column snap grid (clamped to 3..=12).
     pub col_span: u8,
-    /// Height in grid rows (clamped to 1..=2).
+    /// Height in grid rows (clamped to 1..=3).
     pub row_span: u8,
 }
 
@@ -183,7 +183,7 @@ impl GridLayout {
     pub fn normalized(self) -> Self {
         Self {
             col_span: self.col_span.clamp(3, 12),
-            row_span: self.row_span.clamp(1, 2),
+            row_span: self.row_span.clamp(1, 3),
         }
     }
 }

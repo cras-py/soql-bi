@@ -9,10 +9,11 @@ use soql_bi_core::{
     CrossFilter, DataModelSnapshot, DatasetPreview, DatasetSummary, DerivedTableSaveResult,
     DiscoveredSfOrg, EngineHealth, ExportResult, FieldRef, Measure, MeasureValidationResult,
     OrgConnection, Page, PageSlicer, PageSnapshotExportResult, QueryDefinition, QueryRequest,
-    QuerySaveResult, RefreshAllOutcome, Relationship, RelationshipInput, Report, SObjectSchema,
-    SObjectSummary, SaveDerivedTableInput, SaveMeasureInput, SaveQueryInput, SlicerInput,
-    SlicerMode, SlicerOptions, SystemSfCliRunner, Visual, VisualData, VisualInput,
-    WorkbookFileStatus, WorkbookOpenResult, WorkbookSession, DEFAULT_REFRESH_CONCURRENCY,
+    QuerySaveResult, RefreshAllOutcome, Relationship, RelationshipInput, Report,
+    ReportHistoryState, ReportHistoryStep, SObjectSchema, SObjectSummary, SaveDerivedTableInput,
+    SaveMeasureInput, SaveQueryInput, SlicerInput, SlicerMode, SlicerOptions, SystemSfCliRunner,
+    Visual, VisualData, VisualInput, WorkbookFileStatus, WorkbookOpenResult, WorkbookSession,
+    DEFAULT_REFRESH_CONCURRENCY,
 };
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
@@ -397,6 +398,18 @@ fn validate_measure(
 }
 
 #[tauri::command]
+fn rename_report(
+    state: State<'_, AppState>,
+    report_id: String,
+    name: String,
+) -> Result<Report, String> {
+    state
+        .lock_session()?
+        .rename_report(&report_id, name)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 fn create_page(
     state: State<'_, AppState>,
     report_id: String,
@@ -405,6 +418,31 @@ fn create_page(
     state
         .lock_session()?
         .create_page(&report_id, name)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn rename_page(
+    state: State<'_, AppState>,
+    report_id: String,
+    page_id: String,
+    name: String,
+) -> Result<Page, String> {
+    state
+        .lock_session()?
+        .rename_page(&report_id, &page_id, name)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn reorder_pages(
+    state: State<'_, AppState>,
+    report_id: String,
+    page_ids: Vec<String>,
+) -> Result<Report, String> {
+    state
+        .lock_session()?
+        .reorder_pages(&report_id, page_ids)
         .map_err(|err| err.to_string())
 }
 
@@ -430,6 +468,19 @@ fn save_visual(
     state
         .lock_session()?
         .save_visual(&report_id, &page_id, visual)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn duplicate_visual(
+    state: State<'_, AppState>,
+    report_id: String,
+    page_id: String,
+    visual_id: String,
+) -> Result<Visual, String> {
+    state
+        .lock_session()?
+        .duplicate_visual(&report_id, &page_id, &visual_id)
         .map_err(|err| err.to_string())
 }
 
@@ -494,6 +545,27 @@ fn clear_page_slicers(
     state
         .lock_session()?
         .clear_page_slicers(&report_id, &page_id)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn get_report_history_state(state: State<'_, AppState>) -> Result<ReportHistoryState, String> {
+    Ok(state.lock_session()?.report_history_state())
+}
+
+#[tauri::command]
+fn undo_report_change(state: State<'_, AppState>) -> Result<ReportHistoryStep, String> {
+    state
+        .lock_session()?
+        .undo_report_change()
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn redo_report_change(state: State<'_, AppState>) -> Result<ReportHistoryStep, String> {
+    state
+        .lock_session()?
+        .redo_report_change()
         .map_err(|err| err.to_string())
 }
 
@@ -971,15 +1043,22 @@ pub fn run() {
             validate_measure,
             list_reports,
             create_report,
+            rename_report,
             delete_report,
             create_page,
+            rename_page,
+            reorder_pages,
             delete_page,
             save_visual,
+            duplicate_visual,
             delete_visual,
             reorder_visuals,
             save_slicer,
             delete_slicer,
             clear_page_slicers,
+            get_report_history_state,
+            undo_report_change,
+            redo_report_change,
             query_slicer_options,
             query_field_options,
             query_visual,

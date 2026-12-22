@@ -525,4 +525,78 @@ describe("Page Slicer Bar and SlicerControl UI", () => {
       screen.getByRole("status", { name: "Visual schema drift warnings" }),
     ).toHaveTextContent(/LegacyIndustry/);
   });
+
+  it("supports renaming a Slicer and switching its mode between Range and Category", async () => {
+    invokeMock.mockImplementation(async (cmd) => {
+      if (cmd === "query_visual") {
+        return { kind: "incomplete", message: "Empty" };
+      }
+      if (cmd === "query_slicer_options") {
+        return { kind: "numericRange", min: 50, max: 500, hasNull: false };
+      }
+      throw new Error(`unexpected cmd: ${cmd}`);
+    });
+
+    const onSaveSlicer = vi.fn().mockResolvedValue(undefined);
+    const amountSlicer: PageSlicer = {
+      id: "s-amt",
+      title: "Amount",
+      field: { datasetId: "ds-opp", column: "Amount" },
+      mode: "numericRange",
+      selection: { kind: "numericRange", min: 100, max: 400 },
+    };
+
+    render(
+      <ReportView
+        reports={[makeReport([amountSlicer])]}
+        datasets={DATASETS}
+        dataVersion={1}
+        onCreateReport={vi.fn()}
+        onDeleteReport={vi.fn()}
+        onCreatePage={vi.fn()}
+        onDeletePage={vi.fn()}
+        onSaveVisual={vi.fn()}
+        onDeleteVisual={vi.fn()}
+        onReorderVisuals={vi.fn()}
+        onSaveSlicer={onSaveSlicer}
+        onDeleteSlicer={vi.fn()}
+        onClearPageSlicers={vi.fn()}
+      />,
+    );
+
+    // Open Amount Slicer popover
+    fireEvent.click(
+      screen.getByRole("button", { name: /Amount Slicer: 100/i }),
+    );
+    const titleInput = await screen.findByLabelText("Slicer title");
+    fireEvent.change(titleInput, { target: { value: "Deal Size" } });
+    fireEvent.keyDown(titleInput, { key: "Enter" });
+
+    await waitFor(() =>
+      expect(onSaveSlicer).toHaveBeenCalledWith(
+        "rep-1",
+        "page-1",
+        expect.objectContaining({
+          id: "s-amt",
+          title: "Deal Size",
+          mode: "numericRange",
+          selection: { kind: "numericRange", min: 100, max: 400 },
+        }),
+      ),
+    );
+
+    // Switch mode from Range to Category (clears incompatible numeric selection)
+    fireEvent.click(screen.getByRole("button", { name: "Category" }));
+    await waitFor(() =>
+      expect(onSaveSlicer).toHaveBeenCalledWith(
+        "rep-1",
+        "page-1",
+        expect.objectContaining({
+          id: "s-amt",
+          mode: "categorical",
+          selection: null,
+        }),
+      ),
+    );
+  });
 });

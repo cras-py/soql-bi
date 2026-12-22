@@ -468,6 +468,18 @@ export interface Report {
   pages: Page[];
 }
 
+export interface ReportHistoryState {
+  canUndo: boolean;
+  canRedo: boolean;
+  undoDepth: number;
+  redoDepth: number;
+}
+
+export interface ReportHistoryStep {
+  reports: Report[];
+  history: ReportHistoryState;
+}
+
 export interface VisualTableColumn {
   datasetId: string;
   datasetName: string;
@@ -825,6 +837,13 @@ export async function createReport(name: string): Promise<Report> {
   return invoke<Report>("create_report", { name });
 }
 
+export async function renameReport(
+  reportId: string,
+  name: string,
+): Promise<Report> {
+  return invoke<Report>("rename_report", { reportId, name });
+}
+
 export async function deleteReport(reportId: string): Promise<void> {
   return invoke<void>("delete_report", { reportId });
 }
@@ -834,6 +853,21 @@ export async function createPage(
   name: string,
 ): Promise<Page> {
   return invoke<Page>("create_page", { reportId, name });
+}
+
+export async function renamePage(
+  reportId: string,
+  pageId: string,
+  name: string,
+): Promise<Page> {
+  return invoke<Page>("rename_page", { reportId, pageId, name });
+}
+
+export async function reorderPages(
+  reportId: string,
+  pageIds: string[],
+): Promise<Report> {
+  return invoke<Report>("reorder_pages", { reportId, pageIds });
 }
 
 export async function deletePage(
@@ -849,6 +883,14 @@ export async function saveVisual(
   visual: VisualInput,
 ): Promise<Visual> {
   return invoke<Visual>("save_visual", { reportId, pageId, visual });
+}
+
+export async function duplicateVisual(
+  reportId: string,
+  pageId: string,
+  visualId: string,
+): Promise<Visual> {
+  return invoke<Visual>("duplicate_visual", { reportId, pageId, visualId });
 }
 
 export async function deleteVisual(
@@ -888,6 +930,18 @@ export async function clearPageSlicers(
   pageId: string,
 ): Promise<Page> {
   return invoke<Page>("clear_page_slicers", { reportId, pageId });
+}
+
+export async function getReportHistoryState(): Promise<ReportHistoryState> {
+  return invoke<ReportHistoryState>("get_report_history_state");
+}
+
+export async function undoReportChange(): Promise<ReportHistoryStep> {
+  return invoke<ReportHistoryStep>("undo_report_change");
+}
+
+export async function redoReportChange(): Promise<ReportHistoryStep> {
+  return invoke<ReportHistoryStep>("redo_report_change");
 }
 
 export async function querySlicerOptions(

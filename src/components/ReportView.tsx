@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { DataFieldsPane } from "./DataFieldsPane";
 import { PageSlicerBar } from "./PageSlicerBar";
 import { VisualCard } from "./VisualCard";
@@ -19,8 +19,10 @@ import {
   type FieldRef,
   type GridLayout,
   type Measure,
+  type Page,
   type PageSlicer,
   type Report,
+  type ReportHistoryState,
   type SchemaDriftWarning,
   type SlicerInput,
   type Visual,
@@ -54,6 +56,7 @@ import {
 
 interface ReportViewProps {
   reports: Report[];
+  reportHistory?: ReportHistoryState;
   datasets: DatasetSummary[];
   measures?: Measure[];
   warnings?: SchemaDriftWarning[];
@@ -65,13 +68,25 @@ interface ReportViewProps {
     ) => Record<string, CrossFilter[]>,
   ) => void;
   onCreateReport: (name: string) => Promise<Report>;
+  onRenameReport?: (reportId: string, name: string) => Promise<Report>;
   onDeleteReport: (reportId: string) => Promise<void>;
   onCreatePage: (reportId: string, name: string) => Promise<string>;
+  onRenamePage?: (
+    reportId: string,
+    pageId: string,
+    name: string,
+  ) => Promise<Page>;
+  onReorderPages?: (reportId: string, pageIds: string[]) => Promise<void>;
   onDeletePage: (reportId: string, pageId: string) => Promise<void>;
   onSaveVisual: (
     reportId: string,
     pageId: string,
     visual: VisualInput,
+  ) => Promise<Visual>;
+  onDuplicateVisual?: (
+    reportId: string,
+    pageId: string,
+    visualId: string,
   ) => Promise<Visual>;
   onDeleteVisual: (
     reportId: string,
@@ -94,8 +109,18 @@ interface ReportViewProps {
     slicerId: string,
   ) => Promise<void>;
   onClearPageSlicers?: (reportId: string, pageId: string) => Promise<void>;
+  onUndoReport?: () => Promise<void>;
+  onRedoReport?: () => Promise<void>;
   onNewMeasure?: (datasetId?: string) => void;
   onEditMeasure?: (measure: Measure) => void;
+}
+
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  return Boolean(target.closest(".cm-editor"));
 }
 
 function sanitizeExportFileName(raw: string, ext: string): string {
@@ -112,6 +137,7 @@ function extractFileName(filePath: string): string {
 
 export function ReportView({
   reports,
+  reportHistory,
   datasets,
   measures = [],
   warnings = [],
@@ -119,15 +145,21 @@ export function ReportView({
   pageFiltersByKey: controlledFilters,
   onChangePageFilters,
   onCreateReport,
+  onRenameReport,
   onDeleteReport,
   onCreatePage,
+  onRenamePage,
+  onReorderPages,
   onDeletePage,
   onSaveVisual,
+  onDuplicateVisual,
   onDeleteVisual,
   onReorderVisuals,
   onSaveSlicer,
   onDeleteSlicer,
   onClearPageSlicers,
+  onUndoReport,
+  onRedoReport,
   onNewMeasure,
   onEditMeasure,
 }: ReportViewProps) {
@@ -142,6 +174,15 @@ export function ReportView({
   );
   const [activeWell, setActiveWell] = useState<ActiveWell>("dimension");
   const [newReportName, setNewReportName] = useState("Sales Overview");
+  const [renamingReportId, setRenamingReportId] = useState<string | null>(null);
+  const [reportNameDraft, setReportNameDraft] = useState("");
+  const reportRenameSettledRef = useRef(false);
+  const [renamingPageId, setRenamingPageId] = useState<string | null>(null);
+  const [pageNameDraft, setPageNameDraft] = useState("");
+  const pageRenameSettledRef = useRef(false);
+  const [dragVisualIdx, setDragVisualIdx] = useState<number | null>(null);
+  const [dropVisualIdx, setDropVisualIdx] = useState<number | null>(null);
+  const [dragPageIdx, setDragPageIdx] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [exportingKind, setExportingKind] = useState<
@@ -230,6 +271,50 @@ export function ReportView({
     }
   }, [selectedVisual?.id, selectedVisual?.config.kind]);
 
+  const runGuarded = useCallback(async (action: () => Promise<void>) => {
+    setError(null);
+    try {
+      await action();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  // Report-level Undo/Redo shortcuts (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl+Y)
+  // while skipping editable inputs, CodeMirror editors, and open modal dialogs.
+  useEffect(() => {
+    if (!onUndoReport && !onRedoReport) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat) return;
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      if (isEditableKeyboardTarget(event.target)) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      const key = event.key.toLowerCase();
+      if (key === "z" && !event.shiftKey) {
+        if (onUndoReport && reportHistory?.canUndo) {
+          event.preventDefault();
+          void runGuarded(() => onUndoReport());
+        }
+      } else if (
+        (key === "z" && event.shiftKey) ||
+        (key === "y" && !event.shiftKey && event.ctrlKey && !event.metaKey)
+      ) {
+        if (onRedoReport && reportHistory?.canRedo) {
+          event.preventDefault();
+          void runGuarded(() => onRedoReport());
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    onUndoReport,
+    onRedoReport,
+    reportHistory?.canUndo,
+    reportHistory?.canRedo,
+    runGuarded,
+  ]);
+
   const visualWarnings = warnings.filter(
     (w) => w.targetKind === "visual" || w.targetKind === "slicer",
   );
@@ -253,15 +338,6 @@ export function ReportView({
       setSelectedPageId(activePage.id);
     }
   }, [activeReport, activePage, selectedReportId, selectedPageId]);
-
-  const runGuarded = async (action: () => Promise<void>) => {
-    setError(null);
-    try {
-      await action();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
 
   const handleCreateReport = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -290,6 +366,28 @@ export function ReportView({
     });
   };
 
+  const handleStartRenameReport = (report: Report) => {
+    reportRenameSettledRef.current = false;
+    setRenamingReportId(report.id);
+    setReportNameDraft(report.name);
+  };
+
+  const handleCancelRenameReport = () => {
+    reportRenameSettledRef.current = true;
+    setRenamingReportId(null);
+  };
+
+  const handleCommitRenameReport = async (report: Report) => {
+    if (reportRenameSettledRef.current) return;
+    reportRenameSettledRef.current = true;
+    const clean = reportNameDraft.trim();
+    setRenamingReportId(null);
+    if (!clean || clean === report.name || !onRenameReport) return;
+    await runGuarded(async () => {
+      await onRenameReport(report.id, clean);
+    });
+  };
+
   const handleAddPage = async () => {
     if (!activeReport) return;
     await runGuarded(async () => {
@@ -299,6 +397,49 @@ export function ReportView({
       );
       setSelectedPageId(pageId);
       setSelectedVisualId(null);
+    });
+  };
+
+  const handleStartRenamePage = (page: Page) => {
+    pageRenameSettledRef.current = false;
+    setRenamingPageId(page.id);
+    setPageNameDraft(page.name);
+  };
+
+  const handleCancelRenamePage = () => {
+    pageRenameSettledRef.current = true;
+    setRenamingPageId(null);
+  };
+
+  const handleCommitRenamePage = async (page: Page) => {
+    if (pageRenameSettledRef.current) return;
+    pageRenameSettledRef.current = true;
+    const clean = pageNameDraft.trim();
+    setRenamingPageId(null);
+    if (!activeReport || !clean || clean === page.name || !onRenamePage) return;
+    await runGuarded(async () => {
+      await onRenamePage(activeReport.id, page.id, clean);
+    });
+  };
+
+  const handleMovePage = async (fromIdx: number, toIdx: number) => {
+    if (!activeReport || !onReorderPages) return;
+    const ids = activeReport.pages.map((p) => p.id);
+    if (toIdx < 0 || toIdx >= ids.length || fromIdx === toIdx) return;
+    const [moved] = ids.splice(fromIdx, 1);
+    ids.splice(toIdx, 0, moved);
+    await runGuarded(() => onReorderPages(activeReport.id, ids));
+  };
+
+  const handleDuplicateVisual = async (visualId: string) => {
+    if (!activeReport || !activePage || !onDuplicateVisual) return;
+    await runGuarded(async () => {
+      const copy = await onDuplicateVisual(
+        activeReport.id,
+        activePage.id,
+        visualId,
+      );
+      setSelectedVisualId(copy.id);
     });
   };
 
@@ -690,6 +831,39 @@ export function ReportView({
             Create Report
           </button>
         </form>
+        {(onUndoReport || onRedoReport) &&
+          (reportHistory?.canUndo || reportHistory?.canRedo) && (
+            <div
+              role="group"
+              aria-label="Report history"
+              className="flex items-center gap-2 text-xs"
+            >
+              <button
+                type="button"
+                aria-label="Undo"
+                title="Undo (Ctrl/Cmd+Z)"
+                disabled={!onUndoReport || !reportHistory?.canUndo}
+                onClick={() => {
+                  if (onUndoReport) void runGuarded(() => onUndoReport());
+                }}
+                className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                ↶ Undo
+              </button>
+              <button
+                type="button"
+                aria-label="Redo"
+                title="Redo (Ctrl/Cmd+Shift+Z)"
+                disabled={!onRedoReport || !reportHistory?.canRedo}
+                onClick={() => {
+                  if (onRedoReport) void runGuarded(() => onRedoReport());
+                }}
+                className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                ↷ Redo
+              </button>
+            </div>
+          )}
         {error && (
           <p role="alert" className="text-xs text-rose-300">
             {error}
@@ -709,25 +883,98 @@ export function ReportView({
             aria-label="Reports"
             className="flex items-center gap-1 rounded-md border border-slate-800 bg-slate-950/70 p-0.5"
           >
-            {reports.map((r) => (
-              <button
-                key={r.id}
-                type="button"
-                onClick={() => {
-                  setSelectedReportId(r.id);
-                  setSelectedPageId(r.pages[0]?.id ?? "");
-                  setSelectedVisualId(r.pages[0]?.visuals[0]?.id ?? null);
-                }}
-                className={`rounded px-2.5 py-1 font-medium transition ${
-                  r.id === activeReport.id
-                    ? "bg-sky-600 text-white"
-                    : "text-slate-300 hover:bg-slate-800"
-                }`}
-              >
-                {r.name}
-              </button>
-            ))}
+            {reports.map((r) => {
+              const isSelected = r.id === activeReport.id;
+              if (renamingReportId === r.id) {
+                return (
+                  <input
+                    key={r.id}
+                    type="text"
+                    autoFocus
+                    aria-label="Rename Report"
+                    value={reportNameDraft}
+                    onChange={(e) => setReportNameDraft(e.target.value)}
+                    onBlur={() => void handleCommitRenameReport(r)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleCommitRenameReport(r);
+                      } else if (e.key === "Escape") {
+                        handleCancelRenameReport();
+                      }
+                    }}
+                    className="w-36 rounded border border-sky-500 bg-slate-950 px-2 py-0.5 text-xs font-medium text-slate-100 focus:outline-none"
+                  />
+                );
+              }
+              return (
+                <div key={r.id} className="inline-flex items-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedReportId(r.id);
+                      setSelectedPageId(r.pages[0]?.id ?? "");
+                      setSelectedVisualId(r.pages[0]?.visuals[0]?.id ?? null);
+                    }}
+                    onDoubleClick={() => {
+                      if (onRenameReport) handleStartRenameReport(r);
+                    }}
+                    className={`rounded px-2.5 py-1 font-medium transition ${
+                      isSelected
+                        ? "bg-sky-600 text-white"
+                        : "text-slate-300 hover:bg-slate-800"
+                    }`}
+                  >
+                    {r.name}
+                  </button>
+                  {isSelected && onRenameReport && (
+                    <button
+                      type="button"
+                      title={`Rename Report ${r.name}`}
+                      aria-label={`Rename Report ${r.name}`}
+                      onClick={() => handleStartRenameReport(r)}
+                      className="ml-0.5 rounded px-1.5 py-1 text-[11px] text-slate-400 hover:bg-slate-800 hover:text-sky-200"
+                    >
+                      ✎
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
+
+          {(onUndoReport || onRedoReport) && (
+            <div
+              role="group"
+              aria-label="Report history"
+              className="flex items-center gap-1"
+            >
+              <button
+                type="button"
+                aria-label="Undo"
+                title="Undo (Ctrl/Cmd+Z)"
+                disabled={!onUndoReport || !reportHistory?.canUndo}
+                onClick={() => {
+                  if (onUndoReport) void runGuarded(() => onUndoReport());
+                }}
+                className="rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-slate-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                ↶ Undo
+              </button>
+              <button
+                type="button"
+                aria-label="Redo"
+                title="Redo (Ctrl/Cmd+Shift+Z)"
+                disabled={!onRedoReport || !reportHistory?.canRedo}
+                onClick={() => {
+                  if (onRedoReport) void runGuarded(() => onRedoReport());
+                }}
+                className="rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-slate-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                ↷ Redo
+              </button>
+            </div>
+          )}
 
           <form
             onSubmit={handleCreateReport}
@@ -1013,12 +1260,43 @@ export function ReportView({
                       onSortTable={(v, field) =>
                         void handleSortTableVisual(v, field)
                       }
+                      onDuplicate={
+                        onDuplicateVisual
+                          ? (vid) => void handleDuplicateVisual(vid)
+                          : undefined
+                      }
                       onDelete={(vid) => void handleDeleteVisual(vid)}
                       onToggleCrossFilter={handleToggleCrossFilter}
                       onExportCsv={(v) => void handleExportVisual(v, "csv")}
                       onExportXlsx={(v) => void handleExportVisual(v, "xlsx")}
                       exporting={exporting}
                       snapshotSourcesRef={snapshotSourcesRef}
+                      dragging={dragVisualIdx === idx}
+                      isVisualDragActive={dragVisualIdx !== null}
+                      dropTarget={
+                        dropVisualIdx === idx &&
+                        dragVisualIdx !== null &&
+                        dragVisualIdx !== idx
+                      }
+                      onDragStartVisual={(from) => {
+                        setDragVisualIdx(from);
+                        setDropVisualIdx(from);
+                      }}
+                      onDragOverVisual={(over) => {
+                        if (dragVisualIdx !== null) setDropVisualIdx(over);
+                      }}
+                      onDropVisual={(target) => {
+                        const from = dragVisualIdx;
+                        setDragVisualIdx(null);
+                        setDropVisualIdx(null);
+                        if (from !== null && from !== target) {
+                          void handleMoveVisual(from, target);
+                        }
+                      }}
+                      onDragEndVisual={() => {
+                        setDragVisualIdx(null);
+                        setDropVisualIdx(null);
+                      }}
                     />
                   ))}
                 </div>
@@ -1028,27 +1306,110 @@ export function ReportView({
 
           {/* Report Page Strip */}
           <footer className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-t border-slate-800 bg-slate-900/60 px-4 py-2 text-xs">
-            {activeReport.pages.map((page) => {
+            {activeReport.pages.map((page, pageIdx) => {
               const isSelected = page.id === activePage?.id;
               return (
                 <div
                   key={page.id}
+                  draggable={
+                    Boolean(onReorderPages) &&
+                    activeReport.pages.length > 1 &&
+                    renamingPageId !== page.id
+                  }
+                  onDragStart={(e) => {
+                    if (!onReorderPages) return;
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", page.id);
+                    setDragPageIdx(pageIdx);
+                  }}
+                  onDragOver={(e) => {
+                    if (dragPageIdx === null || !onReorderPages) return;
+                    e.preventDefault();
+                  }}
+                  onDrop={(e) => {
+                    if (dragPageIdx === null || !onReorderPages) return;
+                    e.preventDefault();
+                    const from = dragPageIdx;
+                    setDragPageIdx(null);
+                    if (from !== pageIdx) {
+                      void handleMovePage(from, pageIdx);
+                    }
+                  }}
+                  onDragEnd={() => setDragPageIdx(null)}
                   className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 ${
                     isSelected
                       ? "border-sky-500/60 bg-sky-500/15 text-sky-200"
                       : "border-slate-800 bg-slate-950/60 text-slate-300 hover:border-slate-700"
                   }`}
                 >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedPageId(page.id);
-                      setSelectedVisualId(page.visuals[0]?.id ?? null);
-                    }}
-                    className="font-medium"
-                  >
-                    {page.name}
-                  </button>
+                  {renamingPageId === page.id ? (
+                    <input
+                      type="text"
+                      autoFocus
+                      aria-label="Rename Page"
+                      value={pageNameDraft}
+                      onChange={(e) => setPageNameDraft(e.target.value)}
+                      onBlur={() => void handleCommitRenamePage(page)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void handleCommitRenamePage(page);
+                        } else if (e.key === "Escape") {
+                          handleCancelRenamePage();
+                        }
+                      }}
+                      className="w-28 rounded border border-sky-500 bg-slate-950 px-1.5 py-0 text-xs font-medium text-slate-100 focus:outline-none"
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedPageId(page.id);
+                        setSelectedVisualId(page.visuals[0]?.id ?? null);
+                      }}
+                      onDoubleClick={() => {
+                        if (onRenamePage) handleStartRenamePage(page);
+                      }}
+                      className="font-medium"
+                    >
+                      {page.name}
+                    </button>
+                  )}
+                  {isSelected && onRenamePage && renamingPageId !== page.id && (
+                    <button
+                      type="button"
+                      title={`Rename Page ${page.name}`}
+                      aria-label={`Rename Page ${page.name}`}
+                      onClick={() => handleStartRenamePage(page)}
+                      className="text-[10px] text-slate-400 hover:text-sky-200"
+                    >
+                      ✎
+                    </button>
+                  )}
+                  {activeReport.pages.length > 1 && onReorderPages && (
+                    <>
+                      <button
+                        type="button"
+                        title={`Move Page ${page.name} left`}
+                        aria-label={`Move Page ${page.name} left`}
+                        disabled={pageIdx === 0}
+                        onClick={() => void handleMovePage(pageIdx, pageIdx - 1)}
+                        className="text-[10px] text-slate-400 hover:text-slate-100 disabled:opacity-30"
+                      >
+                        ←
+                      </button>
+                      <button
+                        type="button"
+                        title={`Move Page ${page.name} right`}
+                        aria-label={`Move Page ${page.name} right`}
+                        disabled={pageIdx === activeReport.pages.length - 1}
+                        onClick={() => void handleMovePage(pageIdx, pageIdx + 1)}
+                        className="text-[10px] text-slate-400 hover:text-slate-100 disabled:opacity-30"
+                      >
+                        →
+                      </button>
+                    </>
+                  )}
                   {activeReport.pages.length > 1 && (
                     <button
                       type="button"
@@ -1057,7 +1418,7 @@ export function ReportView({
                       onClick={() =>
                         void handleDeletePage(activeReport.id, page.id)
                       }
-                      className="ml-1 text-slate-400 hover:text-rose-300"
+                      className="ml-0.5 text-slate-400 hover:text-rose-300"
                     >
                       ×
                     </button>

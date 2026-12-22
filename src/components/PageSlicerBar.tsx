@@ -142,6 +142,7 @@ export function PageSlicerBar({
               dataVersion={dataVersion}
               broken={brokenSlicerIds.has(slicer.id)}
               fieldLabel={`${meta.datasetName}.${meta.columnName}`}
+              fieldDuckDbType={meta.duckdbType ?? ""}
               onSaveSlicer={onSaveSlicer}
               onDeleteSlicer={onDeleteSlicer}
             />

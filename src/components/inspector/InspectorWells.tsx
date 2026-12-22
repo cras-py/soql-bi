@@ -804,8 +804,8 @@ export function LayoutControls({
           </button>
         ))}
       </div>
-      <div className="grid grid-cols-2 gap-1">
-        {[1, 2].map((rows) => (
+      <div className="grid grid-cols-3 gap-1">
+        {[1, 2, 3].map((rows) => (
           <button
             key={rows}
             type="button"

@@ -48,6 +48,23 @@ pub use workbook::{
 };
 
 pub const DEFAULT_MAX_ROWS: usize = 150_000;
+pub const MAX_REPORT_UNDO_HISTORY: usize = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportHistoryState {
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub undo_depth: usize,
+    pub redo_depth: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportHistoryStep {
+    pub reports: Vec<Report>,
+    pub history: ReportHistoryState,
+}
 
 #[derive(Debug, Error)]
 pub enum CoreError {
@@ -344,6 +361,8 @@ pub struct WorkbookSession {
     pub(crate) dataset_order: Vec<String>,
     pub(crate) relationships: Vec<Relationship>,
     pub(crate) reports: Vec<Report>,
+    report_undo_stack: VecDeque<Vec<Report>>,
+    report_redo_stack: Vec<Vec<Report>>,
     pub(crate) current_workbook_path: Option<PathBuf>,
     sobjects_cache: HashMap<String, Vec<SObjectSummary>>,
     schema_cache: HashMap<(String, String), SObjectSchema>,
@@ -365,6 +384,8 @@ impl WorkbookSession {
             dataset_order: Vec::new(),
             relationships: Vec::new(),
             reports: Vec::new(),
+            report_undo_stack: VecDeque::new(),
+            report_redo_stack: Vec::new(),
             current_workbook_path: None,
             sobjects_cache: HashMap::new(),
             schema_cache: HashMap::new(),
@@ -1371,6 +1392,13 @@ impl WorkbookSession {
 
     // --- Reports, Pages & Visuals ---
 
+    fn find_report(&self, report_id: &str) -> Result<&Report, CoreError> {
+        self.reports
+            .iter()
+            .find(|r| r.id == report_id)
+            .ok_or_else(|| CoreError::ReportNotFound(report_id.to_string()))
+    }
+
     fn find_report_mut(&mut self, report_id: &str) -> Result<&mut Report, CoreError> {
         self.reports
             .iter_mut()
@@ -1397,6 +1425,48 @@ impl WorkbookSession {
             .ok_or_else(|| CoreError::PageNotFound(page_id.to_string()))
     }
 
+    fn push_report_undo_snapshot(&mut self) {
+        self.report_undo_stack.push_back(self.reports.clone());
+        while self.report_undo_stack.len() > MAX_REPORT_UNDO_HISTORY {
+            self.report_undo_stack.pop_front();
+        }
+        self.report_redo_stack.clear();
+    }
+
+    pub fn report_history_state(&self) -> ReportHistoryState {
+        ReportHistoryState {
+            can_undo: !self.report_undo_stack.is_empty(),
+            can_redo: !self.report_redo_stack.is_empty(),
+            undo_depth: self.report_undo_stack.len(),
+            redo_depth: self.report_redo_stack.len(),
+        }
+    }
+
+    pub fn undo_report_change(&mut self) -> Result<ReportHistoryStep, CoreError> {
+        if let Some(previous) = self.report_undo_stack.pop_back() {
+            let current = std::mem::replace(&mut self.reports, previous);
+            self.report_redo_stack.push(current);
+        }
+        Ok(ReportHistoryStep {
+            reports: self.reports.clone(),
+            history: self.report_history_state(),
+        })
+    }
+
+    pub fn redo_report_change(&mut self) -> Result<ReportHistoryStep, CoreError> {
+        if let Some(next) = self.report_redo_stack.pop() {
+            let current = std::mem::replace(&mut self.reports, next);
+            self.report_undo_stack.push_back(current);
+            while self.report_undo_stack.len() > MAX_REPORT_UNDO_HISTORY {
+                self.report_undo_stack.pop_front();
+            }
+        }
+        Ok(ReportHistoryStep {
+            reports: self.reports.clone(),
+            history: self.report_history_state(),
+        })
+    }
+
     pub fn list_reports(&self) -> Vec<Report> {
         self.reports.clone()
     }
@@ -1408,6 +1478,7 @@ impl WorkbookSession {
                 "Report name cannot be empty".into(),
             ));
         }
+        self.push_report_undo_snapshot();
         let report = Report {
             id: uuid::Uuid::new_v4().to_string(),
             name: clean,
@@ -1422,12 +1493,29 @@ impl WorkbookSession {
         Ok(report)
     }
 
+    pub fn rename_report(&mut self, report_id: &str, name: String) -> Result<Report, CoreError> {
+        let clean = name.trim().to_string();
+        if clean.is_empty() {
+            return Err(CoreError::InvalidReport(
+                "Report name cannot be empty".into(),
+            ));
+        }
+        let current = self.find_report(report_id)?;
+        if current.name == clean {
+            return Ok(current.clone());
+        }
+        self.push_report_undo_snapshot();
+        let report = self.find_report_mut(report_id)?;
+        report.name = clean;
+        Ok(report.clone())
+    }
+
     pub fn delete_report(&mut self, report_id: &str) -> Result<(), CoreError> {
-        let before = self.reports.len();
-        self.reports.retain(|r| r.id != report_id);
-        if self.reports.len() == before {
+        if !self.reports.iter().any(|r| r.id == report_id) {
             return Err(CoreError::ReportNotFound(report_id.to_string()));
         }
+        self.push_report_undo_snapshot();
+        self.reports.retain(|r| r.id != report_id);
         Ok(())
     }
 
@@ -1436,6 +1524,8 @@ impl WorkbookSession {
         if clean.is_empty() {
             return Err(CoreError::InvalidPage("Page name cannot be empty".into()));
         }
+        self.find_report(report_id)?;
+        self.push_report_undo_snapshot();
         let report = self.find_report_mut(report_id)?;
         let page = Page {
             id: uuid::Uuid::new_v4().to_string(),
@@ -1447,18 +1537,57 @@ impl WorkbookSession {
         Ok(page)
     }
 
-    pub fn delete_page(&mut self, report_id: &str, page_id: &str) -> Result<(), CoreError> {
+    pub fn rename_page(
+        &mut self,
+        report_id: &str,
+        page_id: &str,
+        name: String,
+    ) -> Result<Page, CoreError> {
+        let clean = name.trim().to_string();
+        if clean.is_empty() {
+            return Err(CoreError::InvalidPage("Page name cannot be empty".into()));
+        }
+        let current = self.find_page(report_id, page_id)?;
+        if current.name == clean {
+            return Ok(current.clone());
+        }
+        self.push_report_undo_snapshot();
+        let page = self.find_page_mut(report_id, page_id)?;
+        page.name = clean;
+        Ok(page.clone())
+    }
+
+    pub fn reorder_pages(
+        &mut self,
+        report_id: &str,
+        page_ids: Vec<String>,
+    ) -> Result<Report, CoreError> {
+        let report = self.find_report(report_id)?;
+        let current_ids: Vec<String> = report.pages.iter().map(|p| p.id.clone()).collect();
+        let next_order = compute_reordered_ids(&current_ids, &page_ids);
+        if next_order == current_ids {
+            return Ok(report.clone());
+        }
+
+        self.push_report_undo_snapshot();
         let report = self.find_report_mut(report_id)?;
+        reorder_vec_by_ids(&mut report.pages, next_order, |p| p.id.as_str());
+        Ok(report.clone())
+    }
+
+    pub fn delete_page(&mut self, report_id: &str, page_id: &str) -> Result<(), CoreError> {
+        let report = self.find_report(report_id)?;
         if report.pages.len() <= 1 {
             return Err(CoreError::InvalidPage(
                 "a Report must contain at least one Page".into(),
             ));
         }
-        let before = report.pages.len();
-        report.pages.retain(|p| p.id != page_id);
-        if report.pages.len() == before {
+        if !report.pages.iter().any(|p| p.id == page_id) {
             return Err(CoreError::PageNotFound(page_id.to_string()));
         }
+        self.push_report_undo_snapshot();
+        let report = self.find_report_mut(report_id)?;
+        report.pages.retain(|p| p.id != page_id);
         Ok(())
     }
 
@@ -1480,13 +1609,32 @@ impl WorkbookSession {
             Some(filters) => Some(reporting::validate_and_normalize_visual_filters(filters)?),
             None => None,
         };
-        let page = self.find_page_mut(report_id, page_id)?;
 
-        if let Some(existing_id) = input.id {
+        if let Some(ref existing_id) = input.id {
+            let page = self.find_page(report_id, page_id)?;
+            let existing = page
+                .visuals
+                .iter()
+                .find(|v| v.id == *existing_id)
+                .ok_or_else(|| CoreError::VisualNotFound(existing_id.clone()))?;
+            let filters_same = match &validated_filters {
+                Some(f) => existing.filters == *f,
+                None => true,
+            };
+            if existing.title == title
+                && existing.layout == layout
+                && existing.config == input.config
+                && filters_same
+            {
+                return Ok(existing.clone());
+            }
+
+            self.push_report_undo_snapshot();
+            let page = self.find_page_mut(report_id, page_id)?;
             let slot = page
                 .visuals
                 .iter_mut()
-                .find(|v| v.id == existing_id)
+                .find(|v| v.id == *existing_id)
                 .ok_or_else(|| CoreError::VisualNotFound(existing_id.clone()))?;
             slot.title = title;
             slot.layout = layout;
@@ -1497,6 +1645,9 @@ impl WorkbookSession {
             return Ok(slot.clone());
         }
 
+        self.find_page(report_id, page_id)?;
+        self.push_report_undo_snapshot();
+        let page = self.find_page_mut(report_id, page_id)?;
         let visual = Visual {
             id: uuid::Uuid::new_v4().to_string(),
             title,
@@ -1508,18 +1659,47 @@ impl WorkbookSession {
         Ok(visual)
     }
 
+    pub fn duplicate_visual(
+        &mut self,
+        report_id: &str,
+        page_id: &str,
+        visual_id: &str,
+    ) -> Result<Visual, CoreError> {
+        let (insert_idx, mut cloned) = {
+            let page = self.find_page(report_id, page_id)?;
+            let idx = page
+                .visuals
+                .iter()
+                .position(|v| v.id == visual_id)
+                .ok_or_else(|| CoreError::VisualNotFound(visual_id.to_string()))?;
+            (idx + 1, page.visuals[idx].clone())
+        };
+
+        cloned.id = uuid::Uuid::new_v4().to_string();
+        cloned.title = format!("{} (Copy)", cloned.title);
+        for filter in &mut cloned.filters {
+            filter.id = uuid::Uuid::new_v4().to_string();
+        }
+
+        self.push_report_undo_snapshot();
+        let page = self.find_page_mut(report_id, page_id)?;
+        page.visuals.insert(insert_idx, cloned.clone());
+        Ok(cloned)
+    }
+
     pub fn delete_visual(
         &mut self,
         report_id: &str,
         page_id: &str,
         visual_id: &str,
     ) -> Result<(), CoreError> {
-        let page = self.find_page_mut(report_id, page_id)?;
-        let before = page.visuals.len();
-        page.visuals.retain(|v| v.id != visual_id);
-        if page.visuals.len() == before {
+        let page = self.find_page(report_id, page_id)?;
+        if !page.visuals.iter().any(|v| v.id == visual_id) {
             return Err(CoreError::VisualNotFound(visual_id.to_string()));
         }
+        self.push_report_undo_snapshot();
+        let page = self.find_page_mut(report_id, page_id)?;
+        page.visuals.retain(|v| v.id != visual_id);
         Ok(())
     }
 
@@ -1529,20 +1709,16 @@ impl WorkbookSession {
         page_id: &str,
         visual_ids: Vec<String>,
     ) -> Result<Page, CoreError> {
-        let page = self.find_page_mut(report_id, page_id)?;
+        let page = self.find_page(report_id, page_id)?;
+        let current_ids: Vec<String> = page.visuals.iter().map(|v| v.id.clone()).collect();
+        let next_order = compute_reordered_ids(&current_ids, &visual_ids);
+        if next_order == current_ids {
+            return Ok(page.clone());
+        }
 
-        let mut by_id: HashMap<String, Visual> =
-            page.visuals.drain(..).map(|v| (v.id.clone(), v)).collect();
-        let mut reordered = Vec::with_capacity(by_id.len());
-        for id in visual_ids {
-            if let Some(v) = by_id.remove(&id) {
-                reordered.push(v);
-            }
-        }
-        for (_, v) in by_id {
-            reordered.push(v);
-        }
-        page.visuals = reordered;
+        self.push_report_undo_snapshot();
+        let page = self.find_page_mut(report_id, page_id)?;
+        reorder_vec_by_ids(&mut page.visuals, next_order, |v| v.id.as_str());
         Ok(page.clone())
     }
 
@@ -1552,23 +1728,29 @@ impl WorkbookSession {
         page_id: &str,
         input: SlicerInput,
     ) -> Result<PageSlicer, CoreError> {
-        // Allow clearing selection on an existing drifted Slicer without requiring its dropped column.
+        // Allow clearing selection or renaming on an existing drifted Slicer without requiring its dropped column.
         if let Some(ref existing_id) = input.id {
-            if input.selection.is_none() {
-                let trimmed_title = input.title.trim().to_string();
-                if trimmed_title.is_empty() {
-                    return Err(CoreError::InvalidSlicer(
-                        "Slicer title cannot be empty".into(),
-                    ));
-                }
-                let matches_existing_binding = self
-                    .find_page(report_id, page_id)?
-                    .slicers
-                    .iter()
-                    .find(|s| s.id == *existing_id)
-                    .map(|s| s.field.matches(&input.field) && s.mode == input.mode)
-                    .unwrap_or(false);
-                if matches_existing_binding {
+            let existing = self
+                .find_page(report_id, page_id)?
+                .slicers
+                .iter()
+                .find(|s| s.id == *existing_id)
+                .cloned();
+            if let Some(prev) = existing {
+                let is_clear_or_rename_only = prev.field.matches(&input.field)
+                    && prev.mode == input.mode
+                    && (input.selection.is_none() || prev.selection == input.selection);
+                if is_clear_or_rename_only {
+                    let trimmed_title = input.title.trim().to_string();
+                    if trimmed_title.is_empty() {
+                        return Err(CoreError::InvalidSlicer(
+                            "Slicer title cannot be empty".into(),
+                        ));
+                    }
+                    if prev.title == trimmed_title && prev.selection == input.selection {
+                        return Ok(prev);
+                    }
+                    self.push_report_undo_snapshot();
                     let page = self.find_page_mut(report_id, page_id)?;
                     let slot = page
                         .slicers
@@ -1576,7 +1758,7 @@ impl WorkbookSession {
                         .find(|s| s.id == *existing_id)
                         .ok_or_else(|| CoreError::SlicerNotFound(existing_id.clone()))?;
                     slot.title = trimmed_title;
-                    slot.selection = None;
+                    slot.selection = input.selection;
                     return Ok(slot.clone());
                 }
             }
@@ -1584,13 +1766,28 @@ impl WorkbookSession {
 
         let ds_map = self.dataset_summary_map();
         let (title, selection) = reporting::validate_slicer_input(&input, &ds_map)?;
-        let page = self.find_page_mut(report_id, page_id)?;
 
-        if let Some(existing_id) = input.id {
+        if let Some(ref existing_id) = input.id {
+            let page = self.find_page(report_id, page_id)?;
+            let prev = page
+                .slicers
+                .iter()
+                .find(|s| s.id == *existing_id)
+                .ok_or_else(|| CoreError::SlicerNotFound(existing_id.clone()))?;
+            if prev.title == title
+                && prev.field == input.field
+                && prev.mode == input.mode
+                && prev.selection == selection
+            {
+                return Ok(prev.clone());
+            }
+
+            self.push_report_undo_snapshot();
+            let page = self.find_page_mut(report_id, page_id)?;
             let slot = page
                 .slicers
                 .iter_mut()
-                .find(|s| s.id == existing_id)
+                .find(|s| s.id == *existing_id)
                 .ok_or_else(|| CoreError::SlicerNotFound(existing_id.clone()))?;
             slot.title = title;
             slot.field = input.field;
@@ -1599,6 +1796,9 @@ impl WorkbookSession {
             return Ok(slot.clone());
         }
 
+        self.find_page(report_id, page_id)?;
+        self.push_report_undo_snapshot();
+        let page = self.find_page_mut(report_id, page_id)?;
         let slicer = PageSlicer {
             id: uuid::Uuid::new_v4().to_string(),
             title,
@@ -1616,12 +1816,13 @@ impl WorkbookSession {
         page_id: &str,
         slicer_id: &str,
     ) -> Result<(), CoreError> {
-        let page = self.find_page_mut(report_id, page_id)?;
-        let before = page.slicers.len();
-        page.slicers.retain(|s| s.id != slicer_id);
-        if page.slicers.len() == before {
+        let page = self.find_page(report_id, page_id)?;
+        if !page.slicers.iter().any(|s| s.id == slicer_id) {
             return Err(CoreError::SlicerNotFound(slicer_id.to_string()));
         }
+        self.push_report_undo_snapshot();
+        let page = self.find_page_mut(report_id, page_id)?;
+        page.slicers.retain(|s| s.id != slicer_id);
         Ok(())
     }
 
@@ -1630,6 +1831,15 @@ impl WorkbookSession {
         report_id: &str,
         page_id: &str,
     ) -> Result<Page, CoreError> {
+        let has_any = self
+            .find_page(report_id, page_id)?
+            .slicers
+            .iter()
+            .any(|s| s.selection.is_some());
+        if !has_any {
+            return Ok(self.find_page(report_id, page_id)?.clone());
+        }
+        self.push_report_undo_snapshot();
         let page = self.find_page_mut(report_id, page_id)?;
         for slicer in &mut page.slicers {
             slicer.selection = None;
@@ -2047,4 +2257,33 @@ where
         dataset,
         describes,
     })
+}
+
+fn compute_reordered_ids(current_ids: &[String], requested_ids: &[String]) -> Vec<String> {
+    let mut remaining: Vec<String> = current_ids.to_vec();
+    let mut next_order: Vec<String> = Vec::with_capacity(current_ids.len());
+    for id in requested_ids {
+        if let Some(pos) = remaining.iter().position(|r| r == id) {
+            next_order.push(remaining.remove(pos));
+        }
+    }
+    next_order.extend(remaining);
+    next_order
+}
+
+fn reorder_vec_by_ids<T, F>(items: &mut Vec<T>, ordered_ids: Vec<String>, get_id: F)
+where
+    F: Fn(&T) -> &str,
+{
+    let mut by_id: HashMap<String, T> = items
+        .drain(..)
+        .map(|item| (get_id(&item).to_string(), item))
+        .collect();
+    let mut reordered = Vec::with_capacity(by_id.len());
+    for id in ordered_ids {
+        if let Some(item) = by_id.remove(&id) {
+            reordered.push(item);
+        }
+    }
+    items.extend(reordered);
 }

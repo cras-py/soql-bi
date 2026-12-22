@@ -3,6 +3,7 @@ import {
   querySlicerOptions,
   type PageSlicer,
   type SlicerInput,
+  type SlicerMode,
   type SlicerOptions,
   type SlicerSelection,
 } from "../lib/ipc";
@@ -10,10 +11,13 @@ import {
   computeRelativeDatePreset,
   formatSlicerSummary,
   getCategoricalSelectedCount,
+  isDateDuckDbType,
   isSlicerSelectionActive,
   RELATIVE_DATE_PRESETS,
+  slicerModeLabel,
   type RelativeDatePreset,
 } from "../lib/slicerPresets";
+import { isNumericDuckDbType } from "../lib/visualFields";
 
 interface SlicerControlProps {
   reportId: string;
@@ -23,6 +27,7 @@ interface SlicerControlProps {
   dataVersion: number;
   broken: boolean;
   fieldLabel: string;
+  fieldDuckDbType?: string;
   onSaveSlicer: (slicer: SlicerInput) => Promise<void>;
   onDeleteSlicer: (slicerId: string) => Promise<void>;
 }
@@ -39,11 +44,13 @@ export function SlicerControl({
   dataVersion,
   broken,
   fieldLabel,
+  fieldDuckDbType = "",
   onSaveSlicer,
   onDeleteSlicer,
 }: SlicerControlProps) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [titleDraft, setTitleDraft] = useState(slicer.title);
   const [options, setOptions] = useState<SlicerOptions | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -57,18 +64,22 @@ export function SlicerControl({
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const requestSeqRef = useRef(0);
+  const titleCommitInFlightRef = useRef(false);
+  const titleDraftRef = useRef(titleDraft);
+  titleDraftRef.current = titleDraft;
 
   const isActive = isSlicerSelectionActive(slicer.selection);
   const summary = formatSlicerSummary(slicer);
   const catSelectedCount = getCategoricalSelectedCount(slicer.selection);
 
-  // Reset search & error when popover closes so reopening starts clean
+  // Reset search, draft title & error when popover closes or slicer title updates
   useEffect(() => {
+    setTitleDraft(slicer.title);
     if (!open) {
       setSearch("");
       setError(null);
     }
-  }, [open]);
+  }, [open, slicer.title]);
 
   // Sync draft range inputs when opening or when slicer selection changes externally
   useEffect(() => {
@@ -89,7 +100,7 @@ export function SlicerControl({
     }
   }, [slicer.mode, slicer.selection, open]);
 
-  // Close on Escape or click outside
+  // Close on Escape or click outside (committing any pending title edit before unmount)
   useEffect(() => {
     if (!open) return;
     const handlePointerDown = (event: MouseEvent) => {
@@ -97,6 +108,21 @@ export function SlicerControl({
         containerRef.current &&
         !containerRef.current.contains(event.target as Node)
       ) {
+        const clean = titleDraftRef.current.trim();
+        if (clean && clean !== slicer.title && !titleCommitInFlightRef.current) {
+          titleCommitInFlightRef.current = true;
+          void onSaveSlicer({
+            id: slicer.id,
+            title: clean,
+            field: slicer.field,
+            mode: slicer.mode,
+            selection: slicer.selection,
+          })
+            .catch(() => {})
+            .finally(() => {
+              titleCommitInFlightRef.current = false;
+            });
+        }
         setOpen(false);
       }
     };
@@ -111,7 +137,7 @@ export function SlicerControl({
       document.removeEventListener("mousedown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [open]);
+  }, [open, onSaveSlicer, slicer]);
 
   // Fetch cascading domain options when popover is open
   useEffect(() => {
@@ -167,6 +193,68 @@ export function SlicerControl({
     } catch (err) {
       setError(errorMessage(err));
     } finally {
+      setSaving(false);
+    }
+  };
+
+  const availableModes: SlicerMode[] = (() => {
+    if (broken) return [slicer.mode];
+    if (isNumericDuckDbType(fieldDuckDbType)) {
+      return ["numericRange", "categorical"];
+    }
+    if (isDateDuckDbType(fieldDuckDbType)) {
+      return ["dateRange", "categorical"];
+    }
+    return ["categorical"];
+  })();
+
+  const handleCommitTitle = async () => {
+    if (titleCommitInFlightRef.current || saving) return;
+    const clean = titleDraft.trim();
+    if (!clean) {
+      setTitleDraft(slicer.title);
+      return;
+    }
+    if (clean === slicer.title) return;
+    titleCommitInFlightRef.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      await onSaveSlicer({
+        id: slicer.id,
+        title: clean,
+        field: slicer.field,
+        mode: slicer.mode,
+        selection: slicer.selection,
+      });
+    } catch (err) {
+      setError(errorMessage(err));
+      setTitleDraft(slicer.title);
+    } finally {
+      titleCommitInFlightRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  const handleSwitchMode = async (nextMode: SlicerMode) => {
+    if (nextMode === slicer.mode || saving || titleCommitInFlightRef.current) {
+      return;
+    }
+    titleCommitInFlightRef.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      await onSaveSlicer({
+        id: slicer.id,
+        title: titleDraft.trim() || slicer.title,
+        field: slicer.field,
+        mode: nextMode,
+        selection: null,
+      });
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      titleCommitInFlightRef.current = false;
       setSaving(false);
     }
   };
@@ -395,24 +483,75 @@ export function SlicerControl({
           aria-label={`${slicer.title} Slicer`}
           className="absolute left-0 top-full z-30 mt-1.5 w-72 rounded-xl border border-slate-700 bg-slate-900 p-3 text-xs text-slate-200 shadow-2xl"
         >
-          <div className="mb-2 flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
-            <div className="min-w-0">
-              <p className="truncate font-semibold text-slate-100">
-                {slicer.title}
-              </p>
-              <p className="truncate font-mono text-[10px] text-slate-400">
-                {fieldLabel}
-              </p>
+          <div className="mb-2 space-y-1.5 border-b border-slate-800 pb-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <input
+                  type="text"
+                  aria-label="Slicer title"
+                  value={titleDraft}
+                  disabled={saving}
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onBlur={() => void handleCommitTitle()}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleCommitTitle();
+                    } else if (e.key === "Escape") {
+                      e.stopPropagation();
+                      setTitleDraft(slicer.title);
+                    }
+                  }}
+                  className="w-full rounded border border-transparent bg-transparent px-1 py-0.5 text-xs font-semibold text-slate-100 hover:border-slate-700 focus:border-sky-500 focus:bg-slate-950 focus:outline-none"
+                />
+                <p className="truncate px-1 font-mono text-[10px] text-slate-400">
+                  {fieldLabel}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label={`Close ${slicer.title} Slicer`}
+                onClick={() => setOpen(false)}
+                className="rounded px-1.5 py-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+              >
+                ×
+              </button>
             </div>
-            <button
-              type="button"
-              aria-label={`Close ${slicer.title} Slicer`}
-              onClick={() => setOpen(false)}
-              className="rounded px-1.5 py-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-            >
-              ×
-            </button>
+            {availableModes.length > 1 && (
+              <div
+                role="group"
+                aria-label="Slicer mode"
+                className="flex items-center gap-1 px-1"
+              >
+                {availableModes.map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    disabled={saving}
+                    aria-pressed={slicer.mode === mode}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => void handleSwitchMode(mode)}
+                    className={`rounded px-2 py-0.5 text-[10px] font-medium transition ${
+                      slicer.mode === mode
+                        ? "bg-sky-600 text-white"
+                        : "border border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500"
+                    }`}
+                  >
+                    {slicerModeLabel(mode)}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
+
+          {error && (
+            <div
+              role="alert"
+              className="mb-2 rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1.5 text-[11px] text-rose-200"
+            >
+              {error}
+            </div>
+          )}
 
           {broken ? (
             <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] text-amber-200">
@@ -421,14 +560,6 @@ export function SlicerControl({
             </div>
           ) : (
             <>
-              {error && (
-                <div
-                  role="alert"
-                  className="mb-2 rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1.5 text-[11px] text-rose-200"
-                >
-                  {error}
-                </div>
-              )}
 
               {slicer.mode === "categorical" && (
                 <div className="space-y-2">

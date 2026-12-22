@@ -40,12 +40,20 @@ interface VisualCardProps {
   onMove: (fromIndex: number, toIndex: number) => void;
   onResize: (visual: Visual, nextLayout: GridLayout) => void;
   onSortTable: (visual: Visual, field: FieldRef) => void;
+  onDuplicate?: (visualId: string) => void;
   onDelete: (visualId: string) => void;
   onToggleCrossFilter: (filter: CrossFilter) => void;
   onExportCsv?: (visual: Visual) => void;
   onExportXlsx?: (visual: Visual) => void;
   exporting?: boolean;
   snapshotSourcesRef?: MutableRefObject<Map<string, VisualSnapshotSource>>;
+  dragging?: boolean;
+  dropTarget?: boolean;
+  isVisualDragActive?: boolean;
+  onDragStartVisual?: (index: number) => void;
+  onDragOverVisual?: (index: number) => void;
+  onDropVisual?: (index: number) => void;
+  onDragEndVisual?: () => void;
 }
 
 const COL_SPAN_CLASS: Record<number, string> = {
@@ -62,6 +70,13 @@ const COL_SPAN_CLASS: Record<number, string> = {
 };
 
 const WIDTH_CYCLE = [4, 6, 8, 12];
+const ROW_SPAN_CLASS: Record<number, string> = {
+  1: "row-span-1",
+  2: "row-span-2",
+  3: "row-span-3",
+};
+// Matches ReportView's `auto-rows-[20rem] gap-4` grid track (320px row + 16px gap).
+const GRID_ROW_STEP_PX = 336;
 
 function isSeriesVisualKind(kind: Visual["config"]["kind"]): kind is SeriesVisualKind {
   return (
@@ -94,14 +109,24 @@ export function VisualCard({
   onMove,
   onResize,
   onSortTable,
+  onDuplicate,
   onDelete,
   onToggleCrossFilter,
   onExportCsv,
   onExportXlsx,
   exporting = false,
   snapshotSourcesRef,
+  dragging = false,
+  dropTarget = false,
+  isVisualDragActive = false,
+  onDragStartVisual,
+  onDragOverVisual,
+  onDropVisual,
+  onDragEndVisual,
 }: VisualCardProps) {
   const cardRef = useRef<HTMLElement | null>(null);
+  const [resizeDraft, setResizeDraft] = useState<GridLayout | null>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
   const rawSiblingFilters = pageFilters.filter(
     (f) => f.sourceVisualId !== visual.id,
   );
@@ -186,8 +211,18 @@ export function VisualCard({
     };
   }, [snapshotSourcesRef, visual, data, error]);
 
-  const spanClass = COL_SPAN_CLASS[visual.layout.colSpan] ?? COL_SPAN_CLASS[6];
-  const rowSpanClass = visual.layout.rowSpan >= 2 ? "row-span-2" : "row-span-1";
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+      resizeCleanupRef.current = null;
+    };
+  }, []);
+
+  const effectiveLayout = resizeDraft ?? visual.layout;
+  const spanClass =
+    COL_SPAN_CLASS[effectiveLayout.colSpan] ?? COL_SPAN_CLASS[6];
+  const rowSpanClass =
+    ROW_SPAN_CLASS[effectiveLayout.rowSpan] ?? ROW_SPAN_CLASS[1];
   const kindMeta = getVisualKindMeta(visual.config.kind);
 
   const cycleWidth = (e: React.MouseEvent) => {
@@ -199,23 +234,128 @@ export function VisualCard({
 
   const toggleHeight = (e: React.MouseEvent) => {
     e.stopPropagation();
-    const nextRows = visual.layout.rowSpan >= 2 ? 1 : 2;
+    const nextRows = (visual.layout.rowSpan % 3) + 1;
     onResize(visual, { ...visual.layout, rowSpan: nextRows });
+  };
+
+  const startEdgeResize = (
+    axis: "col" | "row",
+    event: React.PointerEvent<HTMLDivElement>,
+  ) => {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    event.preventDefault();
+    resizeCleanupRef.current?.();
+
+    const activePointerId = event.pointerId;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const startCol = visual.layout.colSpan;
+    const startRow = visual.layout.rowSpan;
+    const gridEl = cardRef.current?.closest<HTMLElement>(
+      '[data-testid="page-grid"]',
+    );
+    const gridWidth = gridEl?.getBoundingClientRect().width ?? 0;
+    const colStepPx = gridWidth > 120 ? gridWidth / 12 : 96;
+
+    let latest: GridLayout = { colSpan: startCol, rowSpan: startRow };
+    setResizeDraft(latest);
+
+    const handleMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== activePointerId) return;
+      if (axis === "col") {
+        const deltaCols = Math.round((ev.clientX - startX) / colStepPx);
+        const nextCol = Math.min(12, Math.max(3, startCol + deltaCols));
+        if (nextCol !== latest.colSpan) {
+          latest = { ...latest, colSpan: nextCol };
+          setResizeDraft(latest);
+        }
+      } else {
+        const deltaRows = Math.round((ev.clientY - startY) / GRID_ROW_STEP_PX);
+        const nextRow = Math.min(3, Math.max(1, startRow + deltaRows));
+        if (nextRow !== latest.rowSpan) {
+          latest = { ...latest, rowSpan: nextRow };
+          setResizeDraft(latest);
+        }
+      }
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("pointercancel", handleCancel);
+      window.removeEventListener("blur", handleCancel);
+      resizeCleanupRef.current = null;
+    };
+
+    const handleUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== activePointerId) return;
+      cleanup();
+      setResizeDraft(null);
+      if (latest.colSpan !== startCol || latest.rowSpan !== startRow) {
+        onResize(visual, latest);
+      }
+    };
+
+    const handleCancel = () => {
+      cleanup();
+      setResizeDraft(null);
+    };
+
+    resizeCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
+    window.addEventListener("pointercancel", handleCancel);
+    window.addEventListener("blur", handleCancel);
   };
 
   return (
     <article
       ref={cardRef}
       onClick={() => onSelect(visual.id)}
+      onDragOver={(e) => {
+        if (!onDragOverVisual || !isVisualDragActive) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        onDragOverVisual(index);
+      }}
+      onDrop={(e) => {
+        if (!onDropVisual || !isVisualDragActive) return;
+        e.preventDefault();
+        onDropVisual(index);
+      }}
+      onDragEnd={() => onDragEndVisual?.()}
       data-selected={selected ? "true" : "false"}
-      className={`${spanClass} ${rowSpanClass} flex h-full cursor-pointer flex-col overflow-hidden rounded-xl border bg-slate-900/60 transition ${
-        selected
-          ? "border-sky-500 ring-1 ring-sky-500/40"
-          : "border-slate-800 hover:border-slate-700"
+      className={`${spanClass} ${rowSpanClass} relative flex h-full cursor-pointer flex-col overflow-hidden rounded-xl border bg-slate-900/60 transition ${
+        dragging
+          ? "opacity-50"
+          : dropTarget
+            ? "border-sky-400 ring-2 ring-sky-400/60"
+            : selected
+              ? "border-sky-500 ring-1 ring-sky-500/40"
+              : "border-slate-800 hover:border-slate-700"
       }`}
     >
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 px-3.5 py-2">
+      <header
+        draggable={Boolean(onDragStartVisual)}
+        onDragStart={(e) => {
+          if (!onDragStartVisual) return;
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", visual.id);
+          onDragStartVisual(index);
+        }}
+        className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 px-3.5 py-2"
+      >
         <div className="flex min-w-0 items-center gap-2">
+          {onDragStartVisual && (
+            <span
+              title="Drag to reorder Visual"
+              aria-hidden="true"
+              className="shrink-0 cursor-grab select-none text-[11px] text-slate-500 hover:text-slate-300 active:cursor-grabbing"
+            >
+              ⋮⋮
+            </span>
+          )}
           <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-400">
             {kindMeta.shortBadge}
           </span>
@@ -304,6 +444,20 @@ export function VisualCard({
           >
             →
           </button>
+          {onDuplicate && (
+            <button
+              type="button"
+              title={`Duplicate ${visual.title}`}
+              aria-label={`Duplicate ${visual.title}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onDuplicate(visual.id);
+              }}
+              className="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] font-medium text-slate-300 hover:border-sky-500/60 hover:bg-slate-800 hover:text-sky-200"
+            >
+              Dup
+            </button>
+          )}
           <button
             type="button"
             title="Cycle grid width"
@@ -311,16 +465,16 @@ export function VisualCard({
             onClick={cycleWidth}
             className="rounded border border-slate-700 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 hover:bg-slate-800"
           >
-            {visual.layout.colSpan}/12
+            {effectiveLayout.colSpan}/12
           </button>
           <button
             type="button"
-            title="Toggle height"
+            title="Cycle height (1×–3×)"
             aria-label={`Resize ${visual.title} height`}
             onClick={toggleHeight}
             className="rounded border border-slate-700 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 hover:bg-slate-800"
           >
-            {visual.layout.rowSpan}×
+            {effectiveLayout.rowSpan}×
           </button>
           <button
             type="button"
@@ -501,6 +655,26 @@ export function VisualCard({
           />
         ) : null}
       </div>
+
+      {/* Interactive right-edge (colSpan) & bottom-edge (rowSpan) snap resize handles */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={`Drag to resize ${visual.title} width`}
+        data-testid={`resize-col-handle-${visual.id}`}
+        onPointerDown={(e) => startEdgeResize("col", e)}
+        onClick={(e) => e.stopPropagation()}
+        className="absolute bottom-2 right-0 top-10 w-1.5 cursor-ew-resize rounded-l transition hover:bg-sky-400/50"
+      />
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label={`Drag to resize ${visual.title} height`}
+        data-testid={`resize-row-handle-${visual.id}`}
+        onPointerDown={(e) => startEdgeResize("row", e)}
+        onClick={(e) => e.stopPropagation()}
+        className="absolute bottom-0 left-2 right-2 h-1.5 cursor-ns-resize rounded-t transition hover:bg-sky-400/50"
+      />
     </article>
   );
 }

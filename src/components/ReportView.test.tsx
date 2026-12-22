@@ -1949,4 +1949,323 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
       HTMLCanvasElement.prototype.toDataURL = origToDataURL;
     }
   });
+
+  it("supports Report/Page rename & reorder, Visual duplicate, drag/resize snap grid, and Undo/Redo shortcuts", async () => {
+    invokeMock.mockImplementation(async (cmd) => {
+      if (cmd === "query_visual") {
+        return {
+          kind: "kpiCard",
+          valueLabel: "SUM(Amount)",
+          value: 4200,
+          recordCount: 4,
+          format: "currency",
+          decimals: 0,
+          prefix: null,
+          suffix: null,
+          appliedFilterCount: 0,
+        };
+      }
+      throw new Error(`unexpected cmd: ${cmd}`);
+    });
+
+    const onRenameReport = vi.fn().mockImplementation(async (id, name) => ({
+      id,
+      name,
+      pages: [],
+    }));
+    const onRenamePage = vi.fn().mockImplementation(async (_r, id, name) => ({
+      id,
+      name,
+      visuals: [],
+      slicers: [],
+    }));
+    const onReorderPages = vi.fn().mockResolvedValue(undefined);
+    const onSaveVisual = vi.fn().mockResolvedValue(undefined);
+    const onDuplicateVisual = vi.fn().mockResolvedValue({
+      id: "vis-copy",
+      title: "KPI One (Copy)",
+      layout: { colSpan: 6, rowSpan: 1 },
+      config: {
+        kind: "kpiCard",
+        valueField: { datasetId: "ds-acc", column: "Name" },
+        measureId: null,
+        aggregation: "count",
+        format: "number",
+        decimals: 0,
+        prefix: null,
+        suffix: null,
+      },
+    });
+    const onReorderVisuals = vi.fn().mockResolvedValue(undefined);
+    const onUndoReport = vi.fn().mockResolvedValue(undefined);
+    const onRedoReport = vi.fn().mockResolvedValue(undefined);
+
+    const reports: Report[] = [
+      {
+        id: "rep-ux",
+        name: "Pipeline",
+        pages: [
+          {
+            id: "page-1",
+            name: "Summary",
+            visuals: [
+              {
+                id: "vis-1",
+                title: "KPI One",
+                layout: { colSpan: 6, rowSpan: 1 },
+                config: {
+                  kind: "kpiCard",
+                  valueField: { datasetId: "ds-acc", column: "Name" },
+                  measureId: null,
+                  aggregation: "count",
+                  format: "number",
+                  decimals: 0,
+                  prefix: null,
+                  suffix: null,
+                },
+              },
+              {
+                id: "vis-2",
+                title: "KPI Two",
+                layout: { colSpan: 6, rowSpan: 1 },
+                config: {
+                  kind: "kpiCard",
+                  valueField: { datasetId: "ds-acc", column: "Name" },
+                  measureId: null,
+                  aggregation: "count",
+                  format: "number",
+                  decimals: 0,
+                  prefix: null,
+                  suffix: null,
+                },
+              },
+            ],
+          },
+          {
+            id: "page-2",
+            name: "Details",
+            visuals: [],
+          },
+        ],
+      },
+    ];
+
+    render(
+      <ReportView
+        reports={reports}
+        reportHistory={{
+          canUndo: true,
+          canRedo: true,
+          undoDepth: 2,
+          redoDepth: 1,
+        }}
+        datasets={SAMPLE_DATASETS}
+        dataVersion={1}
+        onCreateReport={vi.fn()}
+        onRenameReport={onRenameReport}
+        onDeleteReport={vi.fn()}
+        onCreatePage={vi.fn()}
+        onRenamePage={onRenamePage}
+        onReorderPages={onReorderPages}
+        onDeletePage={vi.fn()}
+        onSaveVisual={onSaveVisual}
+        onDuplicateVisual={onDuplicateVisual}
+        onDeleteVisual={vi.fn()}
+        onReorderVisuals={onReorderVisuals}
+        onUndoReport={onUndoReport}
+        onRedoReport={onRedoReport}
+      />,
+    );
+
+    await screen.findAllByText("$4,200");
+
+    // 1. Report rename
+    fireEvent.click(
+      screen.getByRole("button", { name: "Rename Report Pipeline" }),
+    );
+    const repInput = screen.getByLabelText("Rename Report");
+    fireEvent.change(repInput, { target: { value: "Executive Pipeline" } });
+    fireEvent.keyDown(repInput, { key: "Enter" });
+    await waitFor(() =>
+      expect(onRenameReport).toHaveBeenCalledWith(
+        "rep-ux",
+        "Executive Pipeline",
+      ),
+    );
+
+    // 2. Page rename & reorder
+    fireEvent.click(
+      screen.getByRole("button", { name: "Rename Page Summary" }),
+    );
+    const pageInput = screen.getByLabelText("Rename Page");
+    fireEvent.change(pageInput, { target: { value: "Overview" } });
+    fireEvent.keyDown(pageInput, { key: "Enter" });
+    await waitFor(() =>
+      expect(onRenamePage).toHaveBeenCalledWith("rep-ux", "page-1", "Overview"),
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Move Page Summary right" }),
+    );
+    await waitFor(() =>
+      expect(onReorderPages).toHaveBeenCalledWith("rep-ux", [
+        "page-2",
+        "page-1",
+      ]),
+    );
+
+    // 3. Visual duplication
+    fireEvent.click(screen.getByRole("button", { name: "Duplicate KPI One" }));
+    await waitFor(() =>
+      expect(onDuplicateVisual).toHaveBeenCalledWith(
+        "rep-ux",
+        "page-1",
+        "vis-1",
+      ),
+    );
+
+    // 4. Drag-and-drop Visual reordering
+    const card1Header = screen.getByText("KPI One").closest("header")!;
+    const card2Article = screen.getByText("KPI Two").closest("article")!;
+    const dataTransfer = {
+      effectAllowed: "",
+      dropEffect: "",
+      setData: vi.fn(),
+    };
+    fireEvent.dragStart(card1Header, { dataTransfer });
+    fireEvent.dragOver(card2Article, { dataTransfer });
+    fireEvent.drop(card2Article, { dataTransfer });
+    await waitFor(() =>
+      expect(onReorderVisuals).toHaveBeenCalledWith("rep-ux", "page-1", [
+        "vis-2",
+        "vis-1",
+      ]),
+    );
+
+    // 5. Interactive right-edge colSpan and bottom-edge rowSpan (up to 3) resize handles commit on pointerup
+    const colHandle = screen.getByTestId("resize-col-handle-vis-1");
+    fireEvent.pointerDown(colHandle, { clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(window, { clientX: 292, clientY: 100 }); // +192px / 96px fallback = +2 cols -> 8
+    expect(onSaveVisual).not.toHaveBeenCalled();
+    fireEvent.pointerUp(window, { clientX: 292, clientY: 100 });
+    await waitFor(() =>
+      expect(onSaveVisual).toHaveBeenCalledWith(
+        "rep-ux",
+        "page-1",
+        expect.objectContaining({
+          id: "vis-1",
+          layout: { colSpan: 8, rowSpan: 1 },
+        }),
+      ),
+    );
+
+    const rowHandle = screen.getByTestId("resize-row-handle-vis-1");
+    fireEvent.pointerDown(rowHandle, { clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(window, { clientX: 100, clientY: 772 }); // +672px / 336px = +2 rows -> rowSpan 3
+    fireEvent.pointerUp(window, { clientX: 100, clientY: 772 });
+    await waitFor(() =>
+      expect(onSaveVisual).toHaveBeenCalledWith(
+        "rep-ux",
+        "page-1",
+        expect.objectContaining({
+          id: "vis-1",
+          layout: { colSpan: 6, rowSpan: 3 },
+        }),
+      ),
+    );
+
+    // 6. Undo/Redo toolbar buttons + keyboard shortcuts (and skip inside inputs)
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Redo" }));
+    await waitFor(() => expect(onUndoReport).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(onRedoReport).toHaveBeenCalledTimes(1));
+
+    // Ctrl+Z on window triggers Undo; Ctrl+Shift+Z triggers Redo
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(onUndoReport).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(onRedoReport).toHaveBeenCalledTimes(2));
+
+    // Ctrl+Z while focus is inside an <input> or CodeMirror (.cm-editor) must NOT fire Report Undo
+    const newReportInput = screen.getByLabelText("New Report Name");
+    fireEvent.keyDown(newReportInput, { key: "z", ctrlKey: true });
+    const cmDiv = document.createElement("div");
+    cmDiv.className = "cm-editor";
+    const cmContent = document.createElement("div");
+    cmDiv.appendChild(cmContent);
+    document.body.appendChild(cmDiv);
+    fireEvent.keyDown(cmContent, { key: "z", ctrlKey: true });
+    document.body.removeChild(cmDiv);
+    expect(onUndoReport).toHaveBeenCalledTimes(2);
+  });
+
+  it("disables Undo/Redo buttons and ignores shortcuts when history is empty, and shows Undo in empty Report state", () => {
+    const onUndoReport = vi.fn().mockResolvedValue(undefined);
+    const onRedoReport = vi.fn().mockResolvedValue(undefined);
+
+    const { rerender } = render(
+      <ReportView
+        reports={[
+          {
+            id: "rep-1",
+            name: "Pipeline",
+            pages: [{ id: "p-1", name: "Page 1", visuals: [] }],
+          },
+        ]}
+        reportHistory={{
+          canUndo: false,
+          canRedo: false,
+          undoDepth: 0,
+          redoDepth: 0,
+        }}
+        datasets={SAMPLE_DATASETS}
+        dataVersion={1}
+        onCreateReport={vi.fn()}
+        onDeleteReport={vi.fn()}
+        onCreatePage={vi.fn()}
+        onDeletePage={vi.fn()}
+        onSaveVisual={vi.fn()}
+        onDeleteVisual={vi.fn()}
+        onReorderVisuals={vi.fn()}
+        onUndoReport={onUndoReport}
+        onRedoReport={onRedoReport}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Undo" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Redo" })).toBeDisabled();
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true, shiftKey: true });
+    expect(onUndoReport).not.toHaveBeenCalled();
+    expect(onRedoReport).not.toHaveBeenCalled();
+
+    // After deleting the last Report, Undo remains reachable in the empty state
+    rerender(
+      <ReportView
+        reports={[]}
+        reportHistory={{
+          canUndo: true,
+          canRedo: false,
+          undoDepth: 1,
+          redoDepth: 0,
+        }}
+        datasets={SAMPLE_DATASETS}
+        dataVersion={1}
+        onCreateReport={vi.fn()}
+        onDeleteReport={vi.fn()}
+        onCreatePage={vi.fn()}
+        onDeletePage={vi.fn()}
+        onSaveVisual={vi.fn()}
+        onDeleteVisual={vi.fn()}
+        onReorderVisuals={vi.fn()}
+        onUndoReport={onUndoReport}
+        onRedoReport={onRedoReport}
+      />,
+    );
+
+    const emptyUndoBtn = screen.getByRole("button", { name: "Undo" });
+    expect(emptyUndoBtn).not.toBeDisabled();
+    fireEvent.click(emptyUndoBtn);
+    expect(onUndoReport).toHaveBeenCalledTimes(1);
+  });
 });

@@ -35,10 +35,12 @@ import {
   deleteSlicer,
   deleteVisual,
   discoverSfOrgs,
+  duplicateVisual,
   executeQuery,
   exportTemplate,
   getDataModelSnapshot,
   getEngineHealth,
+  getReportHistoryState,
   getWorkbookStatus,
   importOrgConnection,
   listOrgConnections,
@@ -49,14 +51,19 @@ import {
   pickOpenWorkbookPath,
   pickSaveWorkbookPath,
   previewDataset,
+  redoReportChange,
   refreshAllDatasets,
   refreshDataset,
   refreshDerivedTable,
   remapOrgConnection,
+  renamePage,
+  renameReport,
+  reorderPages,
   reorderVisuals,
   saveSlicer,
   saveVisual,
   saveWorkbook,
+  undoReportChange,
   updateDerivedTable,
   updateMeasure,
   updateQuery,
@@ -73,6 +80,7 @@ import {
   type QueryProgress,
   type RelationshipInput,
   type Report,
+  type ReportHistoryState,
   type SaveMeasureInput,
   type SlicerInput,
   type VisualInput,
@@ -179,6 +187,13 @@ export function App() {
   const [loadingPreview, setLoadingPreview] = useState(false);
 
   const [reports, setReports] = useState<Report[]>([]);
+  const [reportHistory, setReportHistory] = useState<ReportHistoryState>({
+    canUndo: false,
+    canRedo: false,
+    undoDepth: 0,
+    redoDepth: 0,
+  });
+  const historyBusyRef = useRef(false);
   const [dataVersion, setDataVersion] = useState(0);
   const [pageFiltersByKey, setPageFiltersByKey] = useState<
     Record<string, CrossFilter[]>
@@ -215,11 +230,21 @@ export function App() {
     return next;
   }, []);
 
+  const syncReportHistory = useCallback(async () => {
+    try {
+      const next = await getReportHistoryState();
+      setReportHistory(next);
+    } catch {
+      // Keep default history state when running under minimal IPC test mocks.
+    }
+  }, []);
+
   const syncReports = useCallback(async () => {
     const next = await listReports();
     setReports(next);
+    await syncReportHistory();
     return next;
-  }, []);
+  }, [syncReportHistory]);
 
   useEffect(() => {
     if (!schemaProvider) return;
@@ -276,6 +301,12 @@ export function App() {
     listReports()
       .then((next) => {
         if (active) setReports(next);
+      })
+      .catch(() => {});
+
+    getReportHistoryState()
+      .then((hist) => {
+        if (active) setReportHistory(hist);
       })
       .catch(() => {});
 
@@ -705,6 +736,12 @@ export function App() {
       setSelectedOrgId(conns[0]?.id ?? "");
       setSnapshot(nextSnapshot);
       setReports(nextReports);
+      setReportHistory({
+        canUndo: false,
+        canRedo: false,
+        undoDepth: 0,
+        redoDepth: 0,
+      });
       setDataVersion((v) => v + 1);
 
       if (nextSnapshot.queries.length > 0) {
@@ -869,6 +906,12 @@ export function App() {
     return created;
   };
 
+  const handleRenameReport = async (reportId: string, name: string) => {
+    const renamed = await renameReport(reportId, name);
+    await syncReports();
+    return renamed;
+  };
+
   const handleDeleteReport = async (reportId: string) => {
     await deleteReport(reportId);
     await syncReports();
@@ -879,6 +922,21 @@ export function App() {
     const page = await createPage(reportId, name);
     await syncReports();
     return page.id;
+  };
+
+  const handleRenamePage = async (
+    reportId: string,
+    pageId: string,
+    name: string,
+  ) => {
+    const renamed = await renamePage(reportId, pageId, name);
+    await syncReports();
+    return renamed;
+  };
+
+  const handleReorderPages = async (reportId: string, pageIds: string[]) => {
+    await reorderPages(reportId, pageIds);
+    await syncReports();
   };
 
   const handleDeletePage = async (reportId: string, pageId: string) => {
@@ -896,6 +954,17 @@ export function App() {
     await syncReports();
     await syncSnapshot();
     return saved;
+  };
+
+  const handleDuplicateVisual = async (
+    reportId: string,
+    pageId: string,
+    visualId: string,
+  ) => {
+    const copy = await duplicateVisual(reportId, pageId, visualId);
+    await syncReports();
+    await syncSnapshot();
+    return copy;
   };
 
   const handleDeleteVisual = async (
@@ -942,6 +1011,32 @@ export function App() {
     await clearPageSlicers(reportId, pageId);
     await syncReports();
     await syncSnapshot();
+  };
+
+  const handleUndoReport = async () => {
+    if (historyBusyRef.current) return;
+    historyBusyRef.current = true;
+    try {
+      const step = await undoReportChange();
+      setReports(step.reports);
+      setReportHistory(step.history);
+      await syncSnapshot();
+    } finally {
+      historyBusyRef.current = false;
+    }
+  };
+
+  const handleRedoReport = async () => {
+    if (historyBusyRef.current) return;
+    historyBusyRef.current = true;
+    try {
+      const step = await redoReportChange();
+      setReports(step.reports);
+      setReportHistory(step.history);
+      await syncSnapshot();
+    } finally {
+      historyBusyRef.current = false;
+    }
   };
 
   const derivedTables = snapshot.derivedTables ?? [];
@@ -1264,6 +1359,7 @@ export function App() {
               >
                 <ReportView
                   reports={reports}
+                  reportHistory={reportHistory}
                   datasets={snapshot.datasets}
                   measures={measures}
                   warnings={snapshot.warnings}
@@ -1271,15 +1367,21 @@ export function App() {
                   pageFiltersByKey={pageFiltersByKey}
                   onChangePageFilters={setPageFiltersByKey}
                   onCreateReport={handleCreateReport}
+                  onRenameReport={handleRenameReport}
                   onDeleteReport={handleDeleteReport}
                   onCreatePage={handleCreatePage}
+                  onRenamePage={handleRenamePage}
+                  onReorderPages={handleReorderPages}
                   onDeletePage={handleDeletePage}
                   onSaveVisual={handleSaveVisual}
+                  onDuplicateVisual={handleDuplicateVisual}
                   onDeleteVisual={handleDeleteVisual}
                   onReorderVisuals={handleReorderVisuals}
                   onSaveSlicer={handleSaveSlicer}
                   onDeleteSlicer={handleDeleteSlicer}
                   onClearPageSlicers={handleClearPageSlicers}
+                  onUndoReport={handleUndoReport}
+                  onRedoReport={handleRedoReport}
                   onNewMeasure={handleOpenNewMeasure}
                   onEditMeasure={handleOpenEditMeasure}
                 />
