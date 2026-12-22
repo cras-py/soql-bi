@@ -341,11 +341,36 @@ export type VisualConfig =
 
 export type VisualKind = VisualConfig["kind"];
 
+export type VisualFilterCondition =
+  | {
+      kind: "categorical";
+      values: string[];
+      includeNull: boolean;
+      exclude: boolean;
+    }
+  | {
+      kind: "numericRange";
+      min?: number | null;
+      max?: number | null;
+    }
+  | {
+      kind: "dateRange";
+      start?: string | null;
+      end?: string | null;
+    };
+
+export interface VisualFilter {
+  id: string;
+  field: FieldRef;
+  condition: VisualFilterCondition;
+}
+
 export interface Visual {
   id: string;
   title: string;
   layout: GridLayout;
   config: VisualConfig;
+  filters?: VisualFilter[];
 }
 
 export interface VisualInput {
@@ -353,6 +378,7 @@ export interface VisualInput {
   title: string;
   layout: GridLayout;
   config: VisualConfig;
+  filters?: VisualFilter[] | null;
 }
 
 export type SlicerMode = "categorical" | "numericRange" | "dateRange";
@@ -861,6 +887,20 @@ export async function querySlicerOptions(
     reportId,
     pageId,
     slicerId,
+    search: search ?? null,
+    limit: limit ?? null,
+  });
+}
+
+export async function queryFieldOptions(
+  field: FieldRef,
+  mode: SlicerMode,
+  search?: string | null,
+  limit?: number | null,
+): Promise<SlicerOptions> {
+  return invoke<SlicerOptions>("query_field_options", {
+    field,
+    mode,
     search: search ?? null,
     limit: limit ?? null,
   });

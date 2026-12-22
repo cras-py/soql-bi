@@ -679,6 +679,7 @@ fn evaluates_measures_across_visuals_multi_grain_cross_filters_drift_and_persist
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Headline Win Rate".into(),
                 layout: GridLayout::default(),
@@ -721,6 +722,7 @@ fn evaluates_measures_across_visuals_multi_grain_cross_filters_drift_and_persist
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Overridden Win Rate".into(),
                 layout: GridLayout::default(),
@@ -768,6 +770,7 @@ fn evaluates_measures_across_visuals_multi_grain_cross_filters_drift_and_persist
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Avg Large Deal".into(),
                 layout: GridLayout::default(),
@@ -802,6 +805,7 @@ fn evaluates_measures_across_visuals_multi_grain_cross_filters_drift_and_persist
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Open Cases vs Win Rate by Industry".into(),
                 layout: GridLayout::default(),
@@ -849,6 +853,7 @@ fn evaluates_measures_across_visuals_multi_grain_cross_filters_drift_and_persist
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Won Amount by Industry".into(),
                 layout: GridLayout::default(),
@@ -885,6 +890,7 @@ fn evaluates_measures_across_visuals_multi_grain_cross_filters_drift_and_persist
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Industry Matrix".into(),
                 layout: GridLayout::default(),
@@ -934,6 +940,7 @@ fn evaluates_measures_across_visuals_multi_grain_cross_filters_drift_and_persist
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Ungrouped Measure Scatter".into(),
                 layout: GridLayout::default(),
@@ -961,6 +968,7 @@ fn evaluates_measures_across_visuals_multi_grain_cross_filters_drift_and_persist
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Grouped Measure Scatter".into(),
                 layout: GridLayout::default(),
@@ -1006,6 +1014,7 @@ fn evaluates_measures_across_visuals_multi_grain_cross_filters_drift_and_persist
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Amount by Industry and Stage".into(),
                 layout: GridLayout::default(),
@@ -1041,6 +1050,7 @@ fn evaluates_measures_across_visuals_multi_grain_cross_filters_drift_and_persist
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Legacy Bar Won".into(),
                 layout: GridLayout::default(),
@@ -1091,6 +1101,7 @@ fn evaluates_measures_across_visuals_multi_grain_cross_filters_drift_and_persist
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "NaN Safe".into(),
                 layout: GridLayout::default(),

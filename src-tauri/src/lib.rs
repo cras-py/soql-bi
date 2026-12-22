@@ -6,12 +6,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use soql_bi_core::{
     discover_sf_orgs as core_discover_sf_orgs, fetch_query_data, fetch_queryable_sobjects,
     fetch_refresh_batch, fetch_sobject_schema, CrossFilter, DataModelSnapshot, DatasetPreview,
-    DatasetSummary, DerivedTableSaveResult, DiscoveredSfOrg, EngineHealth, Measure,
+    DatasetSummary, DerivedTableSaveResult, DiscoveredSfOrg, EngineHealth, FieldRef, Measure,
     MeasureValidationResult, OrgConnection, Page, PageSlicer, QueryDefinition, QueryRequest,
     QuerySaveResult, RefreshAllOutcome, Relationship, RelationshipInput, Report, SObjectSchema,
     SObjectSummary, SaveDerivedTableInput, SaveMeasureInput, SaveQueryInput, SlicerInput,
-    SlicerOptions, SystemSfCliRunner, Visual, VisualData, VisualInput, WorkbookFileStatus,
-    WorkbookOpenResult, WorkbookSession, DEFAULT_REFRESH_CONCURRENCY,
+    SlicerMode, SlicerOptions, SystemSfCliRunner, Visual, VisualData, VisualInput,
+    WorkbookFileStatus, WorkbookOpenResult, WorkbookSession, DEFAULT_REFRESH_CONCURRENCY,
 };
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
@@ -512,6 +512,20 @@ fn query_slicer_options(
 }
 
 #[tauri::command]
+fn query_field_options(
+    state: State<'_, AppState>,
+    field: FieldRef,
+    mode: SlicerMode,
+    search: Option<String>,
+    limit: Option<usize>,
+) -> Result<SlicerOptions, String> {
+    state
+        .lock_session()?
+        .query_field_options(&field, mode, search.as_deref(), limit)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 fn query_visual(
     state: State<'_, AppState>,
     report_id: String,
@@ -828,6 +842,7 @@ pub fn run() {
             delete_slicer,
             clear_page_slicers,
             query_slicer_options,
+            query_field_options,
             query_visual,
             list_org_sobjects,
             describe_org_sobject

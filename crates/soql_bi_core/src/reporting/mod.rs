@@ -19,16 +19,18 @@ use crate::{BrokenReferenceKind, CoreError, DatasetSummary, SchemaDriftWarning};
 
 pub use date_bucketing::date_bucket_to_iso_range;
 pub use slicer::{
-    compute_slicer_schema_drift_warnings, execute_slicer_options_query, validate_slicer_input,
-    DEFAULT_SLICER_OPTIONS_LIMIT,
+    compute_slicer_schema_drift_warnings, execute_field_options_query,
+    execute_slicer_options_query, validate_and_normalize_visual_filters, validate_slicer_input,
+    FieldOptionsQuery, DEFAULT_SLICER_OPTIONS_LIMIT,
 };
 pub use types::{
     Aggregation, CategoricalSlicerOption, ChartSeries, ChartSortBy, CrossFilter, DateGranularity,
     FieldRef, GridLayout, MatrixRow, MatrixValueSpec, NumberFormat, Page, PageSlicer, Report,
     ScatterPoint, ScatterSeries, SlicerInput, SlicerMode, SlicerOptions, SlicerSelection,
-    SortDirection, ValueField, Visual, VisualConfig, VisualData, VisualInput, VisualTableColumn,
-    DEFAULT_BAR_CHART_LIMIT, DEFAULT_MATRIX_COL_LIMIT, DEFAULT_MATRIX_ROW_LIMIT,
-    DEFAULT_SCATTER_LIMIT, DEFAULT_TABLE_PAGE_SIZE,
+    SortDirection, ValueField, Visual, VisualConfig, VisualData, VisualFilter,
+    VisualFilterCondition, VisualInput, VisualTableColumn, DEFAULT_BAR_CHART_LIMIT,
+    DEFAULT_MATRIX_COL_LIMIT, DEFAULT_MATRIX_ROW_LIMIT, DEFAULT_SCATTER_LIMIT,
+    DEFAULT_TABLE_PAGE_SIZE,
 };
 
 use query::QueryContext;
@@ -46,7 +48,8 @@ pub fn execute_visual_query(
     filters: &[CrossFilter],
     offset: usize,
 ) -> Result<VisualData, CoreError> {
-    let mut combined_filters: Vec<FilterSpec> = Vec::with_capacity(slicers.len() + filters.len());
+    let mut combined_filters: Vec<FilterSpec> =
+        Vec::with_capacity(slicers.len() + filters.len() + visual.filters.len());
     for slicer in slicers {
         if let Some(spec) = FilterSpec::from_page_slicer(slicer) {
             combined_filters.push(spec);
@@ -54,6 +57,11 @@ pub fn execute_visual_query(
     }
     for cf in filters {
         combined_filters.push(FilterSpec::from_cross_filter(cf));
+    }
+    for vf in &visual.filters {
+        if let Some(spec) = FilterSpec::from_visual_filter(vf) {
+            combined_filters.push(spec);
+        }
     }
 
     let ctx = QueryContext {
@@ -264,20 +272,35 @@ pub fn compute_visual_schema_drift_warnings(
         for page in &report.pages {
             for visual in &page.visuals {
                 let mut warned_missing_datasets: HashSet<&str> = HashSet::new();
-                for field in visual.config.referenced_fields() {
+                let visual_fields = visual
+                    .config
+                    .referenced_fields()
+                    .into_iter()
+                    .map(|field| (field, false))
+                    .chain(visual.filters.iter().map(|vf| (&vf.field, true)));
+
+                for (field, is_visual_filter) in visual_fields {
                     match datasets.get(&field.dataset_id) {
                         None => {
                             if warned_missing_datasets.insert(field.dataset_id.as_str()) {
+                                let message = if is_visual_filter {
+                                    format!(
+                                        "Visual Filter on Visual `{}` references missing Dataset `{}`",
+                                        visual.title, field.dataset_id
+                                    )
+                                } else {
+                                    format!(
+                                        "Visual `{}` references missing Dataset `{}`",
+                                        visual.title, field.dataset_id
+                                    )
+                                };
                                 warnings.push(SchemaDriftWarning {
                                     target_kind: BrokenReferenceKind::Visual,
                                     target_id: visual.id.clone(),
                                     dataset_id: field.dataset_id.clone(),
                                     dataset_name: field.dataset_id.clone(),
                                     missing_column: String::new(),
-                                    message: format!(
-                                        "Visual `{}` references missing Dataset `{}`",
-                                        visual.title, field.dataset_id
-                                    ),
+                                    message,
                                 });
                             }
                         }
@@ -287,16 +310,24 @@ pub fn compute_visual_schema_drift_warnings(
                                 .iter()
                                 .any(|c| c.name.eq_ignore_ascii_case(&field.column));
                             if !exists {
+                                let message = if is_visual_filter {
+                                    format!(
+                                        "Column `{}` used by Visual Filter on Visual `{}` is missing on Dataset `{}` after refresh",
+                                        field.column, visual.title, ds.name
+                                    )
+                                } else {
+                                    format!(
+                                        "Column `{}` used by Visual `{}` is missing on Dataset `{}` after refresh",
+                                        field.column, visual.title, ds.name
+                                    )
+                                };
                                 warnings.push(SchemaDriftWarning {
                                     target_kind: BrokenReferenceKind::Visual,
                                     target_id: visual.id.clone(),
                                     dataset_id: ds.id.clone(),
                                     dataset_name: ds.name.clone(),
                                     missing_column: field.column.clone(),
-                                    message: format!(
-                                        "Column `{}` used by Visual `{}` is missing on Dataset `{}` after refresh",
-                                        field.column, visual.title, ds.name
-                                    ),
+                                    message,
                                 });
                             }
                         }

@@ -17,8 +17,10 @@ import {
   type VisualData,
 } from "../lib/ipc";
 import {
+  formatVisualFilterSummary,
   getVisualKindMeta,
   isCrossFilterValidForVisual,
+  isVisualFilterActive,
 } from "../lib/visualFields";
 
 interface VisualCardProps {
@@ -31,6 +33,7 @@ interface VisualCardProps {
   dataVersion: number;
   pageFilters: CrossFilter[];
   pageSlicersKey?: string;
+  hasActivePageSlicers?: boolean;
   onSelect: (visualId: string) => void;
   onMove: (fromIndex: number, toIndex: number) => void;
   onResize: (visual: Visual, nextLayout: GridLayout) => void;
@@ -80,6 +83,7 @@ export function VisualCard({
   dataVersion,
   pageFilters,
   pageSlicersKey = "",
+  hasActivePageSlicers = false,
   onSelect,
   onMove,
   onResize,
@@ -104,7 +108,14 @@ export function VisualCard({
   }, [pageFilters, visual.id, visual.config]);
 
   const configKey = JSON.stringify(visual.config);
-  const queryScopeKey = `${reportId}|${pageId}|${visual.id}|${configKey}|${siblingFiltersKey}|${pageSlicersKey}|${dataVersion}`;
+  const visualFiltersKey = JSON.stringify(visual.filters ?? []);
+  const queryScopeKey = `${reportId}|${pageId}|${visual.id}|${configKey}|${visualFiltersKey}|${siblingFiltersKey}|${pageSlicersKey}|${dataVersion}`;
+  const activeVisualFilters = useMemo(
+    () => (visual.filters ?? []).filter(isVisualFilterActive),
+    [visual.filters],
+  );
+  const activeVisualFilterCount = activeVisualFilters.length;
+  const hasExternalFilters = siblingFilters.length > 0 || hasActivePageSlicers;
 
   const [offsetState, setOffsetState] = useState<{
     scope: string;
@@ -190,11 +201,24 @@ export function VisualCard({
               Filtering
             </span>
           )}
-          {appliedFilterCount > 0 && (
-            <span className="shrink-0 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-              Filtered
+          {activeVisualFilterCount > 0 && (
+            <span
+              title={activeVisualFilters
+                .map((f) => `${f.field.column}: ${formatVisualFilterSummary(f)}`)
+                .join("; ")}
+              className="shrink-0 rounded-full bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-medium text-violet-200"
+            >
+              {activeVisualFilterCount}{" "}
+              {activeVisualFilterCount === 1 ? "Visual Filter" : "Visual Filters"}
             </span>
           )}
+          {appliedFilterCount > 0 &&
+            (hasExternalFilters ||
+              appliedFilterCount > activeVisualFilterCount) && (
+              <span className="shrink-0 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                Filtered
+              </span>
+            )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1 text-[11px]">

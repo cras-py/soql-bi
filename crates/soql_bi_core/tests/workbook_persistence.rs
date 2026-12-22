@@ -303,6 +303,7 @@ fn saves_and_reopens_soqlbi_archive_without_secrets_and_supports_offline_explora
             &report.id,
             &page1_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Amount by Account".to_string(),
                 layout: GridLayout {
@@ -326,6 +327,7 @@ fn saves_and_reopens_soqlbi_archive_without_secrets_and_supports_offline_explora
             &report.id,
             &page1_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Deals".to_string(),
                 layout: GridLayout {
@@ -759,6 +761,7 @@ fn exports_and_opens_no_data_soqlbit_template_with_scrubbed_orgs_and_empty_typed
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Revenue by Account".to_string(),
                 layout: GridLayout {

@@ -8,6 +8,7 @@ import {
   ScatterInspectorSection,
 } from "./inspector/ChartInspectorSections";
 import { LayoutControls } from "./inspector/InspectorWells";
+import { VisualFiltersSection } from "./inspector/VisualFiltersSection";
 import {
   KpiCardInspectorSection,
   MatrixInspectorSection,
@@ -19,6 +20,7 @@ import type {
   Measure,
   Visual,
   VisualConfig,
+  VisualFilter,
   VisualKind,
 } from "../lib/ipc";
 import {
@@ -33,6 +35,7 @@ interface VisualInspectorPaneProps {
   datasets: DatasetSummary[];
   measures: Measure[];
   brokenMeasureIds?: ReadonlySet<string>;
+  dataVersion: number;
   activeWell: ActiveWell;
   onSelectWell: (well: ActiveWell) => void;
   onPickVisualKind: (kind: VisualKind) => void;
@@ -40,6 +43,7 @@ interface VisualInspectorPaneProps {
     title?: string;
     layout?: GridLayout;
     config?: VisualConfig;
+    filters?: VisualFilter[];
   }) => void;
 }
 
@@ -48,6 +52,7 @@ export function VisualInspectorPane({
   datasets,
   measures,
   brokenMeasureIds,
+  dataVersion,
   activeWell,
   onSelectWell,
   onPickVisualKind,
@@ -171,6 +176,14 @@ export function VisualInspectorPane({
             onSelectWell,
             updateConfig,
           )}
+
+          <VisualFiltersSection
+            visualId={visual.id}
+            filters={visual.filters ?? []}
+            datasets={datasets}
+            dataVersion={dataVersion}
+            onChange={(filters) => onUpdateVisual({ filters })}
+          />
 
           <LayoutControls
             layout={visual.layout}

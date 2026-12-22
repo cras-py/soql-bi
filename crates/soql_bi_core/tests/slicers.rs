@@ -607,6 +607,7 @@ fn filters_visuals_with_categorical_numeric_and_date_slicers_across_relationship
             &fx.report_id,
             &fx.page1_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Total Revenue".into(),
                 layout: GridLayout::default(),
@@ -630,6 +631,7 @@ fn filters_visuals_with_categorical_numeric_and_date_slicers_across_relationship
             &fx.report_id,
             &fx.page1_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Revenue vs Target".into(),
                 layout: GridLayout::default(),
@@ -656,6 +658,7 @@ fn filters_visuals_with_categorical_numeric_and_date_slicers_across_relationship
             &fx.report_id,
             &fx.page2_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Page 2 Revenue".into(),
                 layout: GridLayout::default(),

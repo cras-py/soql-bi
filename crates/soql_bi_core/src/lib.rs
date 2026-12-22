@@ -31,8 +31,8 @@ pub use reporting::{
     date_bucket_to_iso_range, Aggregation, CategoricalSlicerOption, ChartSeries, ChartSortBy,
     CrossFilter, DateGranularity, FieldRef, GridLayout, MatrixRow, MatrixValueSpec, NumberFormat,
     Page, PageSlicer, Report, ScatterPoint, ScatterSeries, SlicerInput, SlicerMode, SlicerOptions,
-    SlicerSelection, SortDirection, ValueField, Visual, VisualConfig, VisualData, VisualInput,
-    VisualTableColumn,
+    SlicerSelection, SortDirection, ValueField, Visual, VisualConfig, VisualData, VisualFilter,
+    VisualFilterCondition, VisualInput, VisualTableColumn,
 };
 pub use sf_cli::{discover_sf_orgs, CliRunner, DiscoveredSfOrg, SystemSfCliRunner};
 pub use workbook::{
@@ -1465,6 +1465,10 @@ impl WorkbookSession {
         }
 
         let layout = input.layout.normalized();
+        let validated_filters = match input.filters {
+            Some(filters) => Some(reporting::validate_and_normalize_visual_filters(filters)?),
+            None => None,
+        };
         let page = self.find_page_mut(report_id, page_id)?;
 
         if let Some(existing_id) = input.id {
@@ -1476,6 +1480,9 @@ impl WorkbookSession {
             slot.title = title;
             slot.layout = layout;
             slot.config = input.config;
+            if let Some(filters) = validated_filters {
+                slot.filters = filters;
+            }
             return Ok(slot.clone());
         }
 
@@ -1484,6 +1491,7 @@ impl WorkbookSession {
             title,
             layout,
             config: input.config,
+            filters: validated_filters.unwrap_or_default(),
         };
         page.visuals.push(visual.clone());
         Ok(visual)
@@ -1618,6 +1626,21 @@ impl WorkbookSession {
         Ok(page.clone())
     }
 
+    fn dataset_table_refs(&self) -> HashMap<String, join_planner::DatasetTableRef<'_>> {
+        self.datasets
+            .iter()
+            .map(|(id, stored)| {
+                (
+                    id.clone(),
+                    join_planner::DatasetTableRef {
+                        summary: &stored.summary,
+                        duckdb_table_name: &stored.duckdb_table_name,
+                    },
+                )
+            })
+            .collect()
+    }
+
     pub fn query_slicer_options(
         &self,
         report_id: &str,
@@ -1633,20 +1656,7 @@ impl WorkbookSession {
             .find(|s| s.id == slicer_id)
             .ok_or_else(|| CoreError::SlicerNotFound(slicer_id.to_string()))?;
 
-        let dataset_refs: HashMap<String, join_planner::DatasetTableRef<'_>> = self
-            .datasets
-            .iter()
-            .map(|(id, stored)| {
-                (
-                    id.clone(),
-                    join_planner::DatasetTableRef {
-                        summary: &stored.summary,
-                        duckdb_table_name: &stored.duckdb_table_name,
-                    },
-                )
-            })
-            .collect();
-
+        let dataset_refs = self.dataset_table_refs();
         reporting::execute_slicer_options_query(
             &self.conn,
             slicer,
@@ -1655,6 +1665,29 @@ impl WorkbookSession {
             &self.relationships,
             search,
             limit,
+        )
+    }
+
+    pub fn query_field_options(
+        &self,
+        field: &FieldRef,
+        mode: SlicerMode,
+        search: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<SlicerOptions, CoreError> {
+        let dataset_refs = self.dataset_table_refs();
+        reporting::execute_field_options_query(
+            &self.conn,
+            &dataset_refs,
+            &self.relationships,
+            &reporting::FieldOptionsQuery {
+                field,
+                mode,
+                filter_specs: &[],
+                current_slicer_id: None,
+                search,
+                limit,
+            },
         )
     }
 
@@ -1673,20 +1706,7 @@ impl WorkbookSession {
             .find(|v| v.id == visual_id)
             .ok_or_else(|| CoreError::VisualNotFound(visual_id.to_string()))?;
 
-        let dataset_refs: HashMap<String, join_planner::DatasetTableRef<'_>> = self
-            .datasets
-            .iter()
-            .map(|(id, stored)| {
-                (
-                    id.clone(),
-                    join_planner::DatasetTableRef {
-                        summary: &stored.summary,
-                        duckdb_table_name: &stored.duckdb_table_name,
-                    },
-                )
-            })
-            .collect();
-
+        let dataset_refs = self.dataset_table_refs();
         let all_measures = self.list_measures();
         reporting::execute_visual_query(
             &self.conn,

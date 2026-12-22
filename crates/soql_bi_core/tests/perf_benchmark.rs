@@ -467,6 +467,7 @@ fn benchmark_150k_row_analytical_pipeline() {
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Won Amount & Cases by Industry".into(),
                 layout: GridLayout::default(),
@@ -488,6 +489,7 @@ fn benchmark_150k_row_analytical_pipeline() {
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Region x Stage Matrix".into(),
                 layout: GridLayout::default(),
@@ -513,6 +515,7 @@ fn benchmark_150k_row_analytical_pipeline() {
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Win Rate KPI".into(),
                 layout: GridLayout::default(),
@@ -534,6 +537,7 @@ fn benchmark_150k_row_analytical_pipeline() {
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Opportunities Detail".into(),
                 layout: GridLayout::default(),

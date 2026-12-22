@@ -280,6 +280,7 @@ fn live_salesforce_org_end_to_end_smoke_test() {
             &report.id,
             &page.id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Total Pipeline".into(),
                 layout: GridLayout {
@@ -304,6 +305,7 @@ fn live_salesforce_org_end_to_end_smoke_test() {
             &report.id,
             &page.id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Win Rate".into(),
                 layout: GridLayout {
@@ -328,6 +330,7 @@ fn live_salesforce_org_end_to_end_smoke_test() {
             &report.id,
             &page.id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Pipeline by Account Industry".into(),
                 layout: GridLayout {
@@ -354,6 +357,7 @@ fn live_salesforce_org_end_to_end_smoke_test() {
             &report.id,
             &page.id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Opportunities with Account Industry".into(),
                 layout: GridLayout {
@@ -381,6 +385,7 @@ fn live_salesforce_org_end_to_end_smoke_test() {
             &report.id,
             &page.id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Industry x Stage Matrix".into(),
                 layout: GridLayout {

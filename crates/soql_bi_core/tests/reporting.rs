@@ -199,6 +199,7 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
             &report.id,
             &page2.id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Draft Bar Chart".to_string(),
                 layout: GridLayout::default(),
@@ -226,6 +227,7 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
             &report.id,
             &page1_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Top Deals".to_string(),
                 layout: GridLayout {
@@ -299,6 +301,7 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
             &report.id,
             &page1_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Revenue by Stage".to_string(),
                 layout: GridLayout {
@@ -352,6 +355,7 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
                 &report.id,
                 &page1_id,
                 VisualInput {
+                    filters: None,
                     id: Some(bar_visual.id.clone()),
                     title: "Revenue by Stage".to_string(),
                     layout: GridLayout {
@@ -389,6 +393,7 @@ fn executes_table_and_bar_chart_visuals_and_surfaces_visual_schema_drift() {
             &report.id,
             &page2.id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Bad Sum".to_string(),
                 layout: GridLayout::default(),
@@ -669,6 +674,7 @@ fn executes_multi_hop_cross_dataset_visuals_over_relationships() {
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "New ARR by Account".to_string(),
                 layout: GridLayout::default(),
@@ -749,6 +755,7 @@ fn executes_multi_hop_cross_dataset_visuals_over_relationships() {
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Line Item Breakdown".to_string(),
                 layout: GridLayout::default(),
@@ -802,6 +809,7 @@ fn executes_multi_hop_cross_dataset_visuals_over_relationships() {
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Fan-out Attempt".to_string(),
                 layout: GridLayout::default(),
@@ -830,6 +838,7 @@ fn executes_multi_hop_cross_dataset_visuals_over_relationships() {
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Chasm Attempt".to_string(),
                 layout: GridLayout::default(),
@@ -856,6 +865,7 @@ fn executes_multi_hop_cross_dataset_visuals_over_relationships() {
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Chasm Bar Attempt".to_string(),
                 layout: GridLayout::default(),
@@ -1184,6 +1194,7 @@ fn propagates_cross_filters_across_single_multi_hop_and_bidirectional_relationsh
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Account Revenue".to_string(),
                 layout: GridLayout::default(),
@@ -1203,6 +1214,7 @@ fn propagates_cross_filters_across_single_multi_hop_and_bidirectional_relationsh
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Opps by Stage".to_string(),
                 layout: GridLayout::default(),
@@ -1222,6 +1234,7 @@ fn propagates_cross_filters_across_single_multi_hop_and_bidirectional_relationsh
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "ARR by Line".to_string(),
                 layout: GridLayout::default(),
@@ -1241,6 +1254,7 @@ fn propagates_cross_filters_across_single_multi_hop_and_bidirectional_relationsh
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Support Cases".to_string(),
                 layout: GridLayout::default(),
@@ -1259,6 +1273,7 @@ fn propagates_cross_filters_across_single_multi_hop_and_bidirectional_relationsh
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Regions".to_string(),
                 layout: GridLayout::default(),
@@ -1546,6 +1561,7 @@ fn propagates_cross_filters_across_single_multi_hop_and_bidirectional_relationsh
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "ARR by Account".to_string(),
                 layout: GridLayout::default(),
@@ -1774,6 +1790,7 @@ fn executes_expanded_visualizations_multi_measure_legend_combo_kpi_scatter_matri
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Pipeline by Industry & Stage".into(),
                 layout: GridLayout::default(),
@@ -1822,6 +1839,7 @@ fn executes_expanded_visualizations_multi_measure_legend_combo_kpi_scatter_matri
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Revenue vs Case Volume".into(),
                 layout: GridLayout::default(),
@@ -1878,6 +1896,7 @@ fn executes_expanded_visualizations_multi_measure_legend_combo_kpi_scatter_matri
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Total Pipeline".into(),
                 layout: GridLayout {
@@ -1927,6 +1946,7 @@ fn executes_expanded_visualizations_multi_measure_legend_combo_kpi_scatter_matri
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Accounts with BIGINT Totals".into(),
                 layout: GridLayout::default(),
@@ -1960,6 +1980,7 @@ fn executes_expanded_visualizations_multi_measure_legend_combo_kpi_scatter_matri
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Deals with Totals".into(),
                 layout: GridLayout::default(),
@@ -2004,6 +2025,7 @@ fn executes_expanded_visualizations_multi_measure_legend_combo_kpi_scatter_matri
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Industry x Stage Matrix".into(),
                 layout: GridLayout::default(),
@@ -2065,6 +2087,7 @@ fn executes_expanded_visualizations_multi_measure_legend_combo_kpi_scatter_matri
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Account Revenue vs Cases".into(),
                 layout: GridLayout::default(),
@@ -2126,6 +2149,7 @@ fn executes_expanded_visualizations_multi_measure_legend_combo_kpi_scatter_matri
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Industry Treemap".into(),
                 layout: GridLayout::default(),

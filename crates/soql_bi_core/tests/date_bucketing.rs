@@ -465,6 +465,7 @@ fn buckets_date_and_timestamptz_columns_icu_free_across_all_granularities() {
                 &report.id,
                 &page_id,
                 VisualInput {
+                    filters: None,
                     id: None,
                     title: format!("{} {:?}", case.column, case.granularity),
                     layout: GridLayout::default(),
@@ -521,6 +522,7 @@ fn buckets_date_and_timestamptz_columns_icu_free_across_all_granularities() {
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Multi-grain by Account Cohort Year".into(),
                 layout: GridLayout::default(),
@@ -564,6 +566,7 @@ fn buckets_date_and_timestamptz_columns_icu_free_across_all_granularities() {
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Stage by Close Year Legend".into(),
                 layout: GridLayout::default(),
@@ -609,6 +612,7 @@ fn buckets_date_and_timestamptz_columns_icu_free_across_all_granularities() {
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Stage with drifted granularity".into(),
                 layout: GridLayout::default(),
@@ -655,6 +659,7 @@ fn cross_filters_siblings_from_bucketed_dates_and_persists_with_v1_compat() {
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Pipeline by Quarter".into(),
                 layout: GridLayout::default(),
@@ -681,6 +686,7 @@ fn cross_filters_siblings_from_bucketed_dates_and_persists_with_v1_compat() {
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Pipeline by Month".into(),
                 layout: GridLayout::default(),
@@ -707,6 +713,7 @@ fn cross_filters_siblings_from_bucketed_dates_and_persists_with_v1_compat() {
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Opportunities".into(),
                 layout: GridLayout::default(),
@@ -730,6 +737,7 @@ fn cross_filters_siblings_from_bucketed_dates_and_persists_with_v1_compat() {
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Accounts".into(),
                 layout: GridLayout::default(),
@@ -752,6 +760,7 @@ fn cross_filters_siblings_from_bucketed_dates_and_persists_with_v1_compat() {
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Industry x Quarter".into(),
                 layout: GridLayout::default(),

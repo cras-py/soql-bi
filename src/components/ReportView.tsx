@@ -15,9 +15,11 @@ import type {
   SlicerInput,
   Visual,
   VisualConfig,
+  VisualFilter,
   VisualInput,
   VisualKind,
 } from "../lib/ipc";
+import { isSlicerSelectionActive } from "../lib/slicerPresets";
 import {
   assignFieldToVisualWell,
   assignMeasureToVisualWell,
@@ -205,6 +207,9 @@ export function ReportView({
   );
   const activePageSlicers = activePage?.slicers ?? [];
   const activePageSlicersKey = JSON.stringify(activePageSlicers);
+  const hasActivePageSlicers = activePageSlicers.some((s) =>
+    isSlicerSelectionActive(s.selection),
+  );
 
   useEffect(() => {
     if (activeReport && activeReport.id !== selectedReportId) {
@@ -302,6 +307,7 @@ export function ReportView({
     title?: string;
     layout?: GridLayout;
     config?: VisualConfig;
+    filters?: VisualFilter[];
   }) => {
     if (!activeReport || !activePage) return;
     const base = latestVisualRef.current;
@@ -311,6 +317,7 @@ export function ReportView({
       title: patch.title ?? base.title,
       layout: patch.layout ?? base.layout,
       config: patch.config ?? base.config,
+      filters: patch.filters ?? base.filters ?? [],
     };
     latestVisualRef.current = merged;
     if (patch.config && pageFilterKey) {
@@ -333,6 +340,7 @@ export function ReportView({
         title: merged.title,
         layout: merged.layout,
         config: merged.config,
+        filters: merged.filters,
       });
     });
   };
@@ -773,6 +781,7 @@ export function ReportView({
                       dataVersion={dataVersion}
                       pageFilters={activePageFilters}
                       pageSlicersKey={activePageSlicersKey}
+                      hasActivePageSlicers={hasActivePageSlicers}
                       onSelect={setSelectedVisualId}
                       onMove={(from, to) => void handleMoveVisual(from, to)}
                       onResize={(v, layout) =>
@@ -850,6 +859,7 @@ export function ReportView({
           datasets={datasets}
           measures={measures}
           brokenMeasureIds={brokenMeasureIds}
+          dataVersion={dataVersion}
           activeWell={activeWell}
           onSelectWell={setActiveWell}
           onPickVisualKind={(kind) => void handlePickVisualKind(kind)}

@@ -12,12 +12,86 @@ use crate::{CoreError, DatasetSummary};
 
 use super::query::sanitize_opt_f64;
 use super::types::{
-    CategoricalSlicerOption, PageSlicer, Report, SlicerInput, SlicerMode, SlicerOptions,
-    SlicerSelection,
+    CategoricalSlicerOption, FieldRef, PageSlicer, Report, SlicerInput, SlicerMode, SlicerOptions,
+    SlicerSelection, VisualFilter, VisualFilterCondition,
 };
 
 pub const DEFAULT_SLICER_OPTIONS_LIMIT: usize = 200;
 const MAX_SLICER_OPTIONS_LIMIT: usize = 1000;
+
+fn dedupe_strings(values: &[String]) -> Vec<String> {
+    let mut deduped = Vec::with_capacity(values.len());
+    for v in values {
+        if !deduped.contains(v) {
+            deduped.push(v.clone());
+        }
+    }
+    deduped
+}
+
+fn validate_numeric_bounds(
+    min: Option<f64>,
+    max: Option<f64>,
+    label: &str,
+    make_err: impl Fn(String) -> CoreError,
+) -> Result<(), CoreError> {
+    if let Some(lo) = min {
+        if !lo.is_finite() {
+            return Err(make_err(format!("{label} minimum must be a finite number")));
+        }
+    }
+    if let Some(hi) = max {
+        if !hi.is_finite() {
+            return Err(make_err(format!("{label} maximum must be a finite number")));
+        }
+    }
+    if let (Some(lo), Some(hi)) = (min, max) {
+        if lo > hi {
+            return Err(make_err(format!("{label} minimum cannot exceed maximum")));
+        }
+    }
+    Ok(())
+}
+
+fn normalize_and_validate_date_range(
+    start: Option<&str>,
+    end: Option<&str>,
+    label: &str,
+    make_err: impl Fn(String) -> CoreError,
+) -> Result<(Option<String>, Option<String>), CoreError> {
+    let clean_start = start
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let clean_end = end
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(ref s) = clean_start {
+        if !is_valid_iso_date_or_timestamp(s) {
+            return Err(make_err(format!(
+                "{label} start `{s}` must be an ISO date (YYYY-MM-DD) or ISO timestamp"
+            )));
+        }
+    }
+    if let Some(ref e) = clean_end {
+        if !is_valid_iso_date_or_timestamp(e) {
+            return Err(make_err(format!(
+                "{label} end `{e}` must be an ISO date (YYYY-MM-DD) or ISO timestamp"
+            )));
+        }
+    }
+    if let (Some(ref s), Some(ref e)) = (&clean_start, &clean_end) {
+        let s_day = &s[..10];
+        let e_day = &e[..10];
+        if s_day > e_day || (s_day == e_day && s.len() > 10 && e.len() > 10 && s > e) {
+            return Err(make_err(format!(
+                "{label} start date cannot be after end date"
+            )));
+        }
+    }
+    Ok((clean_start, clean_end))
+}
 
 /// Validates a `SlicerInput` against the current Data Model schemas and normalizes its
 /// optional `selection` (collapsing inactive selections to `None`).
@@ -54,7 +128,7 @@ pub fn validate_slicer_input(
             }
         }
         SlicerMode::DateRange => {
-            if !matches!(col_type, DuckDbType::Date | DuckDbType::TimestampTz) {
+            if !col_type.is_date() {
                 return Err(CoreError::InvalidSlicer(format!(
                     "Date Range Slicer requires a DATE or TIMESTAMPTZ column, but `{}` has type {}",
                     col.name, col.duckdb_type
@@ -73,12 +147,7 @@ pub fn validate_slicer_input(
                     include_null,
                 },
             ) => {
-                let mut deduped = Vec::with_capacity(values.len());
-                for v in values {
-                    if !deduped.contains(v) {
-                        deduped.push(v.clone());
-                    }
-                }
+                let deduped = dedupe_strings(values);
                 if deduped.is_empty() && !include_null {
                     None
                 } else {
@@ -89,27 +158,12 @@ pub fn validate_slicer_input(
                 }
             }
             (SlicerMode::NumericRange, SlicerSelection::NumericRange { min, max }) => {
-                if let Some(lo) = min {
-                    if !lo.is_finite() {
-                        return Err(CoreError::InvalidSlicer(
-                            "Numeric Range Slicer minimum must be a finite number".into(),
-                        ));
-                    }
-                }
-                if let Some(hi) = max {
-                    if !hi.is_finite() {
-                        return Err(CoreError::InvalidSlicer(
-                            "Numeric Range Slicer maximum must be a finite number".into(),
-                        ));
-                    }
-                }
-                if let (Some(lo), Some(hi)) = (min, max) {
-                    if lo > hi {
-                        return Err(CoreError::InvalidSlicer(
-                            "Numeric Range Slicer minimum cannot exceed maximum".into(),
-                        ));
-                    }
-                }
+                validate_numeric_bounds(
+                    *min,
+                    *max,
+                    "Numeric Range Slicer",
+                    CoreError::InvalidSlicer,
+                )?;
                 if min.is_none() && max.is_none() {
                     None
                 } else {
@@ -120,39 +174,12 @@ pub fn validate_slicer_input(
                 }
             }
             (SlicerMode::DateRange, SlicerSelection::DateRange { start, end }) => {
-                let clean_start = start
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                let clean_end = end
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                if let Some(ref s) = clean_start {
-                    if !is_valid_iso_date_or_timestamp(s) {
-                        return Err(CoreError::InvalidSlicer(format!(
-                                "Date Range Slicer start `{s}` must be an ISO date (YYYY-MM-DD) or ISO timestamp"
-                            )));
-                    }
-                }
-                if let Some(ref e) = clean_end {
-                    if !is_valid_iso_date_or_timestamp(e) {
-                        return Err(CoreError::InvalidSlicer(format!(
-                                "Date Range Slicer end `{e}` must be an ISO date (YYYY-MM-DD) or ISO timestamp"
-                            )));
-                    }
-                }
-                if let (Some(ref s), Some(ref e)) = (&clean_start, &clean_end) {
-                    let s_day = &s[..10];
-                    let e_day = &e[..10];
-                    if s_day > e_day || (s_day == e_day && s.len() > 10 && e.len() > 10 && s > e) {
-                        return Err(CoreError::InvalidSlicer(
-                            "Date Range Slicer start date cannot be after end date".into(),
-                        ));
-                    }
-                }
+                let (clean_start, clean_end) = normalize_and_validate_date_range(
+                    start.as_deref(),
+                    end.as_deref(),
+                    "Date Range Slicer",
+                    CoreError::InvalidSlicer,
+                )?;
                 if clean_start.is_none() && clean_end.is_none() {
                     None
                 } else {
@@ -173,6 +200,67 @@ pub fn validate_slicer_input(
     Ok((title, normalized_selection))
 }
 
+/// Validates and normalizes `VisualFilter` entries persisted on a `Visual`.
+pub fn validate_and_normalize_visual_filters(
+    filters: Vec<VisualFilter>,
+) -> Result<Vec<VisualFilter>, CoreError> {
+    let mut normalized = Vec::with_capacity(filters.len());
+    for mut filter in filters {
+        if !filter.field.is_non_empty() {
+            return Err(CoreError::InvalidVisual(
+                "Visual Filter must reference a Dataset or Derived Table column".into(),
+            ));
+        }
+        if filter.id.trim().is_empty() {
+            filter.id = uuid::Uuid::new_v4().to_string();
+        }
+        filter.condition = match filter.condition {
+            VisualFilterCondition::Categorical {
+                values,
+                include_null,
+                exclude,
+            } => VisualFilterCondition::Categorical {
+                values: dedupe_strings(&values),
+                include_null,
+                exclude,
+            },
+            VisualFilterCondition::NumericRange { min, max } => {
+                validate_numeric_bounds(
+                    min,
+                    max,
+                    "Visual Filter numeric",
+                    CoreError::InvalidVisual,
+                )?;
+                VisualFilterCondition::NumericRange { min, max }
+            }
+            VisualFilterCondition::DateRange { start, end } => {
+                let (clean_start, clean_end) = normalize_and_validate_date_range(
+                    start.as_deref(),
+                    end.as_deref(),
+                    "Visual Filter",
+                    CoreError::InvalidVisual,
+                )?;
+                VisualFilterCondition::DateRange {
+                    start: clean_start,
+                    end: clean_end,
+                }
+            }
+        };
+        normalized.push(filter);
+    }
+    Ok(normalized)
+}
+
+/// Request parameters for querying available option domains on a `FieldRef`.
+pub struct FieldOptionsQuery<'a> {
+    pub field: &'a FieldRef,
+    pub mode: SlicerMode,
+    pub filter_specs: &'a [FilterSpec],
+    pub current_slicer_id: Option<&'a str>,
+    pub search: Option<&'a str>,
+    pub limit: Option<usize>,
+}
+
 /// Evaluates the available option domain (distinct categorical values with counts, or
 /// numeric/date min–max bounds) for `slicer`, cascading under the active selections of
 /// *sibling* Slicers on the same Page while ignoring ephemeral click CrossFilters.
@@ -185,37 +273,62 @@ pub fn execute_slicer_options_query(
     search: Option<&str>,
     limit: Option<usize>,
 ) -> Result<SlicerOptions, CoreError> {
-    let entry = datasets
-        .get(&slicer.field.dataset_id)
-        .ok_or_else(|| CoreError::DatasetNotFound(slicer.field.dataset_id.clone()))?;
-    let col = resolve_dataset_column(entry.summary, &slicer.field.column)?;
-
-    let plan = build_join_plan(
-        datasets,
-        relationships,
-        &[slicer.field.dataset_id.as_str()],
-        Some(slicer.field.dataset_id.as_str()),
-    )?;
-    let from_sql = plan.from_and_joins_sql();
-
     let sibling_specs: Vec<FilterSpec> = page_slicers
         .iter()
         .filter(|other| other.id != slicer.id)
         .filter_map(FilterSpec::from_page_slicer)
         .collect();
 
+    execute_field_options_query(
+        conn,
+        datasets,
+        relationships,
+        &FieldOptionsQuery {
+            field: &slicer.field,
+            mode: slicer.mode,
+            filter_specs: &sibling_specs,
+            current_slicer_id: Some(slicer.id.as_str()),
+            search,
+            limit,
+        },
+    )
+}
+
+/// Evaluates the option domain (distinct categorical values + counts, numeric min/max, or
+/// date min/max) for any `FieldRef` under optional `filter_specs`.
+pub fn execute_field_options_query(
+    conn: &Connection,
+    datasets: &HashMap<String, DatasetTableRef<'_>>,
+    relationships: &[Relationship],
+    query: &FieldOptionsQuery<'_>,
+) -> Result<SlicerOptions, CoreError> {
+    let entry = datasets
+        .get(&query.field.dataset_id)
+        .ok_or_else(|| CoreError::DatasetNotFound(query.field.dataset_id.clone()))?;
+    let col = resolve_dataset_column(entry.summary, &query.field.column)?;
+
+    let plan = build_join_plan(
+        datasets,
+        relationships,
+        &[query.field.dataset_id.as_str()],
+        Some(query.field.dataset_id.as_str()),
+    )?;
+    let from_sql = plan.from_and_joins_sql();
+
     let filter_clause = build_filter_clause_from_specs(
         datasets,
         relationships,
         &plan,
-        &sibling_specs,
+        query.filter_specs,
         "",
-        Some(slicer.id.as_str()),
+        query.current_slicer_id,
     );
 
-    let qualified_col = plan.qualified_column(&slicer.field.dataset_id, &col.name)?;
+    let qualified_col = plan.qualified_column(&query.field.dataset_id, &col.name)?;
+    let search = query.search;
+    let limit = query.limit;
 
-    match slicer.mode {
+    match query.mode {
         SlicerMode::Categorical => {
             let max_opts = limit
                 .unwrap_or(DEFAULT_SLICER_OPTIONS_LIMIT)

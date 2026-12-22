@@ -3,7 +3,9 @@ use std::collections::{HashMap, HashSet};
 use crate::data_model::{FilterDirection, Relationship};
 use crate::duckdb_loader::{quote_ident, select_expr_for_qualified_column, DuckDbType};
 use crate::reporting::date_bucketing::{date_bucket_to_iso_range, is_iso_date_only, next_iso_day};
-use crate::reporting::{CrossFilter, FieldRef, PageSlicer, SlicerSelection};
+use crate::reporting::{
+    CrossFilter, FieldRef, PageSlicer, SlicerSelection, VisualFilter, VisualFilterCondition,
+};
 use crate::{CoreError, DatasetColumn, DatasetSummary};
 
 #[derive(Debug, Clone, Copy)]
@@ -261,7 +263,10 @@ pub fn build_join_plan(
 pub enum FilterPredicate {
     Categorical {
         values: Vec<String>,
+        /// When `exclude` is `false`, includes `NULL` (`(Blank)`) rows.
+        /// When `exclude` is `true`, excludes `NULL` (`(Blank)`) rows.
         include_null: bool,
+        exclude: bool,
     },
     NumericRange {
         min: Option<f64>,
@@ -294,16 +299,19 @@ impl FilterSpec {
                     FilterPredicate::Categorical {
                         values: vec![bucket.clone()],
                         include_null: false,
+                        exclude: false,
                     }
                 }
             }
             (_, Some(v)) => FilterPredicate::Categorical {
                 values: vec![v.clone()],
                 include_null: false,
+                exclude: false,
             },
             (_, None) => FilterPredicate::Categorical {
                 values: vec![],
                 include_null: true,
+                exclude: false,
             },
         };
         Self {
@@ -326,6 +334,7 @@ impl FilterSpec {
             } => FilterPredicate::Categorical {
                 values: values.clone(),
                 include_null: *include_null,
+                exclude: false,
             },
             SlicerSelection::NumericRange { min, max } => FilterPredicate::NumericRange {
                 min: min.filter(|v| v.is_finite()),
@@ -348,6 +357,45 @@ impl FilterSpec {
             source_visual_id: String::new(),
             source_slicer_id: slicer.id.clone(),
             field: slicer.field.clone(),
+            predicate,
+        })
+    }
+
+    pub fn from_visual_filter(filter: &VisualFilter) -> Option<Self> {
+        if !filter.is_active() {
+            return None;
+        }
+        let predicate = match &filter.condition {
+            VisualFilterCondition::Categorical {
+                values,
+                include_null,
+                exclude,
+            } => FilterPredicate::Categorical {
+                values: values.clone(),
+                include_null: *include_null,
+                exclude: *exclude,
+            },
+            VisualFilterCondition::NumericRange { min, max } => FilterPredicate::NumericRange {
+                min: min.filter(|v| v.is_finite()),
+                max: max.filter(|v| v.is_finite()),
+            },
+            VisualFilterCondition::DateRange { start, end } => FilterPredicate::DateRange {
+                start: start
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+                end: end
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            },
+        };
+        Some(Self {
+            source_visual_id: String::new(),
+            source_slicer_id: String::new(),
+            field: filter.field.clone(),
             predicate,
         })
     }
@@ -472,34 +520,56 @@ pub fn build_filter_clause_from_specs(
             continue;
         }
 
-        // Special handling for `(Blank)` / `NULL` propagating along a pure forward `1 → many` chain
-        // so orphan child rows (whose parent key is NULL or unmatched) match consistently with `LEFT JOIN`.
+        // Special handling for `(Blank)` / `NULL` inclusion or non-blank value exclusion along a pure
+        // forward `1 → many` chain so orphan child rows (whose parent key is NULL or unmatched) match
+        // consistently with `LEFT JOIN`.
         if let FilterPredicate::Categorical {
             ref values,
-            include_null: true,
+            include_null,
+            exclude,
         } = filter.predicate
         {
             if hops.iter().all(|h| h.is_forward) {
-                if let Some(blank_pred) = build_forward_blank_predicate(
-                    filter.field.dataset_id.as_str(),
-                    filter_col,
-                    &hops,
-                    datasets,
-                ) {
-                    if values.is_empty() {
-                        root_predicates.push(blank_pred);
-                        applied_count += 1;
-                        applied_indices.push(filter_idx);
-                        continue;
-                    } else if let Some((val_pred, mut val_params)) = build_forward_values_predicate(
+                if !exclude && include_null {
+                    if let Some(blank_pred) = build_forward_blank_predicate(
+                        filter.field.dataset_id.as_str(),
+                        filter_col,
+                        &hops,
+                        datasets,
+                    ) {
+                        if values.is_empty() {
+                            root_predicates.push(blank_pred);
+                            applied_count += 1;
+                            applied_indices.push(filter_idx);
+                            continue;
+                        } else if let Some((val_pred, mut val_params)) =
+                            build_forward_values_predicate(
+                                filter.field.dataset_id.as_str(),
+                                filter_col,
+                                values,
+                                &hops,
+                                datasets,
+                                false,
+                            )
+                        {
+                            root_predicates.push(format!("({val_pred} OR {blank_pred})"));
+                            root_params.append(&mut val_params);
+                            applied_count += 1;
+                            applied_indices.push(filter_idx);
+                            continue;
+                        }
+                    }
+                } else if exclude && !include_null && !values.is_empty() {
+                    if let Some((excl_pred, mut excl_params)) = build_forward_values_predicate(
                         filter.field.dataset_id.as_str(),
                         filter_col,
                         values,
                         &hops,
                         datasets,
+                        true,
                     ) {
-                        root_predicates.push(format!("({val_pred} OR {blank_pred})"));
-                        root_params.append(&mut val_params);
+                        root_predicates.push(excl_pred);
+                        root_params.append(&mut excl_params);
                         applied_count += 1;
                         applied_indices.push(filter_idx);
                         continue;
@@ -637,6 +707,7 @@ fn build_forward_values_predicate(
     values: &[String],
     hops: &[PropagationHop<'_>],
     datasets: &HashMap<String, DatasetTableRef<'_>>,
+    negate: bool,
 ) -> Option<(String, Vec<String>)> {
     let mut current_subq: Option<String> = None;
     let mut params: Vec<String> = Vec::new();
@@ -661,6 +732,7 @@ fn build_forward_values_predicate(
                     &FilterPredicate::Categorical {
                         values: values.to_vec(),
                         include_null: false,
+                        exclude: false,
                     },
                 )?;
                 params.append(&mut bound);
@@ -680,7 +752,12 @@ fn build_forward_values_predicate(
         };
 
         if idx + 1 == hops.len() {
-            return Some((format!("t0.{dst_key_ident} IN ({subq})"), params));
+            let final_sql = if negate {
+                format!("(t0.{dst_key_ident} IS NULL OR t0.{dst_key_ident} NOT IN ({subq}))")
+            } else {
+                format!("t0.{dst_key_ident} IN ({subq})")
+            };
+            return Some((final_sql, params));
         }
 
         current_subq = Some(subq);
@@ -757,12 +834,13 @@ fn build_predicate_sql(
         FilterPredicate::Categorical {
             values,
             include_null,
+            exclude,
         } => {
             if values.is_empty() && !include_null {
                 return None;
             }
             let mut params = Vec::with_capacity(values.len());
-            let in_clause = if values.is_empty() {
+            let values_clause = if values.is_empty() {
                 None
             } else {
                 let (lhs, placeholder) = match col_type {
@@ -786,7 +864,14 @@ fn build_predicate_sql(
                 for v in values {
                     params.push(v.clone());
                 }
-                if values.len() == 1 {
+                if *exclude {
+                    if values.len() == 1 {
+                        Some(format!("{lhs} != {placeholder}"))
+                    } else {
+                        let placeholders = vec![placeholder; values.len()].join(", ");
+                        Some(format!("{lhs} NOT IN ({placeholders})"))
+                    }
+                } else if values.len() == 1 {
                     Some(format!("{lhs} = {placeholder}"))
                 } else {
                     let placeholders = vec![placeholder; values.len()].join(", ");
@@ -794,11 +879,20 @@ fn build_predicate_sql(
                 }
             };
 
-            let sql = match (in_clause, *include_null) {
-                (Some(clause), true) => format!("({clause} OR {col_expr} IS NULL)"),
-                (Some(clause), false) => clause,
-                (None, true) => format!("{col_expr} IS NULL"),
-                (None, false) => return None,
+            let sql = if *exclude {
+                match (values_clause, *include_null) {
+                    (Some(clause), true) => format!("({col_expr} IS NOT NULL AND {clause})"),
+                    (Some(clause), false) => format!("({col_expr} IS NULL OR {clause})"),
+                    (None, true) => format!("{col_expr} IS NOT NULL"),
+                    (None, false) => return None,
+                }
+            } else {
+                match (values_clause, *include_null) {
+                    (Some(clause), true) => format!("({clause} OR {col_expr} IS NULL)"),
+                    (Some(clause), false) => clause,
+                    (None, true) => format!("{col_expr} IS NULL"),
+                    (None, false) => return None,
+                }
             };
             Some((sql, params))
         }

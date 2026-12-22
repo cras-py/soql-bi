@@ -1306,4 +1306,226 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
       ]);
     });
   });
+
+  it("adds, toggles Include/Exclude, updates, badges, and removes per-Visual Visual Filters in the Inspector", async () => {
+    const oppDatasets: DatasetSummary[] = [
+      {
+        id: "ds-opp",
+        name: "Opportunities",
+        orgConnectionId: "org-1",
+        soql: "SELECT Id, StageName, Amount FROM Opportunity",
+        maxRows: 1000,
+        rowCount: 3,
+        columns: [
+          { name: "StageName", duckdbType: "VARCHAR", salesforceType: "picklist" },
+          {
+            name: "Amount",
+            duckdbType: "DECIMAL(18,2)",
+            salesforceType: "currency",
+          },
+        ],
+      },
+    ];
+
+    invokeMock.mockImplementation(async (cmd, args) => {
+      if (cmd === "query_field_options") {
+        const { mode } = args as { mode: string };
+        if (mode === "numericRange") {
+          return { kind: "numericRange", min: 100, max: 10000 };
+        }
+        return {
+          kind: "categorical",
+          options: [
+            { value: "Closed Won", count: 5 },
+            { value: "Closed Lost", count: 2 },
+          ],
+          hasNull: true,
+          nullCount: 1,
+          totalDistinct: 2,
+          truncated: false,
+        };
+      }
+      if (cmd === "query_visual") {
+        return {
+          kind: "kpiCard",
+          valueLabel: "SUM(Amount)",
+          value: 5000,
+          recordCount: 5,
+          format: "currency",
+          decimals: 0,
+          prefix: null,
+          suffix: null,
+          appliedFilterCount: 1,
+        };
+      }
+      throw new Error(`unexpected cmd: ${cmd}`);
+    });
+
+    let currentReports: Report[] = [
+      {
+        id: "rep-vf",
+        name: "VF Report",
+        pages: [
+          {
+            id: "page-vf",
+            name: "Page 1",
+            visuals: [
+              {
+                id: "vis-kpi",
+                title: "Pipeline KPI",
+                layout: { colSpan: 6, rowSpan: 1 },
+                config: {
+                  kind: "kpiCard",
+                  valueField: { datasetId: "ds-opp", column: "Amount" },
+                  measureId: null,
+                  aggregation: "sum",
+                  format: "currency",
+                  decimals: 0,
+                  prefix: null,
+                  suffix: null,
+                },
+                filters: [],
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    const onSaveVisual = vi.fn(
+      async (_repId: string, _pageId: string, input: VisualInput) => {
+        const updated: Visual = {
+          id: input.id ?? "vis-kpi",
+          title: input.title,
+          layout: input.layout,
+          config: input.config,
+          filters: input.filters ?? [],
+        };
+        currentReports = currentReports.map((r) => ({
+          ...r,
+          pages: r.pages.map((p) => ({
+            ...p,
+            visuals: p.visuals.map((v) => (v.id === updated.id ? updated : v)),
+          })),
+        }));
+        return updated;
+      },
+    );
+
+    const renderView = () => (
+      <ReportView
+        reports={currentReports}
+        datasets={oppDatasets}
+        dataVersion={1}
+        onCreateReport={vi.fn()}
+        onDeleteReport={vi.fn()}
+        onCreatePage={vi.fn()}
+        onDeletePage={vi.fn()}
+        onSaveVisual={onSaveVisual}
+        onDeleteVisual={vi.fn()}
+        onReorderVisuals={vi.fn()}
+      />
+    );
+
+    const { rerender } = render(renderView());
+
+    const vfSection = await screen.findByRole("region", {
+      name: "Filters on this Visual",
+    });
+
+    // Add a categorical Visual Filter on StageName
+    fireEvent.click(within(vfSection).getByRole("button", { name: "+ Add Filter" }));
+    fireEvent.click(within(vfSection).getByRole("button", { name: "Add Visual Filter" }));
+
+    await waitFor(() => expect(onSaveVisual).toHaveBeenCalledTimes(1));
+    rerender(renderView());
+
+    // Options load via query_field_options; toggle Exclude mode and check Closed Lost
+    const closedLostCheckbox = await within(vfSection).findByLabelText(/Closed Lost/i);
+    fireEvent.click(within(vfSection).getByRole("button", { name: "Exclude" }));
+    await waitFor(() => expect(onSaveVisual).toHaveBeenCalledTimes(2));
+    rerender(renderView());
+
+    fireEvent.click(closedLostCheckbox);
+    await waitFor(() =>
+      expect(onSaveVisual).toHaveBeenLastCalledWith(
+        "rep-vf",
+        "page-vf",
+        expect.objectContaining({
+          id: "vis-kpi",
+          filters: [
+            expect.objectContaining({
+              field: { datasetId: "ds-opp", column: "StageName" },
+              condition: {
+                kind: "categorical",
+                values: ["Closed Lost"],
+                includeNull: false,
+                exclude: true,
+              },
+            }),
+          ],
+        }),
+      ),
+    );
+    rerender(renderView());
+
+    // Visual card header displays "1 Visual Filter" badge and Inspector shows summary
+    expect(await screen.findByText("1 Visual Filter")).toBeInTheDocument();
+    expect(vfSection).toHaveTextContent(/Excludes Closed Lost/i);
+
+    // Add a NumericRange Visual Filter on Amount -> validates min <= max, applies, shows plural badge
+    fireEvent.click(within(vfSection).getByRole("button", { name: "+ Add Filter" }));
+    fireEvent.change(
+      within(vfSection).getByLabelText("Visual Filter Field"),
+      { target: { value: "ds-opp::Amount" } },
+    );
+    fireEvent.click(within(vfSection).getByRole("button", { name: "Add Visual Filter" }));
+    await waitFor(() => expect(onSaveVisual).toHaveBeenCalledTimes(4));
+    rerender(renderView());
+
+    const minInput = await within(vfSection).findByLabelText(
+      "Minimum for Opportunities.Amount",
+    );
+    const maxInput = within(vfSection).getByLabelText(
+      "Maximum for Opportunities.Amount",
+    );
+    fireEvent.change(minInput, { target: { value: "500" } });
+    fireEvent.change(maxInput, { target: { value: "100" } });
+    fireEvent.click(within(vfSection).getByRole("button", { name: "Apply" }));
+    expect(await within(vfSection).findByRole("alert")).toHaveTextContent(
+      /Minimum cannot exceed maximum/i,
+    );
+
+    fireEvent.change(minInput, { target: { value: "250" } });
+    fireEvent.change(maxInput, { target: { value: "2500" } });
+    fireEvent.click(within(vfSection).getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(onSaveVisual).toHaveBeenCalledTimes(5));
+    rerender(renderView());
+    expect(await screen.findByText("2 Visual Filters")).toBeInTheDocument();
+
+    // Removing both Visual Filters clears them and drops the badge
+    fireEvent.click(
+      within(vfSection).getByRole("button", {
+        name: "Remove Visual Filter Opportunities.Amount",
+      }),
+    );
+    await waitFor(() => expect(onSaveVisual).toHaveBeenCalledTimes(6));
+    rerender(renderView());
+    expect(await screen.findByText("1 Visual Filter")).toBeInTheDocument();
+
+    fireEvent.click(
+      within(vfSection).getByRole("button", {
+        name: "Remove Visual Filter Opportunities.StageName",
+      }),
+    );
+    await waitFor(() =>
+      expect(onSaveVisual).toHaveBeenLastCalledWith(
+        "rep-vf",
+        "page-vf",
+        expect.objectContaining({ id: "vis-kpi", filters: [] }),
+      ),
+    );
+    rerender(renderView());
+    expect(screen.queryByText(/^\d+ Visual Filters?$/)).toBeNull();
+  });
 });

@@ -951,16 +951,82 @@ impl VisualConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum VisualFilterCondition {
+    #[serde(rename_all = "camelCase")]
+    Categorical {
+        #[serde(default)]
+        values: Vec<String>,
+        /// When `exclude` is `false`, matches `NULL` (`(Blank)`) rows in addition to `values`.
+        /// When `exclude` is `true`, excludes `NULL` (`(Blank)`) rows in addition to `values`.
+        #[serde(default)]
+        include_null: bool,
+        #[serde(default)]
+        exclude: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    NumericRange {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<f64>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DateRange {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<String>,
+    },
+}
+
+impl VisualFilterCondition {
+    pub fn is_active(&self) -> bool {
+        match self {
+            Self::Categorical {
+                values,
+                include_null,
+                ..
+            } => !values.is_empty() || *include_null,
+            Self::NumericRange { min, max } => {
+                min.is_some_and(|v| v.is_finite()) || max.is_some_and(|v| v.is_finite())
+            }
+            Self::DateRange { start, end } => {
+                start.as_deref().is_some_and(|s| !s.trim().is_empty())
+                    || end.as_deref().is_some_and(|s| !s.trim().is_empty())
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualFilter {
+    #[serde(default)]
+    pub id: String,
+    pub field: FieldRef,
+    pub condition: VisualFilterCondition,
+}
+
+impl VisualFilter {
+    pub fn is_active(&self) -> bool {
+        self.field.is_non_empty() && self.condition.is_active()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Visual {
     pub id: String,
     pub title: String,
     pub layout: GridLayout,
     pub config: VisualConfig,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<VisualFilter>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VisualInput {
     #[serde(default)]
@@ -969,6 +1035,8 @@ pub struct VisualInput {
     #[serde(default)]
     pub layout: GridLayout,
     pub config: VisualConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filters: Option<Vec<VisualFilter>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -10,10 +10,13 @@ import type {
   GridLayout,
   Measure,
   NumberFormat,
+  SlicerMode,
   SortDirection,
   ValueField,
   Visual,
   VisualConfig,
+  VisualFilter,
+  VisualFilterCondition,
   VisualKind,
 } from "./ipc";
 
@@ -1141,6 +1144,70 @@ export function resolvedDateGranularityLabel(
   return isResolvedDateField(meta)
     ? dateGranularityLabel(ref.dateGranularity)
     : null;
+}
+
+export function isVisualFilterActive(filter: VisualFilter): boolean {
+  const c = filter.condition;
+  switch (c.kind) {
+    case "categorical":
+      return c.values.length > 0 || c.includeNull;
+    case "numericRange":
+      return (
+        (typeof c.min === "number" && Number.isFinite(c.min)) ||
+        (typeof c.max === "number" && Number.isFinite(c.max))
+      );
+    case "dateRange":
+      return Boolean(c.start?.trim()) || Boolean(c.end?.trim());
+  }
+}
+
+export function countActiveVisualFilters(
+  filters: VisualFilter[] | undefined,
+): number {
+  if (!filters || filters.length === 0) return 0;
+  return filters.filter(isVisualFilterActive).length;
+}
+
+export function defaultVisualFilterConditionForMode(
+  mode: SlicerMode,
+): VisualFilterCondition {
+  switch (mode) {
+    case "categorical":
+      return { kind: "categorical", values: [], includeNull: false, exclude: false };
+    case "numericRange":
+      return { kind: "numericRange", min: null, max: null };
+    case "dateRange":
+      return { kind: "dateRange", start: null, end: null };
+  }
+}
+
+export function formatVisualFilterSummary(filter: VisualFilter): string {
+  const c = filter.condition;
+  switch (c.kind) {
+    case "categorical": {
+      const items = [...c.values, ...(c.includeNull ? ["(Blank)"] : [])];
+      if (items.length === 0) return "All (inactive)";
+      const verb = c.exclude ? "Excludes" : "Includes";
+      if (items.length <= 2) return `${verb} ${items.join(", ")}`;
+      return `${verb} ${items.length} values`;
+    }
+    case "numericRange": {
+      const hasMin = typeof c.min === "number" && Number.isFinite(c.min);
+      const hasMax = typeof c.max === "number" && Number.isFinite(c.max);
+      if (hasMin && hasMax) return `${c.min} – ${c.max}`;
+      if (hasMin) return `≥ ${c.min}`;
+      if (hasMax) return `≤ ${c.max}`;
+      return "Any number (inactive)";
+    }
+    case "dateRange": {
+      const start = c.start?.trim() || null;
+      const end = c.end?.trim() || null;
+      if (start && end) return `${start} .. ${end}`;
+      if (start) return `From ${start}`;
+      if (end) return `Through ${end}`;
+      return "Any date (inactive)";
+    }
+  }
 }
 
 export interface ResolvedFieldMeta {

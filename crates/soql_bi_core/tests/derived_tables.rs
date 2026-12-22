@@ -393,6 +393,7 @@ fn authors_chains_validates_and_queries_derived_tables_in_data_model_and_reports
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Won Revenue by Account".to_string(),
                 layout: GridLayout {
@@ -787,6 +788,7 @@ fn handles_sql_edge_cases_updates_out_of_order_topo_refresh_dt_relationships_and
             &report.id,
             &page_id,
             VisualInput {
+                filters: None,
                 id: None,
                 title: "Won Total by Edge Account".to_string(),
                 layout: GridLayout {
