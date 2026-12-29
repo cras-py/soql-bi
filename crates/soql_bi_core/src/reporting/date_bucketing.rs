@@ -1,14 +1,15 @@
 use crate::duckdb_loader::DuckDbType;
 
-use super::types::DateGranularity;
+use super::types::{DateGranularity, FiscalCalendar, FiscalYearNaming};
 
 /// Builds an ICU-free DuckDB SQL expression bucketing a `DATE` or `TIMESTAMPTZ` column into
-/// chronologically sortable calendar labels (`2026`, `2026-Q1`, `2026-03`, `2026-W12`, `2026-03-15`).
-/// Returns `None` when `col_type` is not a date/timestamp type.
+/// chronologically sortable calendar (`2026`, `2026-Q1`, `2026-03`, `2026-W12`, `2026-03-15`) or
+/// fiscal (`FY2027`, `FY2027-Q1`) labels. Returns `None` when `col_type` is not a date/timestamp type.
 pub(crate) fn sql_date_bucket_expr(
     qualified: &str,
     col_type: &DuckDbType,
     granularity: DateGranularity,
+    fiscal_calendar: &FiscalCalendar,
 ) -> Option<String> {
     let date_expr = match col_type {
         DuckDbType::Date => qualified.to_string(),
@@ -18,6 +19,22 @@ pub(crate) fn sql_date_bucket_expr(
             format!("TRY_CAST(SUBSTR(CAST({qualified} AS VARCHAR), 1, 10) AS DATE)")
         }
         _ => return None,
+    };
+
+    let start_month = fiscal_calendar.start_month.clamp(1, 12);
+    let fiscal_year_sql = || -> String {
+        if start_month == 1 {
+            format!("year({date_expr})")
+        } else {
+            match fiscal_calendar.year_naming {
+                FiscalYearNaming::EndingYear => format!(
+                    "(year({date_expr}) + CASE WHEN month({date_expr}) >= {start_month} THEN 1 ELSE 0 END)"
+                ),
+                FiscalYearNaming::StartingYear => format!(
+                    "(year({date_expr}) - CASE WHEN month({date_expr}) < {start_month} THEN 1 ELSE 0 END)"
+                ),
+            }
+        }
     };
 
     let bucket_expr = match granularity {
@@ -30,6 +47,15 @@ pub(crate) fn sql_date_bucket_expr(
             "CAST(isoyear({date_expr}) AS VARCHAR) || '-W' || LPAD(CAST(week({date_expr}) AS VARCHAR), 2, '0')"
         ),
         DateGranularity::Day => format!("strftime({date_expr}, '%Y-%m-%d')"),
+        DateGranularity::FiscalYear => {
+            let fy = fiscal_year_sql();
+            format!("'FY' || LPAD(CAST({fy} AS VARCHAR), 4, '0')")
+        }
+        DateGranularity::FiscalQuarter => {
+            let fy = fiscal_year_sql();
+            let fq = format!("(((month({date_expr}) - {start_month} + 12) % 12) // 3 + 1)");
+            format!("'FY' || LPAD(CAST({fy} AS VARCHAR), 4, '0') || '-Q' || CAST({fq} AS VARCHAR)")
+        }
     };
 
     Some(format!("COALESCE({bucket_expr}, '(Blank)')"))
@@ -129,11 +155,72 @@ pub(crate) fn next_iso_day(iso_date: &str) -> Option<String> {
     Some(format!("{year:04}-{month:02}-{day:02}"))
 }
 
-/// Converts a calendar date-hierarchy bucket label (`2026`, `2026-Q1`, `2026-03`, `2026-W12`,
-/// `2026-03-15`) into an inclusive `(start_iso_date, end_iso_date)` calendar range.
+fn add_months(year: i32, month: u32, delta_months: u32) -> (i32, u32) {
+    let zero_based = (month - 1) + delta_months;
+    (year + (zero_based / 12) as i32, (zero_based % 12) + 1)
+}
+
+fn fiscal_year_start_calendar_year(fiscal_year: i32, calendar: &FiscalCalendar) -> Option<i32> {
+    let start_month = calendar.start_month;
+    if !(1..=12).contains(&start_month) {
+        return None;
+    }
+    let start_year = if start_month == 1 {
+        fiscal_year
+    } else {
+        match calendar.year_naming {
+            FiscalYearNaming::EndingYear => fiscal_year - 1,
+            FiscalYearNaming::StartingYear => fiscal_year,
+        }
+    };
+    if !(1..=9999).contains(&start_year) {
+        return None;
+    }
+    Some(start_year)
+}
+
+fn fiscal_month_span_to_iso_range(
+    fiscal_year: i32,
+    fiscal_calendar: &FiscalCalendar,
+    start_offset_months: u32,
+    span_months: u32,
+) -> Option<(String, String)> {
+    if !(1..=9999).contains(&fiscal_year) || span_months == 0 {
+        return None;
+    }
+    let start_year = fiscal_year_start_calendar_year(fiscal_year, fiscal_calendar)?;
+    let start_month = u32::from(fiscal_calendar.start_month);
+    let (sy, sm) = add_months(start_year, start_month, start_offset_months);
+    let (ey, em) = add_months(
+        start_year,
+        start_month,
+        start_offset_months + span_months - 1,
+    );
+    if !(1..=9999).contains(&sy) || !(1..=9999).contains(&ey) {
+        return None;
+    }
+    let end_day = days_in_month(ey, em)?;
+    Some((
+        format!("{sy:04}-{sm:02}-01"),
+        format!("{ey:04}-{em:02}-{end_day:02}"),
+    ))
+}
+
+/// Converts a calendar or fiscal date-hierarchy bucket label using the default January calendar.
 pub fn date_bucket_to_iso_range(
     granularity: DateGranularity,
     raw_bucket: &str,
+) -> Option<(String, String)> {
+    date_bucket_to_iso_range_with_calendar(granularity, raw_bucket, &FiscalCalendar::default())
+}
+
+/// Converts a calendar (`2026`, `2026-Q1`, `2026-03`, `2026-W12`, `2026-03-15`) or fiscal
+/// (`FY2027`, `FY2027-Q1`) date-hierarchy bucket label into an inclusive `(start_iso_date, end_iso_date)`
+/// calendar range according to `fiscal_calendar`.
+pub fn date_bucket_to_iso_range_with_calendar(
+    granularity: DateGranularity,
+    raw_bucket: &str,
+    fiscal_calendar: &FiscalCalendar,
 ) -> Option<(String, String)> {
     let bucket = raw_bucket.trim();
     match granularity {
@@ -217,6 +304,26 @@ pub fn date_bucket_to_iso_range(
             let (year, month, day) = parse_iso_date(bucket)?;
             let iso = format!("{year:04}-{month:02}-{day:02}");
             Some((iso.clone(), iso))
+        }
+        DateGranularity::FiscalYear => {
+            let b = bucket.as_bytes();
+            if b.len() != 6 || b[0] != b'F' || b[1] != b'Y' {
+                return None;
+            }
+            let fiscal_year = parse_ascii_i32(&bucket[2..6])?;
+            fiscal_month_span_to_iso_range(fiscal_year, fiscal_calendar, 0, 12)
+        }
+        DateGranularity::FiscalQuarter => {
+            let b = bucket.as_bytes();
+            if b.len() != 9 || b[0] != b'F' || b[1] != b'Y' || b[6] != b'-' || b[7] != b'Q' {
+                return None;
+            }
+            let fiscal_year = parse_ascii_i32(&bucket[2..6])?;
+            let quarter = parse_ascii_u32(&bucket[8..9])?;
+            if !(1..=4).contains(&quarter) {
+                return None;
+            }
+            fiscal_month_span_to_iso_range(fiscal_year, fiscal_calendar, (quarter - 1) * 3, 3)
         }
     }
 }

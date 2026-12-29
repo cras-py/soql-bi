@@ -12,7 +12,7 @@ use crate::data_model::Relationship;
 use crate::derived_tables::DerivedTableDefinition;
 use crate::duckdb_loader::{create_empty_table, quote_ident};
 use crate::measures::Measure;
-use crate::reporting::Report;
+use crate::reporting::{FiscalCalendar, Report};
 use crate::sf_cli::{discover_sf_orgs, CliRunner, DiscoveredSfOrg};
 use crate::{
     CoreError, DatasetSummary, OrgAuthStatus, OrgConnection, QueryDefinition, StoredDataset,
@@ -88,6 +88,8 @@ pub struct WorkbookManifest {
     pub relationships: Vec<Relationship>,
     #[serde(default)]
     pub reports: Vec<Report>,
+    #[serde(default, skip_serializing_if = "FiscalCalendar::is_default")]
+    pub fiscal_calendar: FiscalCalendar,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,6 +338,7 @@ fn write_archive_to_path(
         datasets: dataset_manifests,
         relationships: session.relationships.clone(),
         reports: session.reports.clone(),
+        fiscal_calendar: session.fiscal_calendar,
     };
 
     let manifest_json = serde_json::to_vec_pretty(&manifest)
@@ -519,6 +522,7 @@ pub(crate) fn open_workbook_from_path(
     }
     session.relationships = manifest.relationships;
     session.reports = manifest.reports;
+    session.fiscal_calendar = manifest.fiscal_calendar.validated()?;
 
     let (status, template_name) = if manifest.is_template {
         session.current_workbook_path = None;

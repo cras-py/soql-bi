@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { SlicerControl } from "./SlicerControl";
 import type {
   DatasetSummary,
+  FiscalCalendar,
   PageSlicer,
   SlicerInput,
   SlicerMode,
@@ -20,6 +21,7 @@ interface PageSlicerBarProps {
   datasets: DatasetSummary[];
   brokenSlicerIds: Set<string>;
   dataVersion: number;
+  fiscalCalendar?: FiscalCalendar;
   onSaveSlicer: (slicer: SlicerInput) => Promise<void>;
   onDeleteSlicer: (slicerId: string) => Promise<void>;
   onClearPageSlicers: () => Promise<void>;
@@ -32,6 +34,7 @@ export function PageSlicerBar({
   datasets,
   brokenSlicerIds,
   dataVersion,
+  fiscalCalendar,
   onSaveSlicer,
   onDeleteSlicer,
   onClearPageSlicers,
@@ -143,6 +146,7 @@ export function PageSlicerBar({
               broken={brokenSlicerIds.has(slicer.id)}
               fieldLabel={`${meta.datasetName}.${meta.columnName}`}
               fieldDuckDbType={meta.duckdbType ?? ""}
+              fiscalCalendar={fiscalCalendar}
               onSaveSlicer={onSaveSlicer}
               onDeleteSlicer={onDeleteSlicer}
             />

@@ -17,7 +17,7 @@ use crate::join_planner::{DatasetTableRef, FilterSpec};
 use crate::measures::Measure;
 use crate::{BrokenReferenceKind, CoreError, DatasetSummary, SchemaDriftWarning};
 
-pub use date_bucketing::date_bucket_to_iso_range;
+pub use date_bucketing::{date_bucket_to_iso_range, date_bucket_to_iso_range_with_calendar};
 pub use slicer::{
     compute_slicer_schema_drift_warnings, execute_field_options_query,
     execute_slicer_options_query, validate_and_normalize_visual_filters, validate_slicer_input,
@@ -25,10 +25,10 @@ pub use slicer::{
 };
 pub use types::{
     Aggregation, CategoricalSlicerOption, ChartSeries, ChartSortBy, CrossFilter, DateGranularity,
-    FieldRef, GridLayout, MatrixRow, MatrixValueSpec, NumberFormat, Page, PageSlicer, Report,
-    ScatterPoint, ScatterSeries, SlicerInput, SlicerMode, SlicerOptions, SlicerSelection,
-    SortDirection, ValueField, Visual, VisualConfig, VisualData, VisualFilter,
-    VisualFilterCondition, VisualInput, VisualTableColumn, DEFAULT_BAR_CHART_LIMIT,
+    FieldRef, FiscalCalendar, FiscalYearNaming, GridLayout, MatrixRow, MatrixValueSpec,
+    NumberFormat, Page, PageSlicer, Report, ScatterPoint, ScatterSeries, SlicerInput, SlicerMode,
+    SlicerOptions, SlicerSelection, SortDirection, ValueField, Visual, VisualConfig, VisualData,
+    VisualFilter, VisualFilterCondition, VisualInput, VisualTableColumn, DEFAULT_BAR_CHART_LIMIT,
     DEFAULT_MATRIX_COL_LIMIT, DEFAULT_MATRIX_ROW_LIMIT, DEFAULT_SCATTER_LIMIT,
     DEFAULT_TABLE_PAGE_SIZE,
 };
@@ -53,6 +53,7 @@ pub fn execute_visual_query(
     measures: &[Measure],
     slicers: &[PageSlicer],
     filters: &[CrossFilter],
+    fiscal_calendar: &FiscalCalendar,
     offset: usize,
 ) -> Result<VisualData, CoreError> {
     execute_visual_query_with_mode(
@@ -63,6 +64,7 @@ pub fn execute_visual_query(
         measures,
         slicers,
         filters,
+        fiscal_calendar,
         TableQueryMode::Paged { offset },
     )
 }
@@ -78,6 +80,7 @@ pub(crate) fn execute_visual_query_with_mode(
     measures: &[Measure],
     slicers: &[PageSlicer],
     filters: &[CrossFilter],
+    fiscal_calendar: &FiscalCalendar,
     table_mode: TableQueryMode,
 ) -> Result<VisualData, CoreError> {
     let mut combined_filters: Vec<FilterSpec> =
@@ -88,7 +91,10 @@ pub(crate) fn execute_visual_query_with_mode(
         }
     }
     for cf in filters {
-        combined_filters.push(FilterSpec::from_cross_filter(cf));
+        combined_filters.push(FilterSpec::from_cross_filter_with_calendar(
+            cf,
+            fiscal_calendar,
+        ));
     }
     for vf in &visual.filters {
         if let Some(spec) = FilterSpec::from_visual_filter(vf) {
@@ -103,6 +109,7 @@ pub(crate) fn execute_visual_query_with_mode(
         relationships,
         measures,
         filters: &combined_filters,
+        fiscal_calendar,
     };
 
     match visual.config.as_view() {

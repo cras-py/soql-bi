@@ -210,6 +210,18 @@ export interface RefreshAllOutcome {
   warnings: SchemaDriftWarning[];
 }
 
+export type FiscalYearNaming = "endingYear" | "startingYear";
+
+export interface FiscalCalendar {
+  startMonth: number;
+  yearNaming: FiscalYearNaming;
+}
+
+export const DEFAULT_FISCAL_CALENDAR: FiscalCalendar = {
+  startMonth: 1,
+  yearNaming: "endingYear",
+};
+
 export interface DataModelSnapshot {
   queries: QueryDefinition[];
   derivedTables?: DerivedTableDefinition[];
@@ -218,6 +230,7 @@ export interface DataModelSnapshot {
   relationships: Relationship[];
   warnings: SchemaDriftWarning[];
   queryLimitWarning: string | null;
+  fiscalCalendar?: FiscalCalendar;
 }
 
 export interface SObjectSummary {
@@ -239,7 +252,14 @@ export interface SObjectSchema {
   fields: SObjectFieldSummary[];
 }
 
-export type DateGranularity = "year" | "quarter" | "month" | "week" | "day";
+export type DateGranularity =
+  | "year"
+  | "quarter"
+  | "month"
+  | "week"
+  | "day"
+  | "fiscalYear"
+  | "fiscalQuarter";
 
 export interface FieldRef {
   datasetId: string;
@@ -645,6 +665,16 @@ export async function listOrgConnections(): Promise<OrgConnection[]> {
 
 export async function getWorkbookStatus(): Promise<WorkbookFileStatus> {
   return invoke<WorkbookFileStatus>("get_workbook_status");
+}
+
+export async function getFiscalCalendar(): Promise<FiscalCalendar> {
+  return invoke<FiscalCalendar>("get_fiscal_calendar");
+}
+
+export async function setFiscalCalendar(
+  calendar: FiscalCalendar,
+): Promise<FiscalCalendar> {
+  return invoke<FiscalCalendar>("set_fiscal_calendar", { calendar });
 }
 
 export async function pickSaveWorkbookPath(

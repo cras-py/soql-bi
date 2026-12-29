@@ -6,10 +6,11 @@ use serde_json::{json, Value};
 use soql_bi_core::salesforce::DescribeField;
 use soql_bi_core::soql::FlattenedDataset;
 use soql_bi_core::{
-    date_bucket_to_iso_range, Aggregation, ChartSortBy, CliRunner, CoreError, CrossFilter,
-    DateGranularity, DiscoveredSfOrg, FetchedQueryData, FieldRef, FilterDirection, GridLayout,
-    NumberFormat, RelationshipInput, SaveMeasureInput, SaveQueryInput, SortDirection, ValueField,
-    VisualConfig, VisualData, VisualInput, WorkbookSession,
+    date_bucket_to_iso_range, date_bucket_to_iso_range_with_calendar, Aggregation, ChartSortBy,
+    CliRunner, CoreError, CrossFilter, DateGranularity, DiscoveredSfOrg, FetchedQueryData,
+    FieldRef, FilterDirection, FiscalCalendar, FiscalYearNaming, GridLayout, NumberFormat,
+    RelationshipInput, SaveMeasureInput, SaveQueryInput, SortDirection, ValueField, VisualConfig,
+    VisualData, VisualInput, WorkbookSession,
 };
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
@@ -1037,4 +1038,552 @@ fn cross_filters_siblings_from_bucketed_dates_and_persists_with_v1_compat() {
         other => panic!("unexpected legacy visual config: {other:?}"),
     }
     let _ = std::fs::remove_file(&legacy_path);
+}
+
+#[test]
+fn date_bucket_to_iso_range_with_calendar_handles_fiscal_calendars_and_leap_years() {
+    // 1. Default January start (EndingYear and StartingYear must agree)
+    for naming in [FiscalYearNaming::EndingYear, FiscalYearNaming::StartingYear] {
+        let jan = FiscalCalendar::new(1, naming).unwrap();
+        assert_eq!(
+            date_bucket_to_iso_range_with_calendar(DateGranularity::FiscalYear, "FY2026", &jan),
+            Some(("2026-01-01".into(), "2026-12-31".into()))
+        );
+        assert_eq!(
+            date_bucket_to_iso_range_with_calendar(
+                DateGranularity::FiscalQuarter,
+                "FY2026-Q1",
+                &jan
+            ),
+            Some(("2026-01-01".into(), "2026-03-31".into()))
+        );
+    }
+
+    // 2. Salesforce standard February start (EndingYear: Feb 2026 – Jan 2027 = FY2027)
+    let feb_end = FiscalCalendar::new(2, FiscalYearNaming::EndingYear).unwrap();
+    assert_eq!(
+        date_bucket_to_iso_range_with_calendar(DateGranularity::FiscalYear, "FY2027", &feb_end),
+        Some(("2026-02-01".into(), "2027-01-31".into()))
+    );
+    assert_eq!(
+        date_bucket_to_iso_range_with_calendar(
+            DateGranularity::FiscalQuarter,
+            "FY2027-Q1",
+            &feb_end
+        ),
+        Some(("2026-02-01".into(), "2026-04-30".into()))
+    );
+    assert_eq!(
+        date_bucket_to_iso_range_with_calendar(
+            DateGranularity::FiscalQuarter,
+            "FY2027-Q4",
+            &feb_end
+        ),
+        Some(("2026-11-01".into(), "2027-01-31".into()))
+    );
+
+    // 3. February start with StartingYear (Feb 2026 – Jan 2027 = FY2026)
+    let feb_start = FiscalCalendar::new(2, FiscalYearNaming::StartingYear).unwrap();
+    assert_eq!(
+        date_bucket_to_iso_range_with_calendar(DateGranularity::FiscalYear, "FY2026", &feb_start),
+        Some(("2026-02-01".into(), "2027-01-31".into()))
+    );
+    assert_eq!(
+        date_bucket_to_iso_range_with_calendar(
+            DateGranularity::FiscalQuarter,
+            "FY2026-Q4",
+            &feb_start
+        ),
+        Some(("2026-11-01".into(), "2027-01-31".into()))
+    );
+
+    // 4. Leap-year Feb 29 end boundary (March start: Mar 2023 – Feb 2024 = FY2024)
+    let mar_end = FiscalCalendar::new(3, FiscalYearNaming::EndingYear).unwrap();
+    assert_eq!(
+        date_bucket_to_iso_range_with_calendar(DateGranularity::FiscalYear, "FY2024", &mar_end),
+        Some(("2023-03-01".into(), "2024-02-29".into()))
+    );
+    assert_eq!(
+        date_bucket_to_iso_range_with_calendar(
+            DateGranularity::FiscalQuarter,
+            "FY2024-Q4",
+            &mar_end
+        ),
+        Some(("2023-12-01".into(), "2024-02-29".into()))
+    );
+    // Non-leap year (Mar 2024 – Feb 2025 = FY2025)
+    assert_eq!(
+        date_bucket_to_iso_range_with_calendar(DateGranularity::FiscalYear, "FY2025", &mar_end),
+        Some(("2024-03-01".into(), "2025-02-28".into()))
+    );
+
+    // 5. April, July, October starts under both EndingYear and StartingYear
+    let apr_end = FiscalCalendar::new(4, FiscalYearNaming::EndingYear).unwrap();
+    let apr_start = FiscalCalendar::new(4, FiscalYearNaming::StartingYear).unwrap();
+    assert_eq!(
+        date_bucket_to_iso_range_with_calendar(
+            DateGranularity::FiscalQuarter,
+            "FY2025-Q4",
+            &apr_end
+        ),
+        Some(("2025-01-01".into(), "2025-03-31".into()))
+    );
+    assert_eq!(
+        date_bucket_to_iso_range_with_calendar(
+            DateGranularity::FiscalQuarter,
+            "FY2024-Q4",
+            &apr_start
+        ),
+        Some(("2025-01-01".into(), "2025-03-31".into()))
+    );
+    let jul_end = FiscalCalendar::new(7, FiscalYearNaming::EndingYear).unwrap();
+    let jul_start = FiscalCalendar::new(7, FiscalYearNaming::StartingYear).unwrap();
+    assert_eq!(
+        date_bucket_to_iso_range_with_calendar(
+            DateGranularity::FiscalQuarter,
+            "FY2025-Q1",
+            &jul_end
+        ),
+        Some(("2024-07-01".into(), "2024-09-30".into()))
+    );
+    assert_eq!(
+        date_bucket_to_iso_range_with_calendar(
+            DateGranularity::FiscalQuarter,
+            "FY2024-Q1",
+            &jul_start
+        ),
+        Some(("2024-07-01".into(), "2024-09-30".into()))
+    );
+    let oct_end = FiscalCalendar::new(10, FiscalYearNaming::EndingYear).unwrap();
+    let oct_start = FiscalCalendar::new(10, FiscalYearNaming::StartingYear).unwrap();
+    assert_eq!(
+        date_bucket_to_iso_range_with_calendar(
+            DateGranularity::FiscalQuarter,
+            "FY2025-Q1",
+            &oct_end
+        ),
+        Some(("2024-10-01".into(), "2024-12-31".into()))
+    );
+    assert_eq!(
+        date_bucket_to_iso_range_with_calendar(
+            DateGranularity::FiscalQuarter,
+            "FY2024-Q1",
+            &oct_start
+        ),
+        Some(("2024-10-01".into(), "2024-12-31".into()))
+    );
+
+    // 6. Malformed labels rejected
+    assert_eq!(
+        date_bucket_to_iso_range_with_calendar(DateGranularity::FiscalYear, "2026", &feb_end),
+        None
+    );
+    assert_eq!(
+        date_bucket_to_iso_range_with_calendar(
+            DateGranularity::FiscalQuarter,
+            "FY2026-Q5",
+            &feb_end
+        ),
+        None
+    );
+    assert_eq!(
+        date_bucket_to_iso_range_with_calendar(DateGranularity::FiscalYear, "(Blank)", &feb_end),
+        None
+    );
+}
+
+#[test]
+fn fiscal_calendar_buckets_date_and_timestamptz_cross_filters_exports_and_persists() {
+    let (mut session, _acct_id, opp_id, _case_id) = seed_date_model();
+    assert_eq!(session.fiscal_calendar(), FiscalCalendar::default());
+
+    // Invalid start months must fail cleanly.
+    assert!(matches!(
+        session.set_fiscal_calendar(FiscalCalendar {
+            start_month: 0,
+            year_naming: FiscalYearNaming::EndingYear,
+        }),
+        Err(CoreError::InvalidFiscalCalendar(_))
+    ));
+    assert!(matches!(
+        session.set_fiscal_calendar(FiscalCalendar {
+            start_month: 13,
+            year_naming: FiscalYearNaming::EndingYear,
+        }),
+        Err(CoreError::InvalidFiscalCalendar(_))
+    ));
+
+    let report = session.create_report("Fiscal Report".into()).unwrap();
+    let page_id = report.pages[0].id.clone();
+
+    struct FiscalCase<'a> {
+        cal: FiscalCalendar,
+        col: &'a str,
+        gran: DateGranularity,
+        expected: Vec<(&'a str, f64)>,
+    }
+
+    let fiscal_cases = vec![
+        // Start month 1 (Jan)
+        FiscalCase {
+            cal: FiscalCalendar::new(1, FiscalYearNaming::EndingYear).unwrap(),
+            col: "CloseDate",
+            gran: DateGranularity::FiscalQuarter,
+            expected: vec![
+                ("FY2024-Q4", 100.0),
+                ("FY2025-Q1", 650.0),
+                ("FY2025-Q2", 600.0),
+                ("(Blank)", 50.0),
+            ],
+        },
+        // Start month 2 (Feb) EndingYear — DATE
+        FiscalCase {
+            cal: FiscalCalendar::new(2, FiscalYearNaming::EndingYear).unwrap(),
+            col: "CloseDate",
+            gran: DateGranularity::FiscalYear,
+            expected: vec![("FY2025", 350.0), ("FY2026", 1000.0), ("(Blank)", 50.0)],
+        },
+        FiscalCase {
+            cal: FiscalCalendar::new(2, FiscalYearNaming::EndingYear).unwrap(),
+            col: "CloseDate",
+            gran: DateGranularity::FiscalQuarter,
+            expected: vec![
+                ("FY2025-Q4", 350.0),
+                ("FY2026-Q1", 1000.0),
+                ("(Blank)", 50.0),
+            ],
+        },
+        // Start month 2 (Feb) EndingYear — TIMESTAMPTZ (ICU-free!)
+        FiscalCase {
+            cal: FiscalCalendar::new(2, FiscalYearNaming::EndingYear).unwrap(),
+            col: "CreatedDate",
+            gran: DateGranularity::FiscalQuarter,
+            expected: vec![
+                ("FY2025-Q4", 350.0),
+                ("FY2026-Q1", 1000.0),
+                ("(Blank)", 50.0),
+            ],
+        },
+        // Start month 2 (Feb) StartingYear
+        FiscalCase {
+            cal: FiscalCalendar::new(2, FiscalYearNaming::StartingYear).unwrap(),
+            col: "CloseDate",
+            gran: DateGranularity::FiscalYear,
+            expected: vec![("FY2024", 350.0), ("FY2025", 1000.0), ("(Blank)", 50.0)],
+        },
+        // Start month 1 (Jan) under both EndingYear and StartingYear (normalized)
+        FiscalCase {
+            cal: FiscalCalendar::new(1, FiscalYearNaming::StartingYear).unwrap(),
+            col: "CloseDate",
+            gran: DateGranularity::FiscalQuarter,
+            expected: vec![
+                ("FY2024-Q4", 100.0),
+                ("FY2025-Q1", 650.0),
+                ("FY2025-Q2", 600.0),
+                ("(Blank)", 50.0),
+            ],
+        },
+        // Start month 4 (Apr) EndingYear & StartingYear
+        FiscalCase {
+            cal: FiscalCalendar::new(4, FiscalYearNaming::EndingYear).unwrap(),
+            col: "CloseDate",
+            gran: DateGranularity::FiscalQuarter,
+            expected: vec![
+                ("FY2025-Q3", 100.0),
+                ("FY2025-Q4", 650.0),
+                ("FY2026-Q1", 600.0),
+                ("(Blank)", 50.0),
+            ],
+        },
+        FiscalCase {
+            cal: FiscalCalendar::new(4, FiscalYearNaming::StartingYear).unwrap(),
+            col: "CloseDate",
+            gran: DateGranularity::FiscalQuarter,
+            expected: vec![
+                ("FY2024-Q3", 100.0),
+                ("FY2024-Q4", 650.0),
+                ("FY2025-Q1", 600.0),
+                ("(Blank)", 50.0),
+            ],
+        },
+        // Start month 7 (Jul) EndingYear & StartingYear
+        FiscalCase {
+            cal: FiscalCalendar::new(7, FiscalYearNaming::EndingYear).unwrap(),
+            col: "CloseDate",
+            gran: DateGranularity::FiscalQuarter,
+            expected: vec![
+                ("FY2025-Q2", 100.0),
+                ("FY2025-Q3", 650.0),
+                ("FY2025-Q4", 600.0),
+                ("(Blank)", 50.0),
+            ],
+        },
+        FiscalCase {
+            cal: FiscalCalendar::new(7, FiscalYearNaming::StartingYear).unwrap(),
+            col: "CloseDate",
+            gran: DateGranularity::FiscalQuarter,
+            expected: vec![
+                ("FY2024-Q2", 100.0),
+                ("FY2024-Q3", 650.0),
+                ("FY2024-Q4", 600.0),
+                ("(Blank)", 50.0),
+            ],
+        },
+        // Start month 10 (Oct) EndingYear & StartingYear
+        FiscalCase {
+            cal: FiscalCalendar::new(10, FiscalYearNaming::EndingYear).unwrap(),
+            col: "CloseDate",
+            gran: DateGranularity::FiscalQuarter,
+            expected: vec![
+                ("FY2025-Q1", 100.0),
+                ("FY2025-Q2", 650.0),
+                ("FY2025-Q3", 600.0),
+                ("(Blank)", 50.0),
+            ],
+        },
+        FiscalCase {
+            cal: FiscalCalendar::new(10, FiscalYearNaming::StartingYear).unwrap(),
+            col: "CloseDate",
+            gran: DateGranularity::FiscalQuarter,
+            expected: vec![
+                ("FY2024-Q1", 100.0),
+                ("FY2024-Q2", 650.0),
+                ("FY2024-Q3", 600.0),
+                ("(Blank)", 50.0),
+            ],
+        },
+    ];
+
+    let mut vis_id: Option<String> = None;
+    for FiscalCase {
+        cal,
+        col,
+        gran,
+        expected,
+    } in fiscal_cases
+    {
+        session.set_fiscal_calendar(cal).expect("set fiscal cal");
+        assert_eq!(session.data_model_snapshot().fiscal_calendar, cal);
+        let saved = session
+            .save_visual(
+                &report.id,
+                &page_id,
+                VisualInput {
+                    id: vis_id.clone(),
+                    title: "Fiscal Buckets".into(),
+                    layout: GridLayout::default(),
+                    filters: None,
+                    config: VisualConfig::ClusteredColumn {
+                        dimension: Some(FieldRef::new(&opp_id, col).with_granularity(gran)),
+                        legend: None,
+                        values: vec![ValueField::new(
+                            FieldRef::new(&opp_id, "Amount"),
+                            Aggregation::Sum,
+                        )],
+                        sort_by: ChartSortBy::Category,
+                        sort_direction: SortDirection::Asc,
+                        limit: 25,
+                    },
+                },
+            )
+            .expect("save fiscal visual");
+        vis_id = Some(saved.id.clone());
+
+        match session
+            .query_visual(&report.id, &page_id, &saved.id, &[], 0)
+            .expect("query fiscal visual")
+        {
+            VisualData::SeriesChart {
+                categories, series, ..
+            } => {
+                let got: Vec<(&str, f64)> = categories
+                    .iter()
+                    .zip(series[0].values.iter())
+                    .map(|(c, v)| (c.as_str(), v.unwrap()))
+                    .collect();
+                assert_eq!(
+                    got, expected,
+                    "mismatch for cal={cal:?} col={col} gran={gran:?}"
+                );
+            }
+            other => panic!("expected SeriesChart, got {other:?}"),
+        }
+    }
+
+    // Configure February EndingYear for cross-filter, export, and persistence checks.
+    let feb_cal = FiscalCalendar::new(2, FiscalYearNaming::EndingYear).unwrap();
+    session.set_fiscal_calendar(feb_cal).unwrap();
+    let fq_visual = session
+        .save_visual(
+            &report.id,
+            &page_id,
+            VisualInput {
+                id: vis_id,
+                title: "Pipeline by FQ".into(),
+                layout: GridLayout::default(),
+                filters: None,
+                config: VisualConfig::ClusteredColumn {
+                    dimension: Some(
+                        FieldRef::new(&opp_id, "CloseDate")
+                            .with_granularity(DateGranularity::FiscalQuarter),
+                    ),
+                    legend: None,
+                    values: vec![ValueField::new(
+                        FieldRef::new(&opp_id, "Amount"),
+                        Aggregation::Sum,
+                    )],
+                    sort_by: ChartSortBy::Category,
+                    sort_direction: SortDirection::Asc,
+                    limit: 25,
+                },
+            },
+        )
+        .unwrap();
+
+    let table_vis = session
+        .save_visual(
+            &report.id,
+            &page_id,
+            VisualInput {
+                id: None,
+                title: "Opportunity Detail".into(),
+                layout: GridLayout::default(),
+                filters: None,
+                config: VisualConfig::Table {
+                    columns: vec![
+                        FieldRef::new(&opp_id, "Id"),
+                        FieldRef::new(&opp_id, "CloseDate"),
+                        FieldRef::new(&opp_id, "Amount"),
+                    ],
+                    sort_by: Some(FieldRef::new(&opp_id, "Id")),
+                    sort_direction: SortDirection::Asc,
+                    page_size: 50,
+                    show_totals: false,
+                },
+            },
+        )
+        .unwrap();
+
+    // Clicking FY2025-Q4 (Nov 2024 – Jan 2025) cross-filters sibling Table to O1 and O2!
+    let fq_cf = CrossFilter {
+        source_visual_id: fq_visual.id.clone(),
+        field: FieldRef::new(&opp_id, "CloseDate").with_granularity(DateGranularity::FiscalQuarter),
+        value: Some("FY2025-Q4".into()),
+    };
+    match session
+        .query_visual(
+            &report.id,
+            &page_id,
+            &table_vis.id,
+            std::slice::from_ref(&fq_cf),
+            0,
+        )
+        .expect("query table with fiscal quarter cross-filter")
+    {
+        VisualData::Table {
+            rows, total_rows, ..
+        } => {
+            assert_eq!(total_rows, 2);
+            let ids: Vec<&str> = rows.iter().map(|r| r[0].as_str().unwrap()).collect();
+            assert_eq!(ids, vec!["O1", "O2"]);
+        }
+        other => panic!("expected Table, got {other:?}"),
+    }
+
+    // CSV and .xlsx exports both honor active FiscalCalendar buckets!
+    let csv_path = std::env::temp_dir().join(format!(
+        "soql-bi-fiscal-export-{}.csv",
+        uuid::Uuid::new_v4()
+    ));
+    session
+        .export_visual_csv(&report.id, &page_id, &fq_visual.id, &[], &csv_path)
+        .expect("export fiscal visual CSV");
+    let csv_text = std::fs::read_to_string(&csv_path).expect("read exported csv");
+    assert!(
+        csv_text.contains("FY2025-Q4"),
+        "csv missing FY2025-Q4: {csv_text}"
+    );
+    assert!(
+        csv_text.contains("FY2026-Q1"),
+        "csv missing FY2026-Q1: {csv_text}"
+    );
+    let _ = std::fs::remove_file(&csv_path);
+
+    let xlsx_path = std::env::temp_dir().join(format!(
+        "soql-bi-fiscal-export-{}.xlsx",
+        uuid::Uuid::new_v4()
+    ));
+    let xlsx_res = session
+        .export_page_xlsx(&report.id, &page_id, &[], &xlsx_path)
+        .expect("export fiscal page xlsx");
+    assert_eq!(xlsx_res.sheet_count, 2);
+    {
+        let xlsx_file = File::open(&xlsx_path).expect("open fiscal xlsx");
+        let mut xlsx_zip = zip::ZipArchive::new(xlsx_file).expect("xlsx is valid zip");
+        let mut shared_or_sheet = String::new();
+        for idx in 0..xlsx_zip.len() {
+            let mut entry = xlsx_zip.by_index(idx).unwrap();
+            if entry.name().ends_with(".xml") {
+                let mut xml = String::new();
+                let _ = std::io::Read::read_to_string(&mut entry, &mut xml);
+                shared_or_sheet.push_str(&xml);
+            }
+        }
+        assert!(shared_or_sheet.contains("FY2025-Q4"));
+        assert!(shared_or_sheet.contains("FY2026-Q1"));
+    }
+    let _ = std::fs::remove_file(&xlsx_path);
+
+    // .soqlbi round-trip preserves custom FiscalCalendar cleanly, and default January omits it.
+    let wb_path = std::env::temp_dir().join(format!(
+        "soql-bi-fiscal-cal-{}.soqlbi",
+        uuid::Uuid::new_v4()
+    ));
+    session
+        .save_workbook(Some(&wb_path))
+        .expect("save fiscal workbook");
+    let (mut reopened, _) =
+        WorkbookSession::open_workbook(&wb_path, &OfflineCli).expect("reopen fiscal workbook");
+    assert_eq!(reopened.fiscal_calendar(), feb_cal);
+    assert_eq!(reopened.data_model_snapshot().fiscal_calendar, feb_cal);
+    match reopened
+        .query_visual(&report.id, &page_id, &table_vis.id, &[fq_cf], 0)
+        .expect("query reopened workbook with fiscal quarter cross-filter")
+    {
+        VisualData::Table { total_rows, .. } => assert_eq!(total_rows, 2),
+        other => panic!("expected Table, got {other:?}"),
+    }
+
+    // Resetting back to January (even with StartingYear) normalizes to default and omits
+    // `fiscalCalendar` from workbook.json so v0.2.0 diffs stay clean.
+    let normalized = reopened
+        .set_fiscal_calendar(FiscalCalendar {
+            start_month: 1,
+            year_naming: FiscalYearNaming::StartingYear,
+        })
+        .expect("reset to january");
+    assert_eq!(normalized, FiscalCalendar::default());
+    let default_wb_path = std::env::temp_dir().join(format!(
+        "soql-bi-fiscal-default-{}.soqlbi",
+        uuid::Uuid::new_v4()
+    ));
+    reopened
+        .save_workbook(Some(&default_wb_path))
+        .expect("save default calendar workbook");
+    {
+        let file = File::open(&default_wb_path).expect("open default workbook");
+        let mut archive = zip::ZipArchive::new(file).expect("valid zip");
+        let mut manifest_raw = String::new();
+        std::io::Read::read_to_string(
+            &mut archive.by_name("workbook.json").unwrap(),
+            &mut manifest_raw,
+        )
+        .unwrap();
+        assert!(
+            !manifest_raw.contains("fiscalCalendar"),
+            "default January calendar should be omitted from workbook.json: {manifest_raw}"
+        );
+    }
+    let _ = std::fs::remove_file(&wb_path);
+    let _ = std::fs::remove_file(&default_wb_path);
 }

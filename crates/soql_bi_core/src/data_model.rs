@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::derived_tables::DerivedTableDefinition;
 use crate::measures::Measure;
+use crate::reporting::FiscalCalendar;
 use crate::{CoreError, DatasetSummary, QueryDefinition};
 
 pub const SOFT_QUERY_LIMIT: usize = 20;
@@ -89,6 +90,8 @@ pub struct DataModelSnapshot {
     pub relationships: Vec<Relationship>,
     pub warnings: Vec<SchemaDriftWarning>,
     pub query_limit_warning: Option<String>,
+    #[serde(default)]
+    pub fiscal_calendar: FiscalCalendar,
 }
 
 struct PropagationStep<'a> {

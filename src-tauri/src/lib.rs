@@ -7,8 +7,8 @@ use soql_bi_core::{
     discover_sf_orgs as core_discover_sf_orgs, fetch_query_data, fetch_queryable_sobjects,
     fetch_refresh_batch, fetch_sobject_schema, write_page_pdf_base64, write_page_png_base64,
     write_report_pdf_base64, CrossFilter, DataModelSnapshot, DatasetPreview, DatasetSummary,
-    DerivedTableSaveResult, DiscoveredSfOrg, EngineHealth, ExportResult, FieldRef, Measure,
-    MeasureValidationResult, OrgConnection, Page, PageSlicer, PageSnapshotExportResult,
+    DerivedTableSaveResult, DiscoveredSfOrg, EngineHealth, ExportResult, FieldRef, FiscalCalendar,
+    Measure, MeasureValidationResult, OrgConnection, Page, PageSlicer, PageSnapshotExportResult,
     QueryDefinition, QueryRequest, QuerySaveResult, RefreshAllOutcome, Relationship,
     RelationshipInput, Report, ReportHistoryState, ReportHistoryStep, ReportPdfExportResult,
     SObjectSchema, SObjectSummary, SaveDerivedTableInput, SaveMeasureInput, SaveQueryInput,
@@ -700,6 +700,22 @@ fn get_workbook_status(state: State<'_, AppState>) -> Result<WorkbookFileStatus,
     Ok(state.lock_session()?.workbook_status())
 }
 
+#[tauri::command]
+fn get_fiscal_calendar(state: State<'_, AppState>) -> Result<FiscalCalendar, String> {
+    Ok(state.lock_session()?.fiscal_calendar())
+}
+
+#[tauri::command]
+fn set_fiscal_calendar(
+    state: State<'_, AppState>,
+    calendar: FiscalCalendar,
+) -> Result<FiscalCalendar, String> {
+    state
+        .lock_session()?
+        .set_fiscal_calendar(calendar)
+        .map_err(|err| err.to_string())
+}
+
 async fn pick_save_path_with_extension(
     app: AppHandle,
     filter_name: &'static str,
@@ -1019,6 +1035,8 @@ pub fn run() {
             remap_org_connection,
             list_org_connections,
             get_workbook_status,
+            get_fiscal_calendar,
+            set_fiscal_calendar,
             pick_save_workbook_path,
             pick_export_template_path,
             pick_export_csv_path,

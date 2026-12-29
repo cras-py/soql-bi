@@ -1,11 +1,33 @@
-import type { PageSlicer, SlicerMode, SlicerSelection } from "./ipc";
+import {
+  DEFAULT_FISCAL_CALENDAR,
+  type FiscalCalendar,
+  type PageSlicer,
+  type SlicerMode,
+  type SlicerSelection,
+} from "./ipc";
+import {
+  computeFiscalDatePreset,
+  FISCAL_DATE_PRESETS,
+  formatFiscalCalendarBadge,
+  formatFiscalYearPreview,
+  formatLocalIsoDate,
+  type FiscalDatePreset,
+} from "./fiscalCalendar";
 import { isNumericDuckDbType } from "./visualFields";
+
+export {
+  FISCAL_DATE_PRESETS,
+  formatFiscalCalendarBadge,
+  formatFiscalYearPreview,
+  formatLocalIsoDate,
+};
 
 export type RelativeDatePreset =
   | "last30Days"
   | "last90Days"
   | "thisQuarter"
-  | "ytd";
+  | "ytd"
+  | FiscalDatePreset;
 
 export const RELATIVE_DATE_PRESETS: Array<{
   id: RelativeDatePreset;
@@ -109,16 +131,10 @@ export function formatSlicerSummary(slicer: PageSlicer): string {
   }
 }
 
-export function formatLocalIsoDate(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
 export function computeRelativeDatePreset(
   preset: RelativeDatePreset,
   today: Date = new Date(),
+  fiscalCalendar: FiscalCalendar = DEFAULT_FISCAL_CALENDAR,
 ): { start: string; end: string } {
   const endDate = new Date(
     today.getFullYear(),
@@ -147,5 +163,10 @@ export function computeRelativeDatePreset(
       const startDate = new Date(endDate.getFullYear(), 0, 1);
       return { start: formatLocalIsoDate(startDate), end };
     }
+    case "thisFiscalQuarter":
+    case "lastFiscalQuarter":
+    case "thisFiscalYear":
+    case "lastFiscalYear":
+      return computeFiscalDatePreset(preset, endDate, fiscalCalendar);
   }
 }

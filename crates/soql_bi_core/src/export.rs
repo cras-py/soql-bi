@@ -13,8 +13,8 @@ use crate::duckdb_loader::DuckDbType;
 use crate::join_planner::DatasetTableRef;
 use crate::measures::Measure;
 use crate::reporting::{
-    execute_visual_query_with_mode, CrossFilter, Page, PageSlicer, TableQueryMode, Visual,
-    VisualData,
+    execute_visual_query_with_mode, CrossFilter, FiscalCalendar, Page, PageSlicer, TableQueryMode,
+    Visual, VisualData,
 };
 use crate::CoreError;
 
@@ -99,6 +99,7 @@ pub fn build_visual_export_table(
     measures: &[Measure],
     slicers: &[PageSlicer],
     filters: &[CrossFilter],
+    fiscal_calendar: &FiscalCalendar,
 ) -> Result<ExportTable, CoreError> {
     let data = execute_visual_query_with_mode(
         conn,
@@ -108,6 +109,7 @@ pub fn build_visual_export_table(
         measures,
         slicers,
         filters,
+        fiscal_calendar,
         TableQueryMode::ExportCap {
             max_rows: MAX_EXPORT_ROWS,
         },
@@ -608,6 +610,7 @@ pub fn write_tables_to_xlsx(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn export_page_to_xlsx(
     conn: &Connection,
     page: &Page,
@@ -615,6 +618,7 @@ pub fn export_page_to_xlsx(
     relationships: &[Relationship],
     measures: &[Measure],
     filters: &[CrossFilter],
+    fiscal_calendar: &FiscalCalendar,
     path: &Path,
 ) -> Result<ExportResult, CoreError> {
     let mut tables = Vec::new();
@@ -627,6 +631,7 @@ pub fn export_page_to_xlsx(
             measures,
             &page.slicers,
             filters,
+            fiscal_calendar,
             TableQueryMode::ExportCap {
                 max_rows: MAX_EXPORT_ROWS,
             },

@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use duckdb::Connection;
 use soql_bi_core::{
-    CliRunner, CoreError, VisualData, WorkbookManifest, WorkbookSession, WORKBOOK_FORMAT_VERSION,
+    CliRunner, CoreError, FiscalCalendar, VisualData, WorkbookManifest, WorkbookSession,
+    WORKBOOK_FORMAT_VERSION,
 };
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
@@ -460,6 +461,7 @@ fn v0_2_workbook_manifest_and_parquet_open_and_round_trip() {
         WorkbookSession::open_workbook(&v02_path, &EmptySfCli).expect("open v0.2.0 workbook");
     assert!(!open_result.is_template);
     assert_eq!(open_result.unauthenticated_org_count, 1);
+    assert_eq!(session.fiscal_calendar(), FiscalCalendar::default());
 
     let snap = session.data_model_snapshot();
     assert!(

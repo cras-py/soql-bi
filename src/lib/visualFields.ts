@@ -1084,6 +1084,8 @@ export const DATE_GRANULARITIES: Array<{
   { value: "month", label: "Month", shortLabel: "Mo" },
   { value: "week", label: "Week", shortLabel: "Wk" },
   { value: "day", label: "Day", shortLabel: "Day" },
+  { value: "fiscalYear", label: "Fiscal Year", shortLabel: "FY" },
+  { value: "fiscalQuarter", label: "Fiscal Quarter", shortLabel: "FQ" },
 ];
 
 export function dateGranularityLabel(

@@ -77,7 +77,7 @@ export function DateGranularityPills({
     <div
       role="group"
       aria-label={`Date grouping for ${meta.datasetName}.${meta.columnName}`}
-      className="mt-1.5 grid grid-cols-6 gap-0.5"
+      className="mt-1.5 grid grid-cols-4 gap-0.5"
     >
       {DATE_GRANULARITIES.map((opt) => {
         const active = current === opt.value;

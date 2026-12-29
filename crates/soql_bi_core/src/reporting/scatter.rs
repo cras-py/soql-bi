@@ -108,14 +108,15 @@ pub(super) fn execute_scatter_visual(
             let from_sql = &planned.from_sql;
             let filter_clause = &planned.filter_clause;
 
-            let d_expr = sql_field_category_expr(&planned.plan, dref, dcol)?;
+            let d_expr = sql_field_category_expr(&planned.plan, dref, dcol, ctx.fiscal_calendar)?;
             let mut agg_exprs = Vec::with_capacity(positions.len());
             for &pos in &positions {
                 agg_exprs.push(slot_measures[pos].1.sql_double_expr(ctx, &planned.plan)?);
             }
 
             if let Some((lref, (_, lcol))) = resolved_legend {
-                let l_expr = sql_field_category_expr(&planned.plan, lref, lcol)?;
+                let l_expr =
+                    sql_field_category_expr(&planned.plan, lref, lcol, ctx.fiscal_calendar)?;
                 let sql = format!(
                     "SELECT {d_expr}, {l_expr}, {} FROM {from_sql}{} GROUP BY 1, 2",
                     agg_exprs.join(", "),
@@ -275,7 +276,9 @@ pub(super) fn execute_scatter_visual(
         None => "CAST(NULL AS DOUBLE)".to_string(),
     };
     let legend_expr = match resolved_legend {
-        Some((lref, (_, lcol))) => sql_field_category_expr(&planned.plan, lref, lcol)?,
+        Some((lref, (_, lcol))) => {
+            sql_field_category_expr(&planned.plan, lref, lcol, ctx.fiscal_calendar)?
+        }
         None => "CAST(NULL AS VARCHAR)".to_string(),
     };
 

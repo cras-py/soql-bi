@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  DEFAULT_FISCAL_CALENDAR,
   queryFieldOptions,
   type DatasetSummary,
   type FieldRef,
+  type FiscalCalendar,
   type SlicerMode,
   type SlicerOptions,
   type VisualFilter,
@@ -11,6 +13,7 @@ import {
 import {
   computeRelativeDatePreset,
   defaultSlicerModeForType,
+  FISCAL_DATE_PRESETS,
   RELATIVE_DATE_PRESETS,
 } from "../../lib/slicerPresets";
 import {
@@ -28,6 +31,7 @@ interface VisualFiltersSectionProps {
   filters: VisualFilter[];
   datasets: DatasetSummary[];
   dataVersion: number;
+  fiscalCalendar?: FiscalCalendar;
   onChange: (next: VisualFilter[]) => void;
 }
 
@@ -43,6 +47,7 @@ export function VisualFiltersSection({
   filters,
   datasets,
   dataVersion,
+  fiscalCalendar = DEFAULT_FISCAL_CALENDAR,
   onChange,
 }: VisualFiltersSectionProps) {
   const [adding, setAdding] = useState(false);
@@ -219,6 +224,7 @@ export function VisualFiltersSection({
               filter={filter}
               datasets={datasets}
               dataVersion={dataVersion}
+              fiscalCalendar={fiscalCalendar}
               expanded={expandedId === filter.id}
               onToggleExpand={() =>
                 setExpandedId((prev) => (prev === filter.id ? null : filter.id))
@@ -237,6 +243,7 @@ function VisualFilterCard({
   filter,
   datasets,
   dataVersion,
+  fiscalCalendar,
   expanded,
   onToggleExpand,
   onUpdate,
@@ -245,6 +252,7 @@ function VisualFilterCard({
   filter: VisualFilter;
   datasets: DatasetSummary[];
   dataVersion: number;
+  fiscalCalendar: FiscalCalendar;
   expanded: boolean;
   onToggleExpand: () => void;
   onUpdate: (next: VisualFilterCondition) => void;
@@ -596,21 +604,27 @@ function VisualFilterCard({
                 </label>
               </div>
               <div className="flex flex-wrap gap-1">
-                {RELATIVE_DATE_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => {
-                      const range = computeRelativeDatePreset(preset.id);
-                      setStartDraft(range.start);
-                      setEndDraft(range.end);
-                      handleApplyDate(range.start, range.end);
-                    }}
-                    className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[9px] text-slate-300 hover:border-sky-500/50 hover:text-sky-200"
-                  >
-                    {preset.label}
-                  </button>
-                ))}
+                {[...RELATIVE_DATE_PRESETS, ...FISCAL_DATE_PRESETS].map(
+                  (preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        const range = computeRelativeDatePreset(
+                          preset.id,
+                          new Date(),
+                          fiscalCalendar,
+                        );
+                        setStartDraft(range.start);
+                        setEndDraft(range.end);
+                        handleApplyDate(range.start, range.end);
+                      }}
+                      className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[9px] text-slate-300 hover:border-sky-500/50 hover:text-sky-200"
+                    >
+                      {preset.label}
+                    </button>
+                  ),
+                )}
               </div>
               <div className="flex items-center gap-1.5">
                 <button

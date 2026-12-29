@@ -75,7 +75,7 @@ pub(super) fn execute_bar_chart_visual(
 
     // The grain Dataset is the value/Measure's Dataset so aggregating never double-counts.
     let planned = ctx.plan(&[grain_id, dim_ref.dataset_id.as_str()], Some(grain_id))?;
-    let dim_expr = sql_field_category_expr(&planned.plan, dim_ref, dim_col)?;
+    let dim_expr = sql_field_category_expr(&planned.plan, dim_ref, dim_col, ctx.fiscal_calendar)?;
     let agg_expr = spec.sql_double_expr(ctx, &planned.plan)?;
 
     let sql = format!(
@@ -240,11 +240,12 @@ pub(super) fn execute_series_chart_visual(
         let planned = ctx.plan_for_grain(grain_id, &extra_ds, &mut applied_filter_indices)?;
         let from_sql = &planned.from_sql;
         let filter_clause = &planned.filter_clause;
-        let dim_expr = sql_field_category_expr(&planned.plan, dim_ref, dim_col)?;
+        let dim_expr =
+            sql_field_category_expr(&planned.plan, dim_ref, dim_col, ctx.fiscal_calendar)?;
 
         if !split_indices.is_empty() {
             let (lref, (_, lcol)) = resolved_legend.unwrap();
-            let leg_expr = sql_field_category_expr(&planned.plan, lref, lcol)?;
+            let leg_expr = sql_field_category_expr(&planned.plan, lref, lcol, ctx.fiscal_calendar)?;
             let mut agg_exprs = Vec::with_capacity(split_indices.len());
             for &mi in &split_indices {
                 agg_exprs.push(measures[mi].spec.sql_double_expr(ctx, &planned.plan)?);

@@ -111,11 +111,21 @@ pub(super) fn execute_matrix_visual(
 
         let mut row_exprs = Vec::with_capacity(n_rows);
         for (r, _, col) in &resolved_rows {
-            row_exprs.push(sql_field_category_expr(&planned.plan, r, col)?);
+            row_exprs.push(sql_field_category_expr(
+                &planned.plan,
+                r,
+                col,
+                ctx.fiscal_calendar,
+            )?);
         }
         let mut col_exprs = Vec::with_capacity(n_cols);
         for (c, _, col) in &resolved_cols {
-            col_exprs.push(sql_field_category_expr(&planned.plan, c, col)?);
+            col_exprs.push(sql_field_category_expr(
+                &planned.plan,
+                c,
+                col,
+                ctx.fiscal_calendar,
+            )?);
         }
         let mut agg_exprs = Vec::with_capacity(val_indices.len());
         for &vi in &val_indices {

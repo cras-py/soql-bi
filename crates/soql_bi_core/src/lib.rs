@@ -37,9 +37,10 @@ pub use page_snapshot::{
     LANDSCAPE_PDF_HEIGHT_PT, LANDSCAPE_PDF_WIDTH_PT,
 };
 pub use reporting::{
-    date_bucket_to_iso_range, Aggregation, CategoricalSlicerOption, ChartSeries, ChartSortBy,
-    CrossFilter, DateGranularity, FieldRef, GridLayout, MatrixRow, MatrixValueSpec, NumberFormat,
-    Page, PageSlicer, Report, ScatterPoint, ScatterSeries, SlicerInput, SlicerMode, SlicerOptions,
+    date_bucket_to_iso_range, date_bucket_to_iso_range_with_calendar, Aggregation,
+    CategoricalSlicerOption, ChartSeries, ChartSortBy, CrossFilter, DateGranularity, FieldRef,
+    FiscalCalendar, FiscalYearNaming, GridLayout, MatrixRow, MatrixValueSpec, NumberFormat, Page,
+    PageSlicer, Report, ScatterPoint, ScatterSeries, SlicerInput, SlicerMode, SlicerOptions,
     SlicerSelection, SortDirection, ValueField, Visual, VisualConfig, VisualData, VisualFilter,
     VisualFilterCondition, VisualInput, VisualTableColumn,
 };
@@ -174,6 +175,9 @@ pub enum CoreError {
 
     #[error("export error: {0}")]
     Export(String),
+
+    #[error("invalid Fiscal Calendar: {0}")]
+    InvalidFiscalCalendar(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -362,6 +366,7 @@ pub struct WorkbookSession {
     pub(crate) dataset_order: Vec<String>,
     pub(crate) relationships: Vec<Relationship>,
     pub(crate) reports: Vec<Report>,
+    pub(crate) fiscal_calendar: FiscalCalendar,
     report_undo_stack: VecDeque<Vec<Report>>,
     report_redo_stack: Vec<Vec<Report>>,
     pub(crate) current_workbook_path: Option<PathBuf>,
@@ -385,6 +390,7 @@ impl WorkbookSession {
             dataset_order: Vec::new(),
             relationships: Vec::new(),
             reports: Vec::new(),
+            fiscal_calendar: FiscalCalendar::default(),
             report_undo_stack: VecDeque::new(),
             report_redo_stack: Vec::new(),
             current_workbook_path: None,
@@ -395,6 +401,19 @@ impl WorkbookSession {
 
     pub fn workbook_status(&self) -> WorkbookFileStatus {
         WorkbookFileStatus::from_path(self.current_workbook_path.as_deref())
+    }
+
+    pub fn fiscal_calendar(&self) -> FiscalCalendar {
+        self.fiscal_calendar
+    }
+
+    pub fn set_fiscal_calendar(
+        &mut self,
+        calendar: FiscalCalendar,
+    ) -> Result<FiscalCalendar, CoreError> {
+        let validated = calendar.validated()?;
+        self.fiscal_calendar = validated;
+        Ok(validated)
     }
 
     pub fn save_workbook(&mut self, path: Option<&Path>) -> Result<WorkbookFileStatus, CoreError> {
@@ -1938,6 +1957,7 @@ impl WorkbookSession {
             &all_measures,
             &page.slicers,
             filters,
+            &self.fiscal_calendar,
             offset,
         )
     }
@@ -1966,6 +1986,7 @@ impl WorkbookSession {
             &all_measures,
             &page.slicers,
             filters,
+            &self.fiscal_calendar,
         )
     }
 
@@ -2010,6 +2031,7 @@ impl WorkbookSession {
             &self.relationships,
             &all_measures,
             filters,
+            &self.fiscal_calendar,
             path,
         )
     }
@@ -2023,6 +2045,7 @@ impl WorkbookSession {
             relationships: self.list_relationships(),
             warnings: self.schema_drift_warnings(),
             query_limit_warning: data_model::query_limit_warning(self.queries.len()),
+            fiscal_calendar: self.fiscal_calendar,
         }
     }
 

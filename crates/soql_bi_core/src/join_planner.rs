@@ -2,9 +2,12 @@ use std::collections::{HashMap, HashSet};
 
 use crate::data_model::{FilterDirection, Relationship};
 use crate::duckdb_loader::{quote_ident, select_expr_for_qualified_column, DuckDbType};
-use crate::reporting::date_bucketing::{date_bucket_to_iso_range, is_iso_date_only, next_iso_day};
+use crate::reporting::date_bucketing::{
+    date_bucket_to_iso_range_with_calendar, is_iso_date_only, next_iso_day,
+};
 use crate::reporting::{
-    CrossFilter, FieldRef, PageSlicer, SlicerSelection, VisualFilter, VisualFilterCondition,
+    CrossFilter, FieldRef, FiscalCalendar, PageSlicer, SlicerSelection, VisualFilter,
+    VisualFilterCondition,
 };
 use crate::{CoreError, DatasetColumn, DatasetSummary};
 
@@ -288,9 +291,18 @@ pub struct FilterSpec {
 
 impl FilterSpec {
     pub fn from_cross_filter(filter: &CrossFilter) -> Self {
+        Self::from_cross_filter_with_calendar(filter, &FiscalCalendar::default())
+    }
+
+    pub fn from_cross_filter_with_calendar(
+        filter: &CrossFilter,
+        fiscal_calendar: &FiscalCalendar,
+    ) -> Self {
         let predicate = match (&filter.field.date_granularity, &filter.value) {
             (Some(granularity), Some(bucket)) => {
-                if let Some((start, end)) = date_bucket_to_iso_range(*granularity, bucket) {
+                if let Some((start, end)) =
+                    date_bucket_to_iso_range_with_calendar(*granularity, bucket, fiscal_calendar)
+                {
                     FilterPredicate::DateRange {
                         start: Some(start),
                         end: Some(end),

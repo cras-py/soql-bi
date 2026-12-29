@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { PageSlicer } from "./ipc";
+import type { FiscalCalendar, PageSlicer } from "./ipc";
 import {
   computeRelativeDatePreset,
   defaultSlicerModeForType,
+  formatFiscalCalendarBadge,
+  formatFiscalYearPreview,
   formatSlicerSummary,
   getCategoricalSelectedCount,
   isSlicerSelectionActive,
@@ -39,6 +41,87 @@ describe("slicerPresets", () => {
     expect(computeRelativeDatePreset("ytd", refDate)).toEqual({
       start: "2025-01-01",
       end: "2025-05-15",
+    });
+  });
+
+  it("computes fiscal quarter and fiscal year presets across custom start months and leap years", () => {
+    const febEnd: FiscalCalendar = { startMonth: 2, yearNaming: "endingYear" };
+    const mar15 = new Date(2026, 2, 15); // Mar 15, 2026 -> FY2027 Q1 (Feb–Apr 2026)
+    expect(computeRelativeDatePreset("thisFiscalQuarter", mar15, febEnd)).toEqual(
+      {
+        start: "2026-02-01",
+        end: "2026-04-30",
+      },
+    );
+    expect(computeRelativeDatePreset("lastFiscalQuarter", mar15, febEnd)).toEqual(
+      {
+        start: "2025-11-01",
+        end: "2026-01-31",
+      },
+    );
+    expect(computeRelativeDatePreset("thisFiscalYear", mar15, febEnd)).toEqual({
+      start: "2026-02-01",
+      end: "2027-01-31",
+    });
+    expect(computeRelativeDatePreset("lastFiscalYear", mar15, febEnd)).toEqual({
+      start: "2025-02-01",
+      end: "2026-01-31",
+    });
+
+    // Leap-year Feb 29 end boundary (March start: Mar 2023 – Feb 2024)
+    const marStart: FiscalCalendar = { startMonth: 3, yearNaming: "endingYear" };
+    const feb15Leap = new Date(2024, 1, 15);
+    expect(
+      computeRelativeDatePreset("thisFiscalQuarter", feb15Leap, marStart),
+    ).toEqual({
+      start: "2023-12-01",
+      end: "2024-02-29",
+    });
+    expect(
+      computeRelativeDatePreset("thisFiscalYear", feb15Leap, marStart),
+    ).toEqual({
+      start: "2023-03-01",
+      end: "2024-02-29",
+    });
+    expect(
+      computeRelativeDatePreset("lastFiscalYear", feb15Leap, marStart),
+    ).toEqual({
+      start: "2022-03-01",
+      end: "2023-02-28",
+    });
+  });
+
+  it("formats Fiscal Calendar badge and live preview for EndingYear and StartingYear", () => {
+    expect(
+      formatFiscalCalendarBadge({ startMonth: 1, yearNaming: "endingYear" }),
+    ).toBe("FY: Jan (Cal)");
+    expect(
+      formatFiscalCalendarBadge({ startMonth: 2, yearNaming: "endingYear" }),
+    ).toBe("FY: Feb (End)");
+    expect(
+      formatFiscalCalendarBadge({ startMonth: 2, yearNaming: "startingYear" }),
+    ).toBe("FY: Feb (Start)");
+
+    expect(
+      formatFiscalYearPreview({ startMonth: 2, yearNaming: "endingYear" }, 2026),
+    ).toEqual({
+      label: "Feb 2026 – Jan 2027 → FY2027",
+      quarters: "Q1: Feb–Apr · Q2: May–Jul · Q3: Aug–Oct · Q4: Nov–Jan",
+    });
+    expect(
+      formatFiscalYearPreview(
+        { startMonth: 2, yearNaming: "startingYear" },
+        2026,
+      ),
+    ).toEqual({
+      label: "Feb 2026 – Jan 2027 → FY2026",
+      quarters: "Q1: Feb–Apr · Q2: May–Jul · Q3: Aug–Oct · Q4: Nov–Jan",
+    });
+    expect(
+      formatFiscalYearPreview({ startMonth: 1, yearNaming: "endingYear" }, 2026),
+    ).toEqual({
+      label: "Jan 2026 – Dec 2026 → FY2026",
+      quarters: "Q1: Jan–Mar · Q2: Apr–Jun · Q3: Jul–Sep · Q4: Oct–Dec",
     });
   });
 

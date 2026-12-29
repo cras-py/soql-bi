@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
-import type {
-  DatasetSummary,
-  FilterDirection,
-  Measure,
-  Relationship,
-  RelationshipInput,
-  SchemaDriftWarning,
+import { FiscalCalendarControl } from "./FiscalCalendarControl";
+import {
+  DEFAULT_FISCAL_CALENDAR,
+  type DatasetSummary,
+  type FilterDirection,
+  type FiscalCalendar,
+  type Measure,
+  type Relationship,
+  type RelationshipInput,
+  type SchemaDriftWarning,
 } from "../lib/ipc";
 
 interface DataModelViewProps {
@@ -13,6 +16,8 @@ interface DataModelViewProps {
   measures?: Measure[];
   relationships: Relationship[];
   warnings: SchemaDriftWarning[];
+  fiscalCalendar?: FiscalCalendar;
+  onSaveFiscalCalendar?: (calendar: FiscalCalendar) => Promise<void>;
   onCreateRelationship: (input: RelationshipInput) => Promise<void>;
   onUpdateRelationship: (
     relationshipId: string,
@@ -44,6 +49,8 @@ export function DataModelView({
   measures = [],
   relationships,
   warnings,
+  fiscalCalendar = DEFAULT_FISCAL_CALENDAR,
+  onSaveFiscalCalendar,
   onCreateRelationship,
   onUpdateRelationship,
   onDeleteRelationship,
@@ -235,6 +242,12 @@ export function DataModelView({
           </p>
         </div>
         <div className="flex items-center gap-2 text-xs">
+          {onSaveFiscalCalendar && (
+            <FiscalCalendarControl
+              fiscalCalendar={fiscalCalendar}
+              onSaveFiscalCalendar={onSaveFiscalCalendar}
+            />
+          )}
           {onNewDerivedTable && (
             <button
               type="button"

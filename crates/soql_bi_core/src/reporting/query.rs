@@ -13,7 +13,9 @@ use crate::measures::{compile_measure_expression, Measure};
 use crate::{CoreError, DatasetColumn, DatasetSummary};
 
 use super::date_bucketing::sql_date_bucket_expr;
-use super::types::{Aggregation, FieldRef, NumberFormat, SortDirection, ValueField};
+use super::types::{
+    Aggregation, FieldRef, FiscalCalendar, NumberFormat, SortDirection, ValueField,
+};
 
 /// Shared execution context passed to every Visual query executor.
 pub(super) struct QueryContext<'a> {
@@ -23,6 +25,7 @@ pub(super) struct QueryContext<'a> {
     pub relationships: &'a [Relationship],
     pub measures: &'a [Measure],
     pub filters: &'a [FilterSpec],
+    pub fiscal_calendar: &'a FiscalCalendar,
 }
 
 pub(super) enum ResolvedValueSource<'a> {
@@ -250,17 +253,20 @@ pub(super) fn partition_by_grain<'a, T>(
         .collect()
 }
 
-/// Builds a DuckDB category SQL expression for a `FieldRef`, applying ICU-free calendar
+/// Builds a DuckDB category SQL expression for a `FieldRef`, applying ICU-free calendar or fiscal
 /// date-hierarchy bucketing when `field.date_granularity` is set on a `DATE` or `TIMESTAMPTZ` column.
 pub(super) fn sql_field_category_expr(
     plan: &JoinPlan,
     field: &FieldRef,
     col: &DatasetColumn,
+    fiscal_calendar: &FiscalCalendar,
 ) -> Result<String, CoreError> {
     let qualified = plan.qualified_column(&field.dataset_id, &col.name)?;
     if let Some(granularity) = field.date_granularity {
         let col_type = DuckDbType::from_sql(&col.duckdb_type);
-        if let Some(bucketed) = sql_date_bucket_expr(&qualified, &col_type, granularity) {
+        if let Some(bucketed) =
+            sql_date_bucket_expr(&qualified, &col_type, granularity, fiscal_calendar)
+        {
             return Ok(bucketed);
         }
     }

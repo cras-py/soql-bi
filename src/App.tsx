@@ -25,6 +25,7 @@ import {
   createQuery,
   createRelationship,
   createReport,
+  DEFAULT_FISCAL_CALENDAR,
   DEFAULT_MAX_ROWS,
   deleteDerivedTable,
   deleteMeasure,
@@ -63,6 +64,7 @@ import {
   saveSlicer,
   saveVisual,
   saveWorkbook,
+  setFiscalCalendar,
   undoReportChange,
   updateDerivedTable,
   updateMeasure,
@@ -74,6 +76,7 @@ import {
   type DerivedTableDefinition,
   type DiscoveredSfOrg,
   type EngineHealth,
+  type FiscalCalendar,
   type Measure,
   type OrgConnection,
   type QueryDefinition,
@@ -229,6 +232,17 @@ export function App() {
     setSnapshot(next);
     return next;
   }, []);
+
+  const fiscalCalendar = snapshot.fiscalCalendar ?? DEFAULT_FISCAL_CALENDAR;
+
+  const handleSaveFiscalCalendar = useCallback(
+    async (calendar: FiscalCalendar) => {
+      await setFiscalCalendar(calendar);
+      await syncSnapshot();
+      setDataVersion((v) => v + 1);
+    },
+    [syncSnapshot],
+  );
 
   const syncReportHistory = useCallback(async () => {
     try {
@@ -1335,6 +1349,8 @@ export function App() {
                 measures={measures}
                 relationships={snapshot.relationships}
                 warnings={snapshot.warnings}
+                fiscalCalendar={fiscalCalendar}
+                onSaveFiscalCalendar={handleSaveFiscalCalendar}
                 onCreateRelationship={handleCreateRelationship}
                 onUpdateRelationship={handleUpdateRelationship}
                 onDeleteRelationship={handleDeleteRelationship}
@@ -1364,6 +1380,8 @@ export function App() {
                   measures={measures}
                   warnings={snapshot.warnings}
                   dataVersion={dataVersion}
+                  fiscalCalendar={fiscalCalendar}
+                  onSaveFiscalCalendar={handleSaveFiscalCalendar}
                   pageFiltersByKey={pageFiltersByKey}
                   onChangePageFilters={setPageFiltersByKey}
                   onCreateReport={handleCreateReport}

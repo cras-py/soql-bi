@@ -6,6 +6,7 @@ import { ReportView } from "./ReportView";
 import type {
   CrossFilter,
   DatasetSummary,
+  PageSlicer,
   Report,
   Visual,
   VisualInput,
@@ -2504,5 +2505,241 @@ describe("ReportView Power BI 3-pane studio and Cross-Dataset Visuals", () => {
     expect(emptyUndoBtn).not.toBeDisabled();
     fireEvent.click(emptyUndoBtn);
     expect(onUndoReport).toHaveBeenCalledTimes(1);
+  });
+
+  it("configures Workbook Fiscal Calendar, selects FY/FQ date groupings, and applies fiscal Slicer presets", async () => {
+    const fiscalDatasets: DatasetSummary[] = [
+      {
+        id: "ds-opp",
+        name: "Opportunities",
+        orgConnectionId: "org-1",
+        soql: "SELECT Id, CloseDate, Amount FROM Opportunity",
+        maxRows: 1000,
+        rowCount: 2,
+        columns: [
+          { name: "Id", duckdbType: "VARCHAR", salesforceType: "id" },
+          { name: "CloseDate", duckdbType: "DATE", salesforceType: "date" },
+          {
+            name: "Amount",
+            duckdbType: "DECIMAL(18,2)",
+            salesforceType: "currency",
+          },
+        ],
+      },
+    ];
+
+    const fiscalVisual: Visual = {
+      id: "vis-fy",
+      title: "Pipeline by Fiscal Quarter",
+      layout: { colSpan: 6, rowSpan: 1 },
+      config: {
+        kind: "clusteredColumn",
+        dimension: { datasetId: "ds-opp", column: "CloseDate" },
+        legend: null,
+        values: [
+          {
+            field: { datasetId: "ds-opp", column: "Amount" },
+            aggregation: "sum",
+          },
+        ],
+        sortBy: "category",
+        sortDirection: "asc",
+        limit: 25,
+      },
+    };
+
+    const dateSlicer: PageSlicer = {
+      id: "s-close",
+      title: "Close Date",
+      field: { datasetId: "ds-opp", column: "CloseDate" },
+      mode: "dateRange",
+      selection: null,
+    };
+
+    const fiscalReports: Report[] = [
+      {
+        id: "rep-fy",
+        name: "Fiscal Overview",
+        pages: [
+          {
+            id: "page-fy",
+            name: "FY Page",
+            slicers: [dateSlicer],
+            visuals: [fiscalVisual],
+          },
+        ],
+      },
+    ];
+
+    invokeMock.mockImplementation(async (cmd) => {
+      if (cmd === "query_slicer_options") {
+        return { kind: "dateRange", min: "2025-02-01", max: "2027-01-31" };
+      }
+      if (cmd === "query_visual") {
+        return {
+          kind: "seriesChart",
+          dimensionLabel: "Opportunities.CloseDate (Fiscal Quarter)",
+          legendLabel: null,
+          valueLabels: ["Sum of Amount"],
+          secondaryValueLabels: [],
+          categories: ["FY2027-Q1"],
+          series: [
+            {
+              name: "Sum of Amount",
+              legendValue: null,
+              renderAs: "bar",
+              yAxisIndex: 0,
+              values: [500],
+            },
+          ],
+          appliedFilterCount: 0,
+        };
+      }
+      return [];
+    });
+
+    const onSaveVisual = vi.fn(async (_r, _p, input) => ({
+      ...fiscalVisual,
+      ...input,
+      id: input.id ?? "vis-fy",
+    }));
+    const onSaveFiscalCalendar = vi.fn(async () => {});
+    const onSaveSlicer = vi.fn(async (_r, _p, input) => ({
+      ...dateSlicer,
+      ...input,
+      id: input.id ?? "s-close",
+    }));
+
+    const { rerender } = render(
+      <ReportView
+        reports={fiscalReports}
+        datasets={fiscalDatasets}
+        dataVersion={1}
+        fiscalCalendar={{ startMonth: 1, yearNaming: "endingYear" }}
+        onSaveFiscalCalendar={onSaveFiscalCalendar}
+        onCreateReport={vi.fn()}
+        onDeleteReport={vi.fn()}
+        onCreatePage={vi.fn()}
+        onDeletePage={vi.fn()}
+        onSaveVisual={onSaveVisual}
+        onDeleteVisual={vi.fn()}
+        onReorderVisuals={vi.fn()}
+        onSaveSlicer={onSaveSlicer}
+        onDeleteSlicer={vi.fn()}
+        onClearPageSlicers={vi.fn()}
+      />,
+    );
+
+    // 1. Open Fiscal Calendar popover, choose February + Starting Year, and Apply
+    const fyBtn = screen.getByRole("button", {
+      name: "Configure Fiscal Calendar",
+    });
+    expect(fyBtn).toHaveTextContent("FY: Jan (Cal)");
+    fireEvent.click(fyBtn);
+
+    const dialog = screen.getByRole("dialog", {
+      name: "Fiscal Calendar settings",
+    });
+    fireEvent.change(
+      within(dialog).getByLabelText("Fiscal Year Start Month"),
+      { target: { value: "2" } },
+    );
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Starting Year" }),
+    );
+    expect(dialog).toHaveTextContent(/Q1: Feb–Apr/i);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Apply" }));
+
+    await waitFor(() =>
+      expect(onSaveFiscalCalendar).toHaveBeenCalledWith({
+        startMonth: 2,
+        yearNaming: "startingYear",
+      }),
+    );
+
+    // Rerender with custom Feb EndingYear calendar and verify badge updates
+    rerender(
+      <ReportView
+        reports={fiscalReports}
+        datasets={fiscalDatasets}
+        dataVersion={2}
+        fiscalCalendar={{ startMonth: 2, yearNaming: "endingYear" }}
+        onSaveFiscalCalendar={onSaveFiscalCalendar}
+        onCreateReport={vi.fn()}
+        onDeleteReport={vi.fn()}
+        onCreatePage={vi.fn()}
+        onDeletePage={vi.fn()}
+        onSaveVisual={onSaveVisual}
+        onDeleteVisual={vi.fn()}
+        onReorderVisuals={vi.fn()}
+        onSaveSlicer={onSaveSlicer}
+        onDeleteSlicer={vi.fn()}
+        onClearPageSlicers={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "Configure Fiscal Calendar" }),
+    ).toHaveTextContent("FY: Feb (End)");
+
+    // 2. Select FQ and FY date granularity pills on CloseDate
+    const dateGroup = screen.getByRole("group", {
+      name: "Date grouping for Opportunities.CloseDate",
+    });
+    fireEvent.click(within(dateGroup).getByRole("button", { name: "FQ" }));
+    await waitFor(() =>
+      expect(onSaveVisual).toHaveBeenCalledWith(
+        "rep-fy",
+        "page-fy",
+        expect.objectContaining({
+          config: expect.objectContaining({
+            dimension: {
+              datasetId: "ds-opp",
+              column: "CloseDate",
+              dateGranularity: "fiscalQuarter",
+            },
+          }),
+        }),
+      ),
+    );
+
+    fireEvent.click(within(dateGroup).getByRole("button", { name: "FY" }));
+    await waitFor(() =>
+      expect(onSaveVisual).toHaveBeenCalledWith(
+        "rep-fy",
+        "page-fy",
+        expect.objectContaining({
+          config: expect.objectContaining({
+            dimension: {
+              datasetId: "ds-opp",
+              column: "CloseDate",
+              dateGranularity: "fiscalYear",
+            },
+          }),
+        }),
+      ),
+    );
+
+    // 3. Open Date Range Slicer and click "This FY" preset -> uses Feb 1..Jan 31 boundaries!
+    const slicerBar = screen.getByRole("region", { name: "Page Slicer Bar" });
+    fireEvent.click(
+      within(slicerBar).getByRole("button", { name: /^Close Date\b/i }),
+    );
+    const thisFyBtn = await screen.findByRole("button", { name: "This FY" });
+    fireEvent.click(thisFyBtn);
+
+    await waitFor(() =>
+      expect(onSaveSlicer).toHaveBeenCalledWith(
+        "rep-fy",
+        "page-fy",
+        expect.objectContaining({
+          id: "s-close",
+          selection: expect.objectContaining({
+            kind: "dateRange",
+            start: expect.stringMatching(/^\d{4}-02-01$/),
+            end: expect.stringMatching(/^\d{4}-01-31$/),
+          }),
+        }),
+      ),
+    );
   });
 });

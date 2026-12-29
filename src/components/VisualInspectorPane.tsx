@@ -16,6 +16,7 @@ import {
 } from "./inspector/SummaryAndTabularSections";
 import type {
   DatasetSummary,
+  FiscalCalendar,
   GridLayout,
   Measure,
   Visual,
@@ -36,6 +37,7 @@ interface VisualInspectorPaneProps {
   measures: Measure[];
   brokenMeasureIds?: ReadonlySet<string>;
   dataVersion: number;
+  fiscalCalendar?: FiscalCalendar;
   activeWell: ActiveWell;
   onSelectWell: (well: ActiveWell) => void;
   onPickVisualKind: (kind: VisualKind) => void;
@@ -53,6 +55,7 @@ export function VisualInspectorPane({
   measures,
   brokenMeasureIds,
   dataVersion,
+  fiscalCalendar,
   activeWell,
   onSelectWell,
   onPickVisualKind,
@@ -182,6 +185,7 @@ export function VisualInspectorPane({
             filters={visual.filters ?? []}
             datasets={datasets}
             dataVersion={dataVersion}
+            fiscalCalendar={fiscalCalendar}
             onChange={(filters) => onUpdateVisual({ filters })}
           />
 

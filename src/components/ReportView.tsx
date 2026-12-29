@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DataFieldsPane } from "./DataFieldsPane";
+import { FiscalCalendarControl } from "./FiscalCalendarControl";
 import { PageSlicerBar } from "./PageSlicerBar";
 import { VisualCard } from "./VisualCard";
 import { VisualInspectorPane } from "./VisualInspectorPane";
 import {
+  DEFAULT_FISCAL_CALENDAR,
   DEFAULT_MAX_ROWS,
   exportPagePdf,
   exportPagePng,
@@ -19,6 +21,7 @@ import {
   type CrossFilter,
   type DatasetSummary,
   type FieldRef,
+  type FiscalCalendar,
   type GridLayout,
   type Measure,
   type Page,
@@ -67,6 +70,8 @@ interface ReportViewProps {
   measures?: Measure[];
   warnings?: SchemaDriftWarning[];
   dataVersion: number;
+  fiscalCalendar?: FiscalCalendar;
+  onSaveFiscalCalendar?: (calendar: FiscalCalendar) => Promise<void>;
   pageFiltersByKey?: Record<string, CrossFilter[]>;
   onChangePageFilters?: (
     updater: (
@@ -148,6 +153,8 @@ export function ReportView({
   measures = [],
   warnings = [],
   dataVersion,
+  fiscalCalendar = DEFAULT_FISCAL_CALENDAR,
+  onSaveFiscalCalendar,
   pageFiltersByKey: controlledFilters,
   onChangePageFilters,
   onCreateReport,
@@ -1172,6 +1179,12 @@ export function ReportView({
         </div>
 
         <div className="flex items-center gap-1.5 text-xs">
+          {onSaveFiscalCalendar && (
+            <FiscalCalendarControl
+              fiscalCalendar={fiscalCalendar}
+              onSaveFiscalCalendar={onSaveFiscalCalendar}
+            />
+          )}
           <button
             type="button"
             disabled={datasets.length === 0}
@@ -1274,6 +1287,7 @@ export function ReportView({
                 datasets={datasets}
                 brokenSlicerIds={brokenSlicerIds}
                 dataVersion={dataVersion}
+                fiscalCalendar={fiscalCalendar}
                 onSaveSlicer={(input) =>
                   runGuarded(async () => {
                     await onSaveSlicer(activeReport.id, activePage.id, input);
@@ -1632,6 +1646,7 @@ export function ReportView({
           measures={measures}
           brokenMeasureIds={brokenMeasureIds}
           dataVersion={dataVersion}
+          fiscalCalendar={fiscalCalendar}
           activeWell={activeWell}
           onSelectWell={setActiveWell}
           onPickVisualKind={(kind) => void handlePickVisualKind(kind)}

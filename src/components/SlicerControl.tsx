@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  DEFAULT_FISCAL_CALENDAR,
   querySlicerOptions,
+  type FiscalCalendar,
   type PageSlicer,
   type SlicerInput,
   type SlicerMode,
@@ -9,6 +11,7 @@ import {
 } from "../lib/ipc";
 import {
   computeRelativeDatePreset,
+  FISCAL_DATE_PRESETS,
   formatSlicerSummary,
   getCategoricalSelectedCount,
   isDateDuckDbType,
@@ -28,6 +31,7 @@ interface SlicerControlProps {
   broken: boolean;
   fieldLabel: string;
   fieldDuckDbType?: string;
+  fiscalCalendar?: FiscalCalendar;
   onSaveSlicer: (slicer: SlicerInput) => Promise<void>;
   onDeleteSlicer: (slicerId: string) => Promise<void>;
 }
@@ -45,6 +49,7 @@ export function SlicerControl({
   broken,
   fieldLabel,
   fieldDuckDbType = "",
+  fiscalCalendar = DEFAULT_FISCAL_CALENDAR,
   onSaveSlicer,
   onDeleteSlicer,
 }: SlicerControlProps) {
@@ -351,7 +356,11 @@ export function SlicerControl({
   };
 
   const handleDatePreset = (preset: RelativeDatePreset) => {
-    const { start, end } = computeRelativeDatePreset(preset);
+    const { start, end } = computeRelativeDatePreset(
+      preset,
+      new Date(),
+      fiscalCalendar,
+    );
     setStartInput(start);
     setEndInput(end);
     void commitSelection({ kind: "dateRange", start, end });
@@ -807,6 +816,19 @@ export function SlicerControl({
                         disabled={saving}
                         onClick={() => handleDatePreset(preset.id)}
                         className="rounded-md border border-slate-700 bg-slate-950/70 px-2 py-0.5 text-[11px] text-slate-200 hover:border-sky-500/60 hover:bg-sky-500/15 hover:text-sky-200 disabled:opacity-40"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {FISCAL_DATE_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        disabled={saving}
+                        onClick={() => handleDatePreset(preset.id)}
+                        className="rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-200 hover:border-amber-400/60 hover:bg-amber-500/20 disabled:opacity-40"
                       >
                         {preset.label}
                       </button>

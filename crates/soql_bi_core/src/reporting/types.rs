@@ -1,12 +1,83 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::CoreError;
+
 pub const DEFAULT_TABLE_PAGE_SIZE: usize = 50;
 pub const DEFAULT_BAR_CHART_LIMIT: usize = 25;
 pub const DEFAULT_SCATTER_LIMIT: usize = 200;
 pub const DEFAULT_MATRIX_ROW_LIMIT: usize = 100;
 pub const DEFAULT_MATRIX_COL_LIMIT: usize = 25;
 pub(super) const MAX_LEGEND_SERIES: usize = 25;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FiscalYearNaming {
+    /// Salesforce default: fiscal year is named for the calendar year in which it ends
+    /// (e.g., Feb 2026 – Jan 2027 is `FY2027`).
+    #[default]
+    EndingYear,
+    /// Fiscal year is named for the calendar year in which it starts
+    /// (e.g., Feb 2026 – Jan 2027 is `FY2026`).
+    StartingYear,
+}
+
+fn default_fiscal_start_month() -> u8 {
+    1
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FiscalCalendar {
+    /// 1-indexed calendar month (1 = January .. 12 = December) in which the fiscal year begins.
+    #[serde(default = "default_fiscal_start_month")]
+    pub start_month: u8,
+    #[serde(default)]
+    pub year_naming: FiscalYearNaming,
+}
+
+impl Default for FiscalCalendar {
+    fn default() -> Self {
+        Self {
+            start_month: 1,
+            year_naming: FiscalYearNaming::EndingYear,
+        }
+    }
+}
+
+impl FiscalCalendar {
+    pub fn new(start_month: u8, year_naming: FiscalYearNaming) -> Result<Self, CoreError> {
+        Self {
+            start_month,
+            year_naming,
+        }
+        .validated()
+    }
+
+    pub fn validated(self) -> Result<Self, CoreError> {
+        if !(1..=12).contains(&self.start_month) {
+            return Err(CoreError::InvalidFiscalCalendar(format!(
+                "fiscal start month must be between 1 and 12, got {}",
+                self.start_month
+            )));
+        }
+        // January-start fiscal years always match the calendar year; normalize naming so default
+        // calendar Workbooks serialize identically and omit `fiscalCalendar` cleanly.
+        let year_naming = if self.start_month == 1 {
+            FiscalYearNaming::EndingYear
+        } else {
+            self.year_naming
+        };
+        Ok(Self {
+            start_month: self.start_month,
+            year_naming,
+        })
+    }
+
+    pub fn is_default(&self) -> bool {
+        self.start_month == 1
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -16,6 +87,8 @@ pub enum DateGranularity {
     Month,
     Week,
     Day,
+    FiscalYear,
+    FiscalQuarter,
 }
 
 impl DateGranularity {
@@ -26,6 +99,8 @@ impl DateGranularity {
             Self::Month => "Month",
             Self::Week => "Week",
             Self::Day => "Day",
+            Self::FiscalYear => "Fiscal Year",
+            Self::FiscalQuarter => "Fiscal Quarter",
         }
     }
 }
