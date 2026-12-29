@@ -22,6 +22,10 @@ _Avoid_: Login, org config, credential
 A read-only SOQL statement bound to an **Org Connection** that populates a single **Dataset**.
 _Avoid_: Extract, fetch, data source
 
+**Fiscal Calendar**:
+A **Workbook**-level fiscal-year start month and year-naming convention governing fiscal year and quarter date grouping and presets.
+_Avoid_: Accounting year, FY config, financial calendar
+
 ### Data Model
 
 **Data Model**:
@@ -31,6 +35,10 @@ _Avoid_: Schema, warehouse, database
 **Dataset**:
 A materialized local table holding the records returned by a single **Query**.
 _Avoid_: Table, extract, cache
+
+**Calculated Column**:
+A per-row expression defined on a raw **Dataset** that produces an additional column alongside its **Query** fields.
+_Avoid_: Custom field, formula column, virtual column
 
 **Relationship**:
 A directed join link between a key column on one **Dataset** or **Derived Table** and a column on another, governing how filters propagate across the **Data Model** (single-direction `1 → many` by default, with opt-in bidirectional propagation when acyclic).
@@ -65,3 +73,7 @@ _Avoid_: Widget, tile, chart
 **Visual Filter**:
 A persistent filter condition attached to a single **Visual** that narrows only that **Visual**'s query without affecting sibling **Visuals** or **Slicers** on the **Page**.
 _Avoid_: Local filter, chart filter, widget filter
+
+**Drill-Through**:
+Cross-**Page** navigation from a datum on a source **Visual** to a target **Page** carrying scoped filter context and back navigation.
+_Avoid_: Drilldown, detail jump, sub-report
