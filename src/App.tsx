@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { BrandLogo } from "./components/BrandLogo";
 import { DataModelView } from "./components/DataModelView";
 import { DatasetPreviewTable } from "./components/DatasetPreviewTable";
 import { DerivedTablesSidebarSection } from "./components/DerivedTablesSidebarSection";
@@ -1157,9 +1158,7 @@ export function App() {
       <header className="flex shrink-0 items-center justify-between gap-4 border-b border-slate-800 px-5 py-3">
         <div className="flex items-center gap-5">
           <div className="flex items-center gap-3">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/20 font-semibold text-sky-400">
-              SB
-            </div>
+            <BrandLogo className="h-9 w-9 shrink-0" />
             <div>
               <h1 className="text-sm font-semibold tracking-tight">soql-bi</h1>
               <p

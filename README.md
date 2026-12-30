@@ -1,6 +1,10 @@
-# soql-bi
+<p align="center">
+  <img src="docs/images/logo.svg" alt="soql-bi logo" width="96" height="96" />
+</p>
 
-**Lightweight cross-platform desktop business intelligence for Salesforce SOQL.**
+<h1 align="center">soql-bi</h1>
+
+<p align="center"><strong>Lightweight cross-platform desktop business intelligence for Salesforce SOQL.</strong></p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://v2.tauri.app/)

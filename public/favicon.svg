@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <!-- Deep midnight-slate squircle surface -->
+    <linearGradient id="bgGrad" x1="256" y1="24" x2="256" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#19253b" />
+      <stop offset="52%" stop-color="#111a2e" />
+      <stop offset="100%" stop-color="#0b1120" />
+    </linearGradient>
+
+    <!-- Subtle inner rim highlight -->
+    <linearGradient id="rimGrad" x1="256" y1="24" x2="256" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#94a3b8" stop-opacity="0.45" />
+      <stop offset="45%" stop-color="#475569" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#64748b" stop-opacity="0.32" />
+    </linearGradient>
+
+    <!-- Subtle ambient radial glow behind cloud -->
+    <radialGradient id="ambientGlow" cx="268" cy="272" r="170" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.18" />
+      <stop offset="60%" stop-color="#0ea5e9" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#0b1120" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Luminous cloud contour gradient -->
+    <linearGradient id="cloudStroke" x1="94" y1="358" x2="418" y2="162" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3b82f6" />
+      <stop offset="35%" stop-color="#38bdf8" />
+      <stop offset="72%" stop-color="#22d3ee" />
+      <stop offset="100%" stop-color="#38bdf8" />
+    </linearGradient>
+
+    <!-- Soft inner cloud highlight tint -->
+    <linearGradient id="cloudFill" x1="256" y1="158" x2="256" y2="358" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.09" />
+      <stop offset="100%" stop-color="#0f172a" stop-opacity="0.25" />
+    </linearGradient>
+
+    <!-- Rising analytical bars -->
+    <linearGradient id="bar1Grad" x1="198" y1="274" x2="198" y2="346" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#0284c7" />
+    </linearGradient>
+    <linearGradient id="bar2Grad" x1="256" y1="244" x2="256" y2="346" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22d3ee" />
+      <stop offset="100%" stop-color="#0891b2" />
+    </linearGradient>
+    <linearGradient id="bar3Grad" x1="314" y1="214" x2="314" y2="346" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399" />
+      <stop offset="100%" stop-color="#059669" />
+    </linearGradient>
+
+    <!-- Warm amber-gold insight spark -->
+    <radialGradient id="dotGrad" cx="310" cy="182" r="20" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fef08a" />
+      <stop offset="55%" stop-color="#fbbf24" />
+      <stop offset="100%" stop-color="#f59e0b" />
+    </radialGradient>
+
+    <!-- Subtle glow filters -->
+    <filter id="cloudGlow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="4" stdDeviation="7" flood-color="#38bdf8" flood-opacity="0.32" />
+    </filter>
+    <filter id="dotGlow" x="-60%" y="-60%" width="220%" height="220%">
+      <feDropShadow dx="0" dy="0" stdDeviation="6" flood-color="#fbbf24" flood-opacity="0.65" />
+    </filter>
+  </defs>
+
+  <!-- Rounded squircle tile with crisp transparent corners -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bgGrad)" />
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#ambientGlow)" />
+  <rect x="26" y="26" width="460" height="460" rx="106" stroke="url(#rimGrad)" stroke-width="4" />
+
+  <!-- Centered cloud + bars + amber spark group -->
+  <g transform="translate(12, 8)">
+    <!-- Subtle cloud fill behind bars -->
+    <path
+      d="M 154 358
+         L 354 358
+         C 394 358 424 328 424 290
+         C 424 256 399 229 366 224
+         C 359 172 315 134 262 134
+         C 221 134 185 158 168 193
+         C 162 191 155 190 148 190
+         C 117 190 94 214 94 244
+         C 94 248 94.5 251.5 95.3 255
+         C 76 266 64 287 64 310
+         C 64 337 86 358 114 358
+         Z"
+      fill="url(#cloudFill)"
+    />
+
+    <!-- Three rising rounded-top analytical bars anchored neatly on cloud baseline -->
+    <!-- Bar 1 (Sky Blue) -->
+    <path
+      d="M 178 350 L 178 296 C 178 285 187 276 198 276 C 209 276 218 285 218 296 L 218 350 Z"
+      fill="url(#bar1Grad)"
+    />
+    <!-- Bar 2 (Electric Cyan) -->
+    <path
+      d="M 236 350 L 236 266 C 236 255 245 246 256 246 C 267 246 276 255 276 266 L 276 350 Z"
+      fill="url(#bar2Grad)"
+    />
+    <!-- Bar 3 (Emerald Teal) -->
+    <path
+      d="M 294 350 L 294 236 C 294 225 303 216 314 216 C 325 216 334 225 334 236 L 334 350 Z"
+      fill="url(#bar3Grad)"
+    />
+
+    <!-- Amber-gold insight spark above the peak bar -->
+    <circle cx="314" cy="186" r="14.5" fill="url(#dotGrad)" filter="url(#dotGlow)" />
+
+    <!-- Glowing geometric cloud outline -->
+    <path
+      d="M 114 358
+         L 354 358
+         C 394 358 424 328 424 290
+         C 424 256 399 229 366 224
+         C 359 172 315 134 262 134
+         C 221 134 185 158 168 193
+         C 162 191 155 190 148 190
+         C 117 190 94 214 94 244
+         C 94 248 94.5 251.5 95.3 255
+         C 76 266 64 287 64 310
+         C 64 337 86 358 114 358
+         Z"
+      stroke="url(#cloudStroke)"
+      stroke-width="18"
+      stroke-linejoin="round"
+      stroke-linecap="round"
+      filter="url(#cloudGlow)"
+    />
+  </g>
+</svg>
