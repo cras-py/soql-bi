@@ -390,6 +390,7 @@ fn v0_2_workbook_manifest_and_parquet_open_and_round_trip() {
     assert_eq!(parsed.measures.len(), 1);
     assert_eq!(parsed.relationships.len(), 1);
     assert_eq!(parsed.reports.len(), 1);
+    assert!(parsed.model_layout.is_empty());
 
     // 2. Build a realistic v0.2.0 .soqlbi archive containing the frozen JSON + Parquet caches.
     let tmp = TempDirGuard::new("soql-bi-v02-compat");
@@ -473,6 +474,7 @@ fn v0_2_workbook_manifest_and_parquet_open_and_round_trip() {
     assert_eq!(snap.derived_tables.len(), 1);
     assert_eq!(snap.measures.len(), 1);
     assert_eq!(snap.relationships.len(), 1);
+    assert!(snap.model_layout.is_empty());
 
     // Visual 1: ClusteredColumn with calendar Quarter bucketing, Measure, active Slicers
     // (Industry=Technology, Amount>=100, CloseDate in 2026), and Visual Filter excluding Closed Lost.
@@ -518,7 +520,30 @@ fn v0_2_template_manifest_opens_cleanly_without_sf_cli() {
 
     let snap = session.data_model_snapshot();
     assert!(snap.warnings.is_empty());
+    assert!(snap.model_layout.is_empty());
     assert_eq!(snap.datasets.len(), 1);
     assert_eq!(snap.datasets[0].row_count, 0);
     assert_eq!(snap.datasets[0].columns.len(), 3);
+}
+
+#[test]
+fn v0_1_minimal_manifest_without_model_layout_deserializes_cleanly() {
+    let v0_1_json = r#"{
+      "formatVersion": 1,
+      "orgConnections": [],
+      "queries": [],
+      "datasets": [],
+      "relationships": [],
+      "reports": []
+    }"#;
+    let parsed: WorkbookManifest =
+        serde_json::from_str(v0_1_json).expect("v0.1.0 manifest deserializes");
+    assert_eq!(parsed.format_version, WORKBOOK_FORMAT_VERSION);
+    assert!(parsed.model_layout.is_empty());
+
+    let serialized = serde_json::to_string(&parsed).expect("re-serialize v0.1.0 manifest");
+    assert!(
+        !serialized.contains("\"modelLayout\""),
+        "empty model_layout should be omitted from serialized manifest"
+    );
 }

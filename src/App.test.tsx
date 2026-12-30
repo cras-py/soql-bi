@@ -363,6 +363,14 @@ describe("App shell, SOQL query workflow, and Data Model", () => {
         };
         return created;
       },
+      save_model_layout: (args) => {
+        const layout = (args?.layout ?? {}) as Record<
+          string,
+          { x: number; y: number }
+        >;
+        snapshot = { ...snapshot, modelLayout: layout };
+        return layout;
+      },
     });
 
     render(<App />);
@@ -379,7 +387,7 @@ describe("App shell, SOQL query workflow, and Data Model", () => {
       expect.objectContaining({ runId: expect.any(String) }),
     );
 
-    // Switch to Data Model tab
+    // Switch to Data Model tab (defaults to interactive ER Diagram view)
     fireEvent.click(screen.getByRole("button", { name: /data model/i }));
     expect(
       await screen.findByText(/schema drift detected/i),
@@ -388,7 +396,8 @@ describe("App shell, SOQL query workflow, and Data Model", () => {
       screen.getByText(/LegacyAccount__c.*missing on Dataset `Opportunities`/i),
     ).toBeInTheDocument();
 
-    // Add a Relationship (Accounts.Id -> Opportunities.AccountId)
+    // Switch to List view and add a Relationship (Accounts.Id -> Opportunities.AccountId)
+    fireEvent.click(screen.getByRole("button", { name: "List" }));
     fireEvent.change(screen.getByLabelText(/^to column$/i), {
       target: { value: "AccountId" },
     });
@@ -397,6 +406,26 @@ describe("App shell, SOQL query workflow, and Data Model", () => {
     expect(await screen.findByText("Accounts.Id")).toBeInTheDocument();
     expect(screen.getByText("Opportunities.AccountId")).toBeInTheDocument();
     expect(screen.getByText("1 → many")).toBeInTheDocument();
+
+    // Switch back to Diagram view, verify Relationship edge is rendered, and persist layout via Auto-Arrange
+    fireEvent.click(screen.getByRole("button", { name: "Diagram" }));
+    expect(
+      screen.getByRole("button", {
+        name: /Relationship Accounts\.Id → Opportunities\.AccountId/i,
+      }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Auto-Arrange" }));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith(
+        "save_model_layout",
+        expect.objectContaining({
+          layout: expect.objectContaining({
+            "ds-acc": expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }),
+            "ds-opp": expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }),
+          }),
+        }),
+      );
+    });
   });
 
   it("re-queries Report Visuals when a Dataset is refreshed or deleted from the sidebar", async () => {
@@ -1177,10 +1206,11 @@ describe("App shell, SOQL query workflow, and Data Model", () => {
       await screen.findByText(/Valid DuckDB aggregate expression/i),
     ).toBeInTheDocument();
 
-    // Save Measure -> appears grouped under Opportunities in Data Model Measures section
+    // Save Measure -> appears on Opportunities card in Diagram view and grouped in List view
     fireEvent.click(screen.getByRole("button", { name: "Save Measure" }));
     expect(await screen.findByText("Measures (1)")).toBeInTheDocument();
     expect(screen.getByText("1 Measure")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "List" }));
     expect(
       screen.getByRole("button", { name: "+ Measure on Opportunities" }),
     ).toBeInTheDocument();
@@ -1218,8 +1248,9 @@ describe("App shell, SOQL query workflow, and Data Model", () => {
     });
     expect(measureBtnInDataPane).toBeDisabled();
 
-    // Delete Measure from Data Model view
+    // Delete Measure from Data Model List view
     fireEvent.click(screen.getByRole("button", { name: /Data Model/i }));
+    fireEvent.click(screen.getByRole("button", { name: "List" }));
     fireEvent.click(
       await screen.findByRole("button", { name: "Delete Measure Win Rate %" }),
     );

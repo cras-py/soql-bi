@@ -9,8 +9,9 @@ use std::time::Duration;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::json;
 use soql_bi_core::{
-    BrokenReferenceKind, CliRunner, CoreError, DiscoveredSfOrg, FilterDirection, QueryDefinition,
-    RelationshipInput, SaveQueryInput, WorkbookSession, SOFT_QUERY_LIMIT,
+    BrokenReferenceKind, CliRunner, CoreError, DiscoveredSfOrg, FilterDirection, NodePosition,
+    QueryDefinition, RelationshipInput, SaveDerivedTableInput, SaveQueryInput, WorkbookSession,
+    SOFT_QUERY_LIMIT,
 };
 
 const QUERY_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
@@ -561,4 +562,180 @@ fn validates_relationships_and_rejects_bidirectional_filter_cycles() {
     assert_eq!(session.list_relationships().len(), 2);
     session.delete_relationship(&r3.id).expect("delete r3");
     assert_eq!(session.list_relationships().len(), 1);
+}
+
+#[test]
+fn persists_prunes_and_validates_model_layout_across_workbook_and_template_round_trips() {
+    use std::fs::File;
+    use std::io::Read;
+    use zip::ZipArchive;
+
+    let q_acc = "SELECT Id, Name FROM Account";
+    let q_opp = "SELECT Id, AccountId, Amount FROM Opportunity";
+
+    let mut routes = HashMap::new();
+    for (soql, sobject, rec) in [
+        (
+            q_acc,
+            "Account",
+            json!({ "attributes": { "type": "Account" }, "Id": "001A", "Name": "Acme" }),
+        ),
+        (
+            q_opp,
+            "Opportunity",
+            json!({ "attributes": { "type": "Opportunity" }, "Id": "006A", "AccountId": "001A", "Amount": 500.0 }),
+        ),
+    ] {
+        routes.insert(
+            query_route(soql),
+            (
+                200,
+                json!({ "totalSize": 1, "done": true, "records": [rec] }).to_string(),
+            ),
+        );
+        routes.insert(
+            format!("/services/data/v64.0/sobjects/{sobject}/describe"),
+            (200, json!({ "name": sobject, "fields": [] }).to_string()),
+        );
+    }
+
+    let server = DynamicMockServer::start(routes, Duration::ZERO);
+    let cli = MockCli {
+        instance_url: server.base_url.clone(),
+    };
+    let mut session = WorkbookSession::open_in_memory().expect("session opens");
+    let org_id = seed_org(&mut session, &server.base_url);
+
+    let acc = session
+        .create_query(SaveQueryInput {
+            org_connection_id: org_id.clone(),
+            name: "Accounts".to_string(),
+            soql: q_acc.to_string(),
+            max_rows: None,
+        })
+        .unwrap()
+        .query;
+    let opp = session
+        .create_query(SaveQueryInput {
+            org_connection_id: org_id,
+            name: "Opportunities".to_string(),
+            soql: q_opp.to_string(),
+            max_rows: None,
+        })
+        .unwrap()
+        .query;
+    session
+        .refresh_all_datasets(&cli, 2, Arc::new(AtomicBool::new(false)), |_| {})
+        .unwrap();
+
+    let dt = session
+        .create_derived_table(SaveDerivedTableInput {
+            name: "BigDeals".to_string(),
+            sql: "SELECT Id, Amount FROM Opportunities WHERE Amount >= 100".to_string(),
+        })
+        .expect("create derived table")
+        .definition;
+
+    // Default snapshot has empty model_layout.
+    assert!(session.data_model_snapshot().model_layout.is_empty());
+
+    // Saving an empty layout omits `modelLayout` from workbook.json (strict additive compat).
+    let tmp_dir = std::env::temp_dir().join(format!("soql-bi-layout-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let empty_layout_path = tmp_dir.join("empty-layout.soqlbi");
+    session
+        .save_workbook(Some(&empty_layout_path))
+        .expect("save workbook with empty layout");
+    {
+        let mut archive = ZipArchive::new(File::open(&empty_layout_path).unwrap()).unwrap();
+        let mut raw = String::new();
+        archive
+            .by_name("workbook.json")
+            .unwrap()
+            .read_to_string(&mut raw)
+            .unwrap();
+        assert!(
+            !raw.contains("\"modelLayout\""),
+            "empty model_layout should be omitted from workbook.json, got: {raw}"
+        );
+    }
+
+    // Non-finite coordinates are rejected.
+    let mut bad_layout = HashMap::new();
+    bad_layout.insert(
+        acc.id.clone(),
+        NodePosition {
+            x: f64::NAN,
+            y: 120.0,
+        },
+    );
+    let err = session
+        .save_model_layout(bad_layout)
+        .expect_err("NaN coordinates must be rejected");
+    assert!(matches!(err, CoreError::InvalidModelLayout(_)));
+
+    // Valid positions persist; unknown/stale dataset IDs are pruned automatically.
+    let mut layout = HashMap::new();
+    layout.insert(acc.id.clone(), NodePosition { x: 40.0, y: 80.0 });
+    layout.insert(opp.id.clone(), NodePosition { x: 420.0, y: 120.0 });
+    layout.insert(dt.id.clone(), NodePosition { x: 800.0, y: 160.0 });
+    layout.insert(
+        "stale-unknown-id".to_string(),
+        NodePosition { x: 999.0, y: 999.0 },
+    );
+
+    let saved = session
+        .save_model_layout(layout)
+        .expect("save valid model layout");
+    assert_eq!(saved.len(), 3);
+    assert!(!saved.contains_key("stale-unknown-id"));
+    assert_eq!(saved.get(&acc.id), Some(&NodePosition { x: 40.0, y: 80.0 }));
+    assert_eq!(
+        saved.get(&opp.id),
+        Some(&NodePosition { x: 420.0, y: 120.0 })
+    );
+    assert_eq!(
+        saved.get(&dt.id),
+        Some(&NodePosition { x: 800.0, y: 160.0 })
+    );
+    assert_eq!(session.data_model_snapshot().model_layout, saved);
+
+    // Round-trip through .soqlbi Workbook preserves model_layout.
+    let wb_path = tmp_dir.join("with-layout.soqlbi");
+    session
+        .save_workbook(Some(&wb_path))
+        .expect("save workbook with layout");
+    let (reopened, _) =
+        WorkbookSession::open_workbook(&wb_path, &cli).expect("reopen workbook with layout");
+    assert_eq!(reopened.data_model_snapshot().model_layout, saved);
+
+    // Round-trip through .soqlbit Template also preserves model_layout.
+    let tpl_path = tmp_dir.join("with-layout.soqlbit");
+    session
+        .export_template(&tpl_path)
+        .expect("export template with layout");
+    let (reopened_tpl, open_res) =
+        WorkbookSession::open_workbook(&tpl_path, &cli).expect("reopen template with layout");
+    assert!(open_res.is_template);
+    assert_eq!(reopened_tpl.data_model_snapshot().model_layout, saved);
+
+    // Deleting a Derived Table prunes its layout entry.
+    session
+        .delete_derived_table(&dt.id)
+        .expect("delete derived table");
+    let after_dt_del = session.data_model_snapshot().model_layout;
+    assert_eq!(after_dt_del.len(), 2);
+    assert!(!after_dt_del.contains_key(&dt.id));
+
+    // Deleting a raw Dataset (Query) prunes its layout entry.
+    session.delete_query(&opp.id).expect("delete query");
+    let after_q_del = session.data_model_snapshot().model_layout;
+    assert_eq!(after_q_del.len(), 1);
+    assert!(!after_q_del.contains_key(&opp.id));
+    assert_eq!(
+        after_q_del.get(&acc.id),
+        Some(&NodePosition { x: 40.0, y: 80.0 })
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

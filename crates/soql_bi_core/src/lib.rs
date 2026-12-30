@@ -27,9 +27,9 @@ pub use calculated_columns::{
     SaveCalculatedColumnInput,
 };
 pub use data_model::{
-    BrokenReferenceKind, DataModelSnapshot, FilterDirection, RefreshAllOutcome, RefreshFailure,
-    Relationship, RelationshipInput, SchemaDriftWarning, DEFAULT_REFRESH_CONCURRENCY,
-    MAX_REFRESH_CONCURRENCY, SOFT_QUERY_LIMIT,
+    BrokenReferenceKind, DataModelSnapshot, FilterDirection, NodePosition, RefreshAllOutcome,
+    RefreshFailure, Relationship, RelationshipInput, SchemaDriftWarning,
+    DEFAULT_REFRESH_CONCURRENCY, MAX_REFRESH_CONCURRENCY, SOFT_QUERY_LIMIT,
 };
 pub use derived_tables::{DerivedTableDefinition, DerivedTableSaveResult, SaveDerivedTableInput};
 pub use export::{sanitize_xlsx_sheet_name, ExportResult, MAX_EXPORT_ROWS};
@@ -192,6 +192,9 @@ pub enum CoreError {
 
     #[error("{0}")]
     CalculatedColumnCycle(String),
+
+    #[error("invalid Data Model layout: {0}")]
+    InvalidModelLayout(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -385,6 +388,7 @@ pub struct WorkbookSession {
     pub(crate) relationships: Vec<Relationship>,
     pub(crate) reports: Vec<Report>,
     pub(crate) fiscal_calendar: FiscalCalendar,
+    pub(crate) model_layout: HashMap<String, NodePosition>,
     report_undo_stack: VecDeque<Vec<Report>>,
     report_redo_stack: Vec<Vec<Report>>,
     pub(crate) current_workbook_path: Option<PathBuf>,
@@ -411,6 +415,7 @@ impl WorkbookSession {
             relationships: Vec::new(),
             reports: Vec::new(),
             fiscal_calendar: FiscalCalendar::default(),
+            model_layout: HashMap::new(),
             report_undo_stack: VecDeque::new(),
             report_redo_stack: Vec::new(),
             current_workbook_path: None,
@@ -666,6 +671,7 @@ impl WorkbookSession {
             );
             let _ = self.conn.execute(&drop_sql, []);
         }
+        self.model_layout.remove(query_id);
 
         self.re_materialize_derived_tables(None);
         Ok(())
@@ -1291,6 +1297,7 @@ impl WorkbookSession {
             );
             let _ = self.conn.execute(&drop_sql, []);
         }
+        self.model_layout.remove(derived_table_id);
 
         self.re_materialize_derived_tables(None);
         Ok(())
@@ -1479,6 +1486,25 @@ impl WorkbookSession {
 
     pub fn list_relationships(&self) -> Vec<Relationship> {
         self.relationships.clone()
+    }
+
+    pub fn save_model_layout(
+        &mut self,
+        layout: HashMap<String, NodePosition>,
+    ) -> Result<HashMap<String, NodePosition>, CoreError> {
+        let mut sanitized = HashMap::with_capacity(layout.len());
+        for (dataset_id, pos) in layout {
+            if !pos.x.is_finite() || !pos.y.is_finite() {
+                return Err(CoreError::InvalidModelLayout(format!(
+                    "non-finite node coordinates for `{dataset_id}`"
+                )));
+            }
+            if self.datasets.contains_key(&dataset_id) {
+                sanitized.insert(dataset_id, pos);
+            }
+        }
+        self.model_layout = sanitized.clone();
+        Ok(sanitized)
     }
 
     // --- Measures ---
@@ -2292,6 +2318,7 @@ impl WorkbookSession {
             warnings: self.schema_drift_warnings(),
             query_limit_warning: data_model::query_limit_warning(self.queries.len()),
             fiscal_calendar: self.fiscal_calendar,
+            model_layout: self.model_layout.clone(),
         }
     }
 

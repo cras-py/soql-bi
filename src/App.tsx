@@ -63,6 +63,7 @@ import {
   reorderPages,
   reorderVisuals,
   saveCalculatedColumn,
+  saveModelLayout,
   saveSlicer,
   saveVisual,
   saveWorkbook,
@@ -81,6 +82,7 @@ import {
   type EngineHealth,
   type FiscalCalendar,
   type Measure,
+  type NodePosition,
   type OrgConnection,
   type QueryDefinition,
   type QueryProgress,
@@ -899,6 +901,13 @@ export function App() {
     setDataVersion((v) => v + 1);
   };
 
+  const handleSaveModelLayout = async (
+    layout: Record<string, NodePosition>,
+  ) => {
+    const saved = await saveModelLayout(layout);
+    setSnapshot((prev) => ({ ...prev, modelLayout: saved }));
+  };
+
   const handleOpenNewMeasure = (datasetId?: string) => {
     setEditingMeasure(null);
     setMeasureInitialDatasetId(datasetId);
@@ -1400,6 +1409,8 @@ export function App() {
                 relationships={snapshot.relationships}
                 warnings={snapshot.warnings}
                 fiscalCalendar={fiscalCalendar}
+                modelLayout={snapshot.modelLayout}
+                onSaveModelLayout={handleSaveModelLayout}
                 onSaveFiscalCalendar={handleSaveFiscalCalendar}
                 onCreateRelationship={handleCreateRelationship}
                 onUpdateRelationship={handleUpdateRelationship}

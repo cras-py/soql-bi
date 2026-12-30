@@ -9,13 +9,13 @@ use soql_bi_core::{
     write_report_pdf_base64, CalculatedColumnSaveResult, CalculatedColumnValidationResult,
     CrossFilter, DataModelSnapshot, DatasetPreview, DatasetSummary, DerivedTableSaveResult,
     DiscoveredSfOrg, EngineHealth, ExportResult, FieldRef, FiscalCalendar, Measure,
-    MeasureValidationResult, OrgConnection, Page, PageSlicer, PageSnapshotExportResult,
-    QueryDefinition, QueryRequest, QuerySaveResult, RefreshAllOutcome, Relationship,
-    RelationshipInput, Report, ReportHistoryState, ReportHistoryStep, ReportPdfExportResult,
-    SObjectSchema, SObjectSummary, SaveCalculatedColumnInput, SaveDerivedTableInput,
-    SaveMeasureInput, SaveQueryInput, SlicerInput, SlicerMode, SlicerOptions, SystemSfCliRunner,
-    Visual, VisualData, VisualInput, WorkbookFileStatus, WorkbookOpenResult, WorkbookSession,
-    DEFAULT_REFRESH_CONCURRENCY,
+    MeasureValidationResult, NodePosition, OrgConnection, Page, PageSlicer,
+    PageSnapshotExportResult, QueryDefinition, QueryRequest, QuerySaveResult, RefreshAllOutcome,
+    Relationship, RelationshipInput, Report, ReportHistoryState, ReportHistoryStep,
+    ReportPdfExportResult, SObjectSchema, SObjectSummary, SaveCalculatedColumnInput,
+    SaveDerivedTableInput, SaveMeasureInput, SaveQueryInput, SlicerInput, SlicerMode,
+    SlicerOptions, SystemSfCliRunner, Visual, VisualData, VisualInput, WorkbookFileStatus,
+    WorkbookOpenResult, WorkbookSession, DEFAULT_REFRESH_CONCURRENCY,
 };
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
@@ -336,6 +336,17 @@ fn delete_relationship(state: State<'_, AppState>, relationship_id: String) -> R
     state
         .lock_session()?
         .delete_relationship(&relationship_id)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn save_model_layout(
+    state: State<'_, AppState>,
+    layout: HashMap<String, NodePosition>,
+) -> Result<HashMap<String, NodePosition>, String> {
+    state
+        .lock_session()?
+        .save_model_layout(layout)
         .map_err(|err| err.to_string())
 }
 
@@ -1102,6 +1113,7 @@ pub fn run() {
             create_relationship,
             update_relationship,
             delete_relationship,
+            save_model_layout,
             create_measure,
             update_measure,
             delete_measure,

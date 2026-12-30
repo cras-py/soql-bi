@@ -9,7 +9,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::calculated_columns::CalculatedColumn;
-use crate::data_model::Relationship;
+use crate::data_model::{NodePosition, Relationship};
 use crate::derived_tables::DerivedTableDefinition;
 use crate::duckdb_loader::{create_empty_table, quote_ident};
 use crate::measures::Measure;
@@ -93,6 +93,8 @@ pub struct WorkbookManifest {
     pub reports: Vec<Report>,
     #[serde(default, skip_serializing_if = "FiscalCalendar::is_default")]
     pub fiscal_calendar: FiscalCalendar,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub model_layout: HashMap<String, NodePosition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -375,6 +377,7 @@ fn write_archive_to_path(
         relationships: session.relationships.clone(),
         reports: session.reports.clone(),
         fiscal_calendar: session.fiscal_calendar,
+        model_layout: session.model_layout.clone(),
     };
 
     let manifest_json = serde_json::to_vec_pretty(&manifest)
@@ -565,6 +568,13 @@ pub(crate) fn open_workbook_from_path(
     session.relationships = manifest.relationships;
     session.reports = manifest.reports;
     session.fiscal_calendar = manifest.fiscal_calendar.validated()?;
+    session.model_layout = manifest
+        .model_layout
+        .into_iter()
+        .filter(|(dataset_id, pos)| {
+            session.datasets.contains_key(dataset_id) && pos.x.is_finite() && pos.y.is_finite()
+        })
+        .collect();
 
     // Deterministically re-materialize Calculated Columns onto raw Datasets from raw Parquet /
     // empty Template tables, then refresh dependent Derived Tables on non-Template Workbooks

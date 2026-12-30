@@ -80,7 +80,14 @@ pub struct RefreshAllOutcome {
     pub warnings: Vec<SchemaDriftWarning>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodePosition {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DataModelSnapshot {
     pub queries: Vec<QueryDefinition>,
@@ -96,6 +103,8 @@ pub struct DataModelSnapshot {
     pub query_limit_warning: Option<String>,
     #[serde(default)]
     pub fiscal_calendar: FiscalCalendar,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub model_layout: HashMap<String, NodePosition>,
 }
 
 struct PropagationStep<'a> {

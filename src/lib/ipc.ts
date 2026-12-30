@@ -250,6 +250,11 @@ export const DEFAULT_FISCAL_CALENDAR: FiscalCalendar = {
   yearNaming: "endingYear",
 };
 
+export interface NodePosition {
+  x: number;
+  y: number;
+}
+
 export interface DataModelSnapshot {
   queries: QueryDefinition[];
   derivedTables?: DerivedTableDefinition[];
@@ -260,6 +265,7 @@ export interface DataModelSnapshot {
   warnings: SchemaDriftWarning[];
   queryLimitWarning: string | null;
   fiscalCalendar?: FiscalCalendar;
+  modelLayout?: Record<string, NodePosition>;
 }
 
 export interface SObjectSummary {
@@ -859,6 +865,12 @@ export async function deleteRelationship(
   relationshipId: string,
 ): Promise<void> {
   return invoke<void>("delete_relationship", { relationshipId });
+}
+
+export async function saveModelLayout(
+  layout: Record<string, NodePosition>,
+): Promise<Record<string, NodePosition>> {
+  return invoke<Record<string, NodePosition>>("save_model_layout", { layout });
 }
 
 export async function createMeasure(input: SaveMeasureInput): Promise<Measure> {
