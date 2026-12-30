@@ -27,6 +27,7 @@ import {
   createReport,
   DEFAULT_FISCAL_CALENDAR,
   DEFAULT_MAX_ROWS,
+  deleteCalculatedColumn,
   deleteDerivedTable,
   deleteMeasure,
   deletePage,
@@ -61,6 +62,7 @@ import {
   renameReport,
   reorderPages,
   reorderVisuals,
+  saveCalculatedColumn,
   saveSlicer,
   saveVisual,
   saveWorkbook,
@@ -70,6 +72,7 @@ import {
   updateMeasure,
   updateQuery,
   updateRelationship,
+  type CalculatedColumn,
   type CrossFilter,
   type DataModelSnapshot,
   type DatasetPreview,
@@ -84,12 +87,18 @@ import {
   type RelationshipInput,
   type Report,
   type ReportHistoryState,
+  type SaveCalculatedColumnInput,
   type SaveMeasureInput,
   type SlicerInput,
   type VisualInput,
   type WorkbookFileStatus,
 } from "./lib/ipc";
 
+const CalculatedColumnModal = lazy(() =>
+  import("./components/CalculatedColumnModal").then((m) => ({
+    default: m.CalculatedColumnModal,
+  })),
+);
 const DerivedTablePanel = lazy(() =>
   import("./components/DerivedTablePanel").then((m) => ({
     default: m.DerivedTablePanel,
@@ -122,6 +131,7 @@ const EMPTY_SNAPSHOT: DataModelSnapshot = {
   queries: [],
   derivedTables: [],
   measures: [],
+  calculatedColumns: [],
   datasets: [],
   relationships: [],
   warnings: [],
@@ -215,6 +225,12 @@ export function App() {
   const [measureModalOpen, setMeasureModalOpen] = useState(false);
   const [editingMeasure, setEditingMeasure] = useState<Measure | null>(null);
   const [measureInitialDatasetId, setMeasureInitialDatasetId] = useState<
+    string | undefined
+  >(undefined);
+  const [calcColModalOpen, setCalcColModalOpen] = useState(false);
+  const [editingCalcCol, setEditingCalcCol] =
+    useState<CalculatedColumn | null>(null);
+  const [calcColInitialDatasetId, setCalcColInitialDatasetId] = useState<
     string | undefined
   >(undefined);
 
@@ -914,6 +930,38 @@ export function App() {
     setDataVersion((v) => v + 1);
   };
 
+  const handleOpenNewCalculatedColumn = (datasetId?: string) => {
+    setEditingCalcCol(null);
+    setCalcColInitialDatasetId(datasetId);
+    setCalcColModalOpen(true);
+  };
+
+  const handleOpenEditCalculatedColumn = (column: CalculatedColumn) => {
+    setEditingCalcCol(column);
+    setCalcColInitialDatasetId(column.datasetId);
+    setCalcColModalOpen(true);
+  };
+
+  const handleSaveCalculatedColumn = async (
+    input: SaveCalculatedColumnInput,
+  ) => {
+    await saveCalculatedColumn(input);
+    await syncSnapshot();
+    if (preview) {
+      await loadPreview(preview.dataset.id, preview.offset);
+    }
+    setDataVersion((v) => v + 1);
+  };
+
+  const handleDeleteCalculatedColumn = async (calculatedColumnId: string) => {
+    await deleteCalculatedColumn(calculatedColumnId);
+    await syncSnapshot();
+    if (preview) {
+      await loadPreview(preview.dataset.id, preview.offset);
+    }
+    setDataVersion((v) => v + 1);
+  };
+
   const handleCreateReport = async (name: string) => {
     const created = await createReport(name);
     await syncReports();
@@ -1055,6 +1103,7 @@ export function App() {
 
   const derivedTables = snapshot.derivedTables ?? [];
   const measures = snapshot.measures ?? [];
+  const calculatedColumns = snapshot.calculatedColumns ?? [];
   const activeDerivedTable =
     derivedTables.find((d) => d.id === selectedDerivedTableId) ?? null;
   const activeDerivedSummary =
@@ -1347,6 +1396,7 @@ export function App() {
               <DataModelView
                 datasets={snapshot.datasets}
                 measures={measures}
+                calculatedColumns={calculatedColumns}
                 relationships={snapshot.relationships}
                 warnings={snapshot.warnings}
                 fiscalCalendar={fiscalCalendar}
@@ -1364,6 +1414,9 @@ export function App() {
                 onNewMeasure={handleOpenNewMeasure}
                 onEditMeasure={handleOpenEditMeasure}
                 onDeleteMeasure={handleDeleteMeasure}
+                onNewCalculatedColumn={handleOpenNewCalculatedColumn}
+                onEditCalculatedColumn={handleOpenEditCalculatedColumn}
+                onDeleteCalculatedColumn={handleDeleteCalculatedColumn}
               />
             ) : (
               <Suspense
@@ -1487,6 +1540,20 @@ export function App() {
             onClose={() => setMeasureModalOpen(false)}
             onSave={handleSaveMeasure}
             onDelete={handleDeleteMeasure}
+          />
+        </Suspense>
+      )}
+
+      {calcColModalOpen && (
+        <Suspense fallback={null}>
+          <CalculatedColumnModal
+            open={calcColModalOpen}
+            editingColumn={editingCalcCol}
+            initialDatasetId={calcColInitialDatasetId}
+            datasets={snapshot.datasets}
+            onClose={() => setCalcColModalOpen(false)}
+            onSave={handleSaveCalculatedColumn}
+            onDelete={handleDeleteCalculatedColumn}
           />
         </Suspense>
       )}

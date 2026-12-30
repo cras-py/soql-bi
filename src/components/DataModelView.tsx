@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
+import { CalculatedColumnBadge } from "./CalculatedColumnBadge";
 import { FiscalCalendarControl } from "./FiscalCalendarControl";
 import {
   DEFAULT_FISCAL_CALENDAR,
+  type CalculatedColumn,
   type DatasetSummary,
   type FilterDirection,
   type FiscalCalendar,
@@ -14,6 +16,7 @@ import {
 interface DataModelViewProps {
   datasets: DatasetSummary[];
   measures?: Measure[];
+  calculatedColumns?: CalculatedColumn[];
   relationships: Relationship[];
   warnings: SchemaDriftWarning[];
   fiscalCalendar?: FiscalCalendar;
@@ -29,6 +32,9 @@ interface DataModelViewProps {
   onNewMeasure?: (datasetId?: string) => void;
   onEditMeasure?: (measure: Measure) => void;
   onDeleteMeasure?: (measureId: string) => Promise<void>;
+  onNewCalculatedColumn?: (datasetId?: string) => void;
+  onEditCalculatedColumn?: (column: CalculatedColumn) => void;
+  onDeleteCalculatedColumn?: (calculatedColumnId: string) => Promise<void>;
 }
 
 const SELECT_CLASS =
@@ -47,6 +53,7 @@ function defaultFormFor(datasets: DatasetSummary[]): RelationshipInput {
 export function DataModelView({
   datasets,
   measures = [],
+  calculatedColumns = [],
   relationships,
   warnings,
   fiscalCalendar = DEFAULT_FISCAL_CALENDAR,
@@ -59,6 +66,9 @@ export function DataModelView({
   onNewMeasure,
   onEditMeasure,
   onDeleteMeasure,
+  onNewCalculatedColumn,
+  onEditCalculatedColumn,
+  onDeleteCalculatedColumn,
 }: DataModelViewProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<RelationshipInput>(() =>
@@ -66,6 +76,7 @@ export function DataModelView({
   );
   const [formError, setFormError] = useState<string | null>(null);
   const [measureError, setMeasureError] = useState<string | null>(null);
+  const [calcColError, setCalcColError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const datasetById = new Map(datasets.map((d) => [d.id, d]));
@@ -162,6 +173,16 @@ export function DataModelView({
     }
   };
 
+  const handleDeleteCalculatedColumn = async (calculatedColumnId: string) => {
+    if (!onDeleteCalculatedColumn) return;
+    setCalcColError(null);
+    try {
+      await onDeleteCalculatedColumn(calculatedColumnId);
+    } catch (err) {
+      setCalcColError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -182,6 +203,7 @@ export function DataModelView({
 
   const warningsByRelId = new Map<string, SchemaDriftWarning[]>();
   const warningsByMeasureId = new Map<string, SchemaDriftWarning[]>();
+  const warningsByCalcColId = new Map<string, SchemaDriftWarning[]>();
   // Map datasetId -> Map<lowercaseCol, originalCaseCol> so original casing is preserved in UI.
   const brokenColsByDataset = new Map<string, Map<string, string>>();
   for (const w of warnings) {
@@ -193,6 +215,10 @@ export function DataModelView({
       const list = warningsByMeasureId.get(w.targetId) ?? [];
       list.push(w);
       warningsByMeasureId.set(w.targetId, list);
+    } else if (w.targetKind === "calculatedColumn") {
+      const list = warningsByCalcColId.get(w.targetId) ?? [];
+      list.push(w);
+      warningsByCalcColId.set(w.targetId, list);
     }
     if (w.missingColumn) {
       const cols =
@@ -267,9 +293,27 @@ export function DataModelView({
               + New Measure
             </button>
           )}
+          {onNewCalculatedColumn && (
+            <button
+              type="button"
+              disabled={soqlDatasetCount === 0}
+              onClick={() => onNewCalculatedColumn()}
+              className="rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 font-medium text-cyan-200 hover:bg-cyan-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              + New Calculated Column
+            </button>
+          )}
           <span className="rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1 text-slate-300">
             {soqlDatasetCount} Datasets
           </span>
+          {calculatedColumns.length > 0 && (
+            <span className="rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1 text-cyan-200">
+              {calculatedColumns.length}{" "}
+              {calculatedColumns.length === 1
+                ? "Calculated Column"
+                : "Calculated Columns"}
+            </span>
+          )}
           {derivedCount > 0 && (
             <span className="rounded-md border border-violet-500/30 bg-violet-500/10 px-2.5 py-1 text-violet-200">
               {derivedCount}{" "}
@@ -382,7 +426,8 @@ export function DataModelView({
                       value={col.name}
                       className="bg-slate-950 text-slate-100"
                     >
-                      {col.name} ({col.duckdbType})
+                      {col.name}
+                      {col.isCalculated ? " [fx]" : ""} ({col.duckdbType})
                     </option>
                   ))}
                 </select>
@@ -432,7 +477,8 @@ export function DataModelView({
                       value={col.name}
                       className="bg-slate-950 text-slate-100"
                     >
-                      {col.name} ({col.duckdbType})
+                      {col.name}
+                      {col.isCalculated ? " [fx]" : ""} ({col.duckdbType})
                     </option>
                   ))}
                 </select>
@@ -708,6 +754,148 @@ export function DataModelView({
         )}
       </section>
 
+      {/* Defined Calculated Columns List (Grouped by Raw Dataset) */}
+      <section className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+            Calculated Columns ({calculatedColumns.length})
+          </h3>
+        </div>
+        {calcColError && (
+          <div
+            role="alert"
+            className="rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
+          >
+            {calcColError}
+          </div>
+        )}
+        {calculatedColumns.length === 0 ? (
+          <p className="rounded-xl border border-dashed border-slate-800 p-4 text-xs text-slate-500">
+            No Calculated Columns defined yet. Add per-row DuckDB scalar SQL
+            columns directly on raw Datasets.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {Array.from(
+              calculatedColumns.reduce((groups, cc) => {
+                const list = groups.get(cc.datasetId) ?? [];
+                list.push(cc);
+                groups.set(cc.datasetId, list);
+                return groups;
+              }, new Map<string, CalculatedColumn[]>()),
+            ).map(([dsId, groupCols]) => {
+              const homeDs = datasetById.get(dsId);
+              const homeName = homeDs?.name ?? dsId;
+              return (
+                <div
+                  key={dsId}
+                  className="space-y-2 rounded-xl border border-slate-800/80 bg-slate-900/30 p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="font-semibold text-slate-200">
+                        {homeName}
+                      </span>
+                      {!homeDs && (
+                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+                          Missing
+                        </span>
+                      )}
+                    </div>
+                    {onNewCalculatedColumn && homeDs && !homeDs.isDerived && (
+                      <button
+                        type="button"
+                        onClick={() => onNewCalculatedColumn(dsId)}
+                        className="rounded border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-medium text-cyan-200 hover:bg-cyan-500/20"
+                      >
+                        + Column on {homeName}
+                      </button>
+                    )}
+                  </div>
+                  <ul className="space-y-2">
+                    {groupCols.map((cc) => {
+                      const ccWarnings = warningsByCalcColId.get(cc.id) ?? [];
+                      const hasError =
+                        Boolean(cc.lastError) || ccWarnings.length > 0;
+                      const materializedMeta = homeDs?.columns.find(
+                        (c) =>
+                          c.isCalculated &&
+                          c.name.toLowerCase() === cc.name.toLowerCase(),
+                      );
+                      return (
+                        <li
+                          key={cc.id}
+                          className={`rounded-lg border p-3 text-xs ${
+                            hasError
+                              ? "border-amber-500/50 bg-amber-500/5"
+                              : "border-slate-800 bg-slate-900/60"
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex min-w-0 flex-wrap items-center gap-2">
+                              <span className="inline-flex h-5 shrink-0 items-center justify-center rounded bg-cyan-500/20 px-1.5 font-mono text-[10px] font-bold text-cyan-300">
+                                fx
+                              </span>
+                              <span className="font-mono font-semibold text-slate-100">
+                                {cc.name}
+                              </span>
+                              {materializedMeta && (
+                                <span className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] text-cyan-200">
+                                  {materializedMeta.duckdbType}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex shrink-0 items-center gap-2">
+                              {onEditCalculatedColumn && (
+                                <button
+                                  type="button"
+                                  aria-label={`Edit Calculated Column ${cc.name}`}
+                                  onClick={() => onEditCalculatedColumn(cc)}
+                                  className="rounded border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
+                                >
+                                  Edit
+                                </button>
+                              )}
+                              {onDeleteCalculatedColumn && (
+                                <button
+                                  type="button"
+                                  aria-label={`Delete Calculated Column ${cc.name}`}
+                                  onClick={() =>
+                                    void handleDeleteCalculatedColumn(cc.id)
+                                  }
+                                  className="rounded border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] text-rose-200 hover:bg-rose-500/20"
+                                >
+                                  Delete
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <p className="mt-2 truncate rounded bg-slate-950/80 px-2.5 py-1.5 font-mono text-[11px] text-slate-300">
+                            {cc.expression}
+                          </p>
+                          {hasError && (
+                            <div className="mt-2 space-y-1 border-t border-amber-500/30 pt-2 text-[11px] text-amber-200">
+                              {ccWarnings.length > 0 ? (
+                                ccWarnings.map((w, idx) => (
+                                  <p key={idx}>⚠ {w.message}</p>
+                                ))
+                              ) : (
+                                <p>⚠ {cc.lastError}</p>
+                              )}
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       {/* Dataset Cards */}
       <section className="space-y-2.5">
         <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -741,6 +929,16 @@ export function DataModelView({
                       )}
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
+                      {!ds.isDerived && onNewCalculatedColumn && (
+                        <button
+                          type="button"
+                          aria-label={`Add Calculated Column on ${ds.name}`}
+                          onClick={() => onNewCalculatedColumn(ds.id)}
+                          className="rounded border border-cyan-500/30 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-medium text-cyan-200 hover:bg-cyan-500/20"
+                        >
+                          + fx
+                        </button>
+                      )}
                       {ds.isDerived && onEditDerivedTable && (
                         <button
                           type="button"
@@ -759,22 +957,44 @@ export function DataModelView({
                   <ul className="max-h-56 divide-y divide-slate-800/60 overflow-y-auto text-xs">
                     {ds.columns.map((col) => {
                       const isLinked = linkedCols.has(col.name.toLowerCase());
+                      const matchingCalc = col.isCalculated
+                        ? calculatedColumns.find(
+                            (cc) =>
+                              cc.datasetId === ds.id &&
+                              cc.name.toLowerCase() === col.name.toLowerCase(),
+                          )
+                        : undefined;
                       return (
                         <li
                           key={col.name}
                           className="flex items-center justify-between px-3.5 py-1.5"
                         >
                           <span
-                            className={`truncate font-mono ${
+                            className={`inline-flex min-w-0 items-center gap-1.5 truncate font-mono ${
                               isLinked
                                 ? "font-semibold text-sky-300"
                                 : "text-slate-200"
                             }`}
                           >
-                            {isLinked ? "⚷ " : ""}
-                            {col.name}
+                            {col.isCalculated && <CalculatedColumnBadge />}
+                            <span className="truncate">
+                              {isLinked ? "⚷ " : ""}
+                              {col.name}
+                            </span>
                           </span>
-                          <span className="ml-2 shrink-0 font-mono text-[10px] text-slate-400">
+                          <span className="ml-2 flex shrink-0 items-center gap-1.5 font-mono text-[10px] text-slate-400">
+                            {matchingCalc && onEditCalculatedColumn && (
+                              <button
+                                type="button"
+                                aria-label={`Edit ${ds.name}.${col.name}`}
+                                onClick={() =>
+                                  onEditCalculatedColumn(matchingCalc)
+                                }
+                                className="rounded px-1 text-slate-400 hover:bg-slate-800 hover:text-cyan-200"
+                              >
+                                ✎
+                              </button>
+                            )}
                             {col.duckdbType}
                           </span>
                         </li>

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::calculated_columns::CalculatedColumn;
 use crate::data_model::Relationship;
 use crate::derived_tables::DerivedTableDefinition;
 use crate::duckdb_loader::{create_empty_table, quote_ident};
@@ -82,6 +83,8 @@ pub struct WorkbookManifest {
     pub derived_tables: Vec<DerivedTableDefinition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub measures: Vec<Measure>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calculated_columns: Vec<CalculatedColumn>,
     #[serde(default)]
     pub datasets: Vec<SavedDatasetManifest>,
     #[serde(default)]
@@ -249,6 +252,9 @@ fn write_archive_to_path(
                 .into_iter()
                 .map(|stored| {
                     let mut template_summary = stored.summary.clone();
+                    if !template_summary.is_derived {
+                        template_summary.columns.retain(|c| !c.is_calculated);
+                    }
                     template_summary.row_count = 0;
                     SavedDatasetManifest {
                         summary: template_summary,
@@ -265,9 +271,14 @@ fn write_archive_to_path(
             let mut used_stems: HashSet<String> = HashSet::new();
 
             for stored in ordered_datasets {
-                if stored.summary.columns.is_empty() {
+                let mut saved_summary = stored.summary.clone();
+                if !saved_summary.is_derived {
+                    saved_summary.columns.retain(|c| !c.is_calculated);
+                }
+
+                if saved_summary.columns.is_empty() {
                     manifests.push(SavedDatasetManifest {
-                        summary: stored.summary.clone(),
+                        summary: saved_summary,
                         parquet_path: None,
                     });
                     continue;
@@ -287,15 +298,28 @@ fn write_archive_to_path(
 
                 let quoted_table = quote_ident(&stored.duckdb_table_name);
                 let escaped_out = escape_duckdb_path(&temp_parquet);
+                // Persist ONLY raw SOQL columns for raw Datasets so workbook.json remains the
+                // single source of truth for Calculated Columns (ADR-0007).
+                let copy_sql = if saved_summary.is_derived {
+                    format!("COPY {quoted_table} TO '{escaped_out}' (FORMAT PARQUET)")
+                } else {
+                    let raw_select = saved_summary
+                        .columns
+                        .iter()
+                        .map(|c| quote_ident(&c.name))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!(
+                        "COPY (SELECT {raw_select} FROM {quoted_table}) TO '{escaped_out}' (FORMAT PARQUET)"
+                    )
+                };
                 session
                     .conn
-                    .execute_batch(&format!(
-                        "COPY {quoted_table} TO '{escaped_out}' (FORMAT PARQUET)"
-                    ))
+                    .execute_batch(&copy_sql)
                     .map_err(CoreError::Engine)?;
 
                 manifests.push(SavedDatasetManifest {
-                    summary: stored.summary.clone(),
+                    summary: saved_summary,
                     parquet_path: Some(archive_rel_path.clone()),
                 });
                 files.push((archive_rel_path, temp_parquet));
@@ -328,6 +352,17 @@ fn write_archive_to_path(
         })
         .collect();
 
+    let saved_calculated_columns: Vec<CalculatedColumn> = session
+        .list_calculated_columns()
+        .into_iter()
+        .map(|mut cc| {
+            if is_template {
+                cc.last_error = None;
+            }
+            cc
+        })
+        .collect();
+
     let manifest = WorkbookManifest {
         format_version: WORKBOOK_FORMAT_VERSION,
         is_template,
@@ -335,6 +370,7 @@ fn write_archive_to_path(
         queries: session.list_queries(),
         derived_tables: saved_derived_tables,
         measures: session.list_measures(),
+        calculated_columns: saved_calculated_columns,
         datasets: dataset_manifests,
         relationships: session.relationships.clone(),
         reports: session.reports.clone(),
@@ -520,9 +556,23 @@ pub(crate) fn open_workbook_from_path(
         }
         session.measures.insert(measure.id.clone(), measure);
     }
+    for cc in manifest.calculated_columns {
+        if !session.calculated_columns.contains_key(&cc.id) {
+            session.calculated_column_order.push(cc.id.clone());
+        }
+        session.calculated_columns.insert(cc.id.clone(), cc);
+    }
     session.relationships = manifest.relationships;
     session.reports = manifest.reports;
     session.fiscal_calendar = manifest.fiscal_calendar.validated()?;
+
+    // Deterministically re-materialize Calculated Columns onto raw Datasets from raw Parquet /
+    // empty Template tables, then refresh dependent Derived Tables on non-Template Workbooks
+    // (raw SOQL columns -> Calculated Columns -> dependent Derived Tables, ADR-0007).
+    session.re_materialize_all_calculated_columns();
+    if !manifest.is_template && !session.calculated_columns.is_empty() {
+        session.re_materialize_derived_tables(None);
+    }
 
     let (status, template_name) = if manifest.is_template {
         session.current_workbook_path = None;

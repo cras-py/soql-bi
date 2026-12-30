@@ -1316,6 +1316,7 @@ export interface ResolvedFieldMeta {
   columnName: string;
   duckdbType: string | null;
   salesforceType: string | null;
+  isCalculated: boolean;
   missing: boolean;
 }
 
@@ -1330,6 +1331,7 @@ export function resolveFieldMeta(
       columnName: ref.column,
       duckdbType: null,
       salesforceType: null,
+      isCalculated: false,
       missing: true,
     };
   }
@@ -1342,6 +1344,7 @@ export function resolveFieldMeta(
       columnName: ref.column,
       duckdbType: null,
       salesforceType: null,
+      isCalculated: false,
       missing: true,
     };
   }
@@ -1350,6 +1353,7 @@ export function resolveFieldMeta(
     columnName: col.name,
     duckdbType: col.duckdbType,
     salesforceType: col.salesforceType,
+    isCalculated: Boolean(col.isCalculated),
     missing: false,
   };
 }

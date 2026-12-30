@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { CalculatedColumnBadge } from "./CalculatedColumnBadge";
 import { SlicerControl } from "./SlicerControl";
 import type {
   DatasetSummary,
@@ -214,8 +215,9 @@ export function PageSlicerBar({
                               }
                               className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
                             >
-                              <span className="truncate font-mono text-[11px] text-slate-100">
-                                {col.name}
+                              <span className="inline-flex min-w-0 items-center gap-1 truncate font-mono text-[11px] text-slate-100">
+                                {col.isCalculated && <CalculatedColumnBadge />}
+                                <span className="truncate">{col.name}</span>
                               </span>
                               <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
                                 {slicerModeLabel(defaultMode)}

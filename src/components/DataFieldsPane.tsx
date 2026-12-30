@@ -604,9 +604,18 @@ export function DataFieldsPane({
                                 </span>
                               )}
                               <span
-                                className={`w-5 shrink-0 text-center font-mono text-[10px] ${badge.tone}`}
+                                className={`w-5 shrink-0 text-center font-mono text-[10px] ${
+                                  col.isCalculated
+                                    ? "rounded bg-cyan-500/20 font-semibold text-cyan-300"
+                                    : badge.tone
+                                }`}
+                                title={
+                                  col.isCalculated
+                                    ? `Calculated Column (${col.duckdbType})`
+                                    : col.duckdbType
+                                }
                               >
-                                {badge.symbol}
+                                {col.isCalculated ? "fx" : badge.symbol}
                               </span>
                               <span className="truncate font-mono">
                                 {col.name}

@@ -8,7 +8,8 @@ use crate::duckdb_loader::{quote_ident, DuckDbType};
 use crate::reporting::NumberFormat;
 use crate::sql_lexer::{
     scan_sql_comment_or_literal, tokenize_sql, SkippedSpan, SqlTokenKind, DISALLOWED_FUNCTIONS,
-    NON_TABLE_FROM_FUNCTIONS,
+    NON_TABLE_FROM_FUNCTIONS, SQL_CLAUSE_KEYWORDS, SQL_EXTRACT_PART_WORDS,
+    SQL_LITERAL_PREFIX_WORDS,
 };
 use crate::{CoreError, DatasetColumn, StoredDataset};
 
@@ -53,23 +54,6 @@ const DISALLOWED_MEASURE_KEYWORDS: &[&str] = &[
     "ORDER",
     "QUALIFY",
     "WINDOW",
-];
-
-/// Genuine SQL clause / boolean keywords that should never be rewritten as unquoted columns.
-/// Contextual words like `DATE`, `YEAR`, `MONTH`, `DAY`, `TEXT`, `FIRST`, `LAST` are handled
-/// contextually so unquoted columns with those names still get alias-qualified.
-const SQL_CLAUSE_KEYWORDS: &[&str] = &[
-    "TRUE", "FALSE", "NULL", "CASE", "WHEN", "THEN", "ELSE", "END", "AND", "OR", "NOT", "IS", "IN",
-    "LIKE", "ILIKE", "SIMILAR", "TO", "BETWEEN", "CAST", "TRY_CAST", "AS", "DISTINCT", "ALL",
-    "FILTER", "WHERE", "FROM", "FOR", "LEADING", "TRAILING", "BOTH", "ASC", "DESC", "NULLS", "INF",
-    "NAN",
-];
-
-const SQL_LITERAL_PREFIX_WORDS: &[&str] = &["DATE", "TIME", "TIMESTAMP", "TIMESTAMPTZ", "INTERVAL"];
-
-const SQL_EXTRACT_PART_WORDS: &[&str] = &[
-    "YEAR", "YEARS", "QUARTER", "MONTH", "MONTHS", "WEEK", "DAY", "DAYS", "HOUR", "MINUTE",
-    "SECOND", "EPOCH",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

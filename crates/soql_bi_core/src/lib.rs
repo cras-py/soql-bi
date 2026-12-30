@@ -7,6 +7,7 @@ use duckdb::Connection;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub mod calculated_columns;
 pub mod data_model;
 pub mod derived_tables;
 pub mod duckdb_loader;
@@ -21,6 +22,10 @@ pub mod soql;
 mod sql_lexer;
 pub mod workbook;
 
+pub use calculated_columns::{
+    CalculatedColumn, CalculatedColumnSaveResult, CalculatedColumnValidationResult,
+    SaveCalculatedColumnInput,
+};
 pub use data_model::{
     BrokenReferenceKind, DataModelSnapshot, FilterDirection, RefreshAllOutcome, RefreshFailure,
     Relationship, RelationshipInput, SchemaDriftWarning, DEFAULT_REFRESH_CONCURRENCY,
@@ -178,6 +183,15 @@ pub enum CoreError {
 
     #[error("invalid Fiscal Calendar: {0}")]
     InvalidFiscalCalendar(String),
+
+    #[error("invalid Calculated Column: {0}")]
+    InvalidCalculatedColumn(String),
+
+    #[error("Calculated Column not found: {0}")]
+    CalculatedColumnNotFound(String),
+
+    #[error("{0}")]
+    CalculatedColumnCycle(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,6 +287,8 @@ pub struct DatasetColumn {
     pub name: String,
     pub duckdb_type: String,
     pub salesforce_type: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_calculated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -362,6 +378,8 @@ pub struct WorkbookSession {
     pub(crate) derived_table_order: Vec<String>,
     pub(crate) measures: HashMap<String, Measure>,
     pub(crate) measure_order: Vec<String>,
+    pub(crate) calculated_columns: HashMap<String, CalculatedColumn>,
+    pub(crate) calculated_column_order: Vec<String>,
     pub(crate) datasets: HashMap<String, StoredDataset>,
     pub(crate) dataset_order: Vec<String>,
     pub(crate) relationships: Vec<Relationship>,
@@ -386,6 +404,8 @@ impl WorkbookSession {
             derived_table_order: Vec::new(),
             measures: HashMap::new(),
             measure_order: Vec::new(),
+            calculated_columns: HashMap::new(),
+            calculated_column_order: Vec::new(),
             datasets: HashMap::new(),
             dataset_order: Vec::new(),
             relationships: Vec::new(),
@@ -863,14 +883,233 @@ impl WorkbookSession {
             self.dataset_order.push(dataset_id.clone());
         }
         self.datasets.insert(
-            dataset_id,
+            dataset_id.clone(),
             StoredDataset {
-                summary: summary.clone(),
+                summary,
                 duckdb_table_name: loaded.duckdb_table_name,
             },
         );
 
-        Ok(summary)
+        // Deterministically re-materialize any Calculated Columns on this raw Dataset.
+        // Never fails the SOQL refresh: broken or colliding Calculated Columns record `last_error`.
+        self.re_materialize_dataset_calculated_columns(&dataset_id);
+
+        Ok(self.datasets[&dataset_id].summary.clone())
+    }
+
+    // --- Calculated Columns ---
+
+    pub fn list_calculated_columns(&self) -> Vec<CalculatedColumn> {
+        self.calculated_column_order
+            .iter()
+            .filter_map(|id| self.calculated_columns.get(id).cloned())
+            .collect()
+    }
+
+    fn calculated_columns_for_dataset(&self, dataset_id: &str) -> Vec<CalculatedColumn> {
+        self.calculated_column_order
+            .iter()
+            .filter_map(|id| self.calculated_columns.get(id))
+            .filter(|cc| cc.dataset_id == dataset_id)
+            .cloned()
+            .collect()
+    }
+
+    pub fn validate_calculated_column(
+        &self,
+        input: &SaveCalculatedColumnInput,
+    ) -> CalculatedColumnValidationResult {
+        let Some(stored) = self.datasets.get(&input.dataset_id) else {
+            return CalculatedColumnValidationResult {
+                valid: false,
+                duckdb_type: None,
+                error: Some(CoreError::DatasetNotFound(input.dataset_id.clone()).to_string()),
+            };
+        };
+        let candidate_id = input
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let candidate = CalculatedColumn {
+            id: candidate_id,
+            dataset_id: input.dataset_id.clone(),
+            name: input.name.trim().to_string(),
+            expression: input.expression.trim().to_string(),
+            last_error: None,
+        };
+        let siblings = self.calculated_columns_for_dataset(&input.dataset_id);
+        match calculated_columns::validate_calculated_column_candidate(
+            &self.conn, stored, &candidate, &siblings, true,
+        ) {
+            Ok(duckdb_type) => CalculatedColumnValidationResult {
+                valid: true,
+                duckdb_type: Some(duckdb_type),
+                error: None,
+            },
+            Err(err) => CalculatedColumnValidationResult {
+                valid: false,
+                duckdb_type: None,
+                error: Some(err.to_string()),
+            },
+        }
+    }
+
+    pub fn save_calculated_column(
+        &mut self,
+        input: SaveCalculatedColumnInput,
+    ) -> Result<CalculatedColumnSaveResult, CoreError> {
+        let editing_id = input
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        if let Some(ref id) = editing_id {
+            let existing = self
+                .calculated_columns
+                .get(id)
+                .ok_or_else(|| CoreError::CalculatedColumnNotFound(id.clone()))?;
+            if existing.dataset_id != input.dataset_id {
+                return Err(CoreError::InvalidCalculatedColumn(
+                    "cannot move a Calculated Column to a different Dataset; delete and recreate it instead"
+                        .into(),
+                ));
+            }
+        }
+
+        let stored = self
+            .datasets
+            .get(&input.dataset_id)
+            .ok_or_else(|| CoreError::DatasetNotFound(input.dataset_id.clone()))?;
+
+        let clean_name = calculated_columns::validate_calculated_column_name(&input.name)?;
+        let normalized_expr =
+            calculated_columns::validate_calculated_column_expression(&input.expression)?;
+        let col_id = editing_id
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let candidate = CalculatedColumn {
+            id: col_id.clone(),
+            dataset_id: input.dataset_id.clone(),
+            name: clean_name,
+            expression: normalized_expr,
+            last_error: None,
+        };
+
+        let siblings = self.calculated_columns_for_dataset(&input.dataset_id);
+        calculated_columns::validate_calculated_column_candidate(
+            &self.conn, stored, &candidate, &siblings, false,
+        )?;
+
+        let mut next_dataset_cols: Vec<CalculatedColumn> = siblings
+            .into_iter()
+            .map(|c| if c.id == col_id { candidate.clone() } else { c })
+            .collect();
+        if editing_id.is_none() {
+            next_dataset_cols.push(candidate.clone());
+        }
+
+        let outcome = calculated_columns::materialize_dataset_calculated_columns(
+            &self.conn,
+            stored,
+            &next_dataset_cols,
+            Some(&col_id),
+        )?;
+
+        if editing_id.is_none() {
+            self.calculated_column_order.push(col_id.clone());
+        }
+        self.calculated_columns
+            .insert(col_id.clone(), candidate.clone());
+        for (id, err) in outcome.errors_by_id {
+            if let Some(cc) = self.calculated_columns.get_mut(&id) {
+                cc.last_error = err;
+            }
+        }
+        if let Some(ds) = self.datasets.get_mut(&input.dataset_id) {
+            ds.summary.columns = outcome.columns;
+        }
+
+        self.re_materialize_derived_tables(None);
+
+        Ok(CalculatedColumnSaveResult {
+            column: self.calculated_columns[&col_id].clone(),
+            dataset: self.datasets[&input.dataset_id].summary.clone(),
+        })
+    }
+
+    pub fn delete_calculated_column(
+        &mut self,
+        calculated_column_id: &str,
+    ) -> Result<(), CoreError> {
+        let removed = self
+            .calculated_columns
+            .remove(calculated_column_id)
+            .ok_or_else(|| CoreError::CalculatedColumnNotFound(calculated_column_id.to_string()))?;
+        self.calculated_column_order
+            .retain(|id| id != calculated_column_id);
+
+        self.re_materialize_dataset_calculated_columns(&removed.dataset_id);
+        self.re_materialize_derived_tables(None);
+        Ok(())
+    }
+
+    pub(crate) fn re_materialize_dataset_calculated_columns(&mut self, dataset_id: &str) {
+        let Some(stored) = self.datasets.get(dataset_id).cloned() else {
+            return;
+        };
+        if stored.summary.is_derived {
+            return;
+        }
+        let ds_calc_cols = self.calculated_columns_for_dataset(dataset_id);
+        if ds_calc_cols.is_empty() && !stored.summary.columns.iter().any(|c| c.is_calculated) {
+            return;
+        }
+
+        match calculated_columns::materialize_dataset_calculated_columns(
+            &self.conn,
+            &stored,
+            &ds_calc_cols,
+            None,
+        ) {
+            Ok(outcome) => {
+                for (id, err) in outcome.errors_by_id {
+                    if let Some(cc) = self.calculated_columns.get_mut(&id) {
+                        cc.last_error = err;
+                    }
+                }
+                if let Some(ds) = self.datasets.get_mut(dataset_id) {
+                    ds.summary.columns = outcome.columns;
+                }
+            }
+            Err(err) => {
+                for cc in ds_calc_cols {
+                    if let Some(slot) = self.calculated_columns.get_mut(&cc.id) {
+                        slot.last_error = Some(err.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn re_materialize_all_calculated_columns(&mut self) {
+        let dataset_ids: Vec<String> = self
+            .dataset_order
+            .iter()
+            .filter(|id| {
+                self.datasets
+                    .get(*id)
+                    .is_some_and(|d| !d.summary.is_derived)
+            })
+            .cloned()
+            .collect();
+        for dataset_id in dataset_ids {
+            self.re_materialize_dataset_calculated_columns(&dataset_id);
+        }
     }
 
     // --- Derived Tables ---
@@ -1078,7 +1317,7 @@ impl WorkbookSession {
     /// Non-destructively re-materializes Derived Tables in topological dependency order.
     /// Any SQL failure records `last_error` on the Derived Table and transitively flags
     /// downstream Derived Tables as stale while preserving definitions and previous rows.
-    fn re_materialize_derived_tables(&mut self, already_fresh_id: Option<&str>) {
+    pub(crate) fn re_materialize_derived_tables(&mut self, already_fresh_id: Option<&str>) {
         let all_defs = self.list_derived_tables();
         if all_defs.is_empty() {
             return;
@@ -1393,6 +1632,12 @@ impl WorkbookSession {
             measures::compute_measure_drift_warnings(&self.conn, &all_measures, &self.datasets);
 
         let mut warnings = data_model::compute_schema_drift_warnings(&self.relationships, &ds_map);
+        warnings.extend(
+            calculated_columns::compute_calculated_column_drift_warnings(
+                &self.list_calculated_columns(),
+                &ds_map,
+            ),
+        );
         warnings.extend(derived_tables::compute_derived_table_drift_warnings(
             &self.list_derived_tables(),
         ));
@@ -2041,6 +2286,7 @@ impl WorkbookSession {
             queries: self.list_queries(),
             derived_tables: self.list_derived_tables(),
             measures: self.list_measures(),
+            calculated_columns: self.list_calculated_columns(),
             datasets: self.list_datasets(),
             relationships: self.list_relationships(),
             warnings: self.schema_drift_warnings(),

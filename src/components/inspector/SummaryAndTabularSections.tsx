@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { CalculatedColumnBadge } from "../CalculatedColumnBadge";
 import {
   fieldRefMatches,
   moveTableColumn,
@@ -333,6 +334,9 @@ export function TableInspectorSection({
                   }`}
                 >
                   <div className="min-w-0 flex-1 truncate">
+                    {meta.isCalculated && (
+                      <CalculatedColumnBadge className="mr-1" />
+                    )}
                     <span className="text-slate-400">{meta.datasetName}.</span>
                     <span className="font-mono font-medium">
                       {meta.columnName}

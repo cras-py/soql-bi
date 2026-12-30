@@ -138,6 +138,7 @@ pub fn load_dataset_into_duckdb(
                 name: name.clone(),
                 duckdb_type: duck_type.to_sql(),
                 salesforce_type,
+                is_calculated: false,
             },
             duck_type,
         ));

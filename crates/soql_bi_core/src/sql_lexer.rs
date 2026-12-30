@@ -40,6 +40,24 @@ pub(crate) const DISALLOWED_FUNCTIONS: &[&str] = &[
 pub(crate) const NON_TABLE_FROM_FUNCTIONS: &[&str] =
     &["EXTRACT", "TRIM", "SUBSTRING", "OVERLAY", "POSITION"];
 
+/// Genuine SQL clause / boolean keywords that should never be treated as unquoted column names.
+/// Contextual words like `DATE`, `YEAR`, `MONTH`, `DAY`, `TEXT`, `FIRST`, `LAST` are handled
+/// contextually so unquoted columns with those names still resolve cleanly.
+pub(crate) const SQL_CLAUSE_KEYWORDS: &[&str] = &[
+    "TRUE", "FALSE", "NULL", "CASE", "WHEN", "THEN", "ELSE", "END", "AND", "OR", "NOT", "IS", "IN",
+    "LIKE", "ILIKE", "SIMILAR", "TO", "BETWEEN", "CAST", "TRY_CAST", "AS", "DISTINCT", "ALL",
+    "FILTER", "WHERE", "FROM", "FOR", "LEADING", "TRAILING", "BOTH", "ASC", "DESC", "NULLS", "INF",
+    "NAN",
+];
+
+pub(crate) const SQL_LITERAL_PREFIX_WORDS: &[&str] =
+    &["DATE", "TIME", "TIMESTAMP", "TIMESTAMPTZ", "INTERVAL"];
+
+pub(crate) const SQL_EXTRACT_PART_WORDS: &[&str] = &[
+    "YEAR", "YEARS", "QUARTER", "MONTH", "MONTHS", "WEEK", "DAY", "DAYS", "HOUR", "MINUTE",
+    "SECOND", "EPOCH",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SqlTokenKind {
     Word(String),

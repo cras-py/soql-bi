@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { CalculatedColumnBadge } from "../CalculatedColumnBadge";
 import type {
   Aggregation,
   ChartSortBy,
@@ -247,6 +248,9 @@ export function MultiFieldWell({
               >
                 <div className="flex items-center justify-between gap-1">
                   <span className="min-w-0 truncate">
+                    {meta.isCalculated && (
+                      <CalculatedColumnBadge className="mr-1" />
+                    )}
                     <span className="text-slate-300">{meta.datasetName}.</span>
                     <span className="font-mono font-medium">
                       {meta.columnName}
@@ -451,6 +455,9 @@ export function MultiValueWell({
                     <span className="mr-1 font-semibold text-sky-300">
                       {vf.aggregation.toUpperCase()}
                     </span>
+                    {meta.isCalculated && (
+                      <CalculatedColumnBadge className="mr-1" />
+                    )}
                     <span className="text-slate-300">{meta.datasetName}.</span>
                     <span className="font-mono font-medium">
                       {meta.columnName}
@@ -908,6 +915,7 @@ function FieldChip({
         {prefix && (
           <span className="mr-1 font-semibold text-sky-300">{prefix}</span>
         )}
+        {meta.isCalculated && <CalculatedColumnBadge className="mr-1" />}
         <span className="text-slate-300">{meta.datasetName}.</span>
         <span className="font-mono font-medium">{meta.columnName}</span>
         {granLabel && (

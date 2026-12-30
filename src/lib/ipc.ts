@@ -103,6 +103,7 @@ export interface DatasetColumn {
   name: string;
   duckdbType: string;
   salesforceType: string | null;
+  isCalculated?: boolean;
 }
 
 export interface DatasetSummary {
@@ -156,6 +157,32 @@ export interface MeasureValidationResult {
   error?: string | null;
 }
 
+export interface CalculatedColumn {
+  id: string;
+  datasetId: string;
+  name: string;
+  expression: string;
+  lastError?: string | null;
+}
+
+export interface SaveCalculatedColumnInput {
+  id?: string | null;
+  datasetId: string;
+  name: string;
+  expression: string;
+}
+
+export interface CalculatedColumnValidationResult {
+  valid: boolean;
+  duckdbType?: string | null;
+  error?: string | null;
+}
+
+export interface CalculatedColumnSaveResult {
+  column: CalculatedColumn;
+  dataset: DatasetSummary;
+}
+
 export interface DatasetPreview {
   dataset: DatasetSummary;
   offset: number;
@@ -187,7 +214,8 @@ export type BrokenReferenceKind =
   | "visual"
   | "derivedTable"
   | "measure"
-  | "slicer";
+  | "slicer"
+  | "calculatedColumn";
 
 export interface SchemaDriftWarning {
   targetKind: BrokenReferenceKind;
@@ -226,6 +254,7 @@ export interface DataModelSnapshot {
   queries: QueryDefinition[];
   derivedTables?: DerivedTableDefinition[];
   measures?: Measure[];
+  calculatedColumns?: CalculatedColumn[];
   datasets: DatasetSummary[];
   relationships: Relationship[];
   warnings: SchemaDriftWarning[];
@@ -1144,6 +1173,29 @@ export async function exportReportPdf(
     title,
     path,
   });
+}
+
+export async function validateCalculatedColumn(
+  input: SaveCalculatedColumnInput,
+): Promise<CalculatedColumnValidationResult> {
+  return invoke<CalculatedColumnValidationResult>(
+    "validate_calculated_column",
+    { input },
+  );
+}
+
+export async function saveCalculatedColumn(
+  input: SaveCalculatedColumnInput,
+): Promise<CalculatedColumnSaveResult> {
+  return invoke<CalculatedColumnSaveResult>("save_calculated_column", {
+    input,
+  });
+}
+
+export async function deleteCalculatedColumn(
+  calculatedColumnId: string,
+): Promise<void> {
+  return invoke<void>("delete_calculated_column", { calculatedColumnId });
 }
 
 export async function onQueryProgress(

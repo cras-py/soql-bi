@@ -4,6 +4,7 @@ import {
   tableFeatures,
   useTable,
 } from "@tanstack/react-table";
+import { CalculatedColumnBadge } from "./CalculatedColumnBadge";
 import type { DatasetPreview } from "../lib/ipc";
 
 interface DatasetPreviewTableProps {
@@ -37,7 +38,10 @@ export function DatasetPreviewTable({
           id: `${idx}-${col.name}`,
           header: () => (
             <div className="flex flex-col gap-0.5">
-              <span className="font-medium text-slate-100">{col.name}</span>
+              <span className="inline-flex items-center gap-1 font-medium text-slate-100">
+                {col.isCalculated && <CalculatedColumnBadge />}
+                {col.name}
+              </span>
               <span className="font-mono text-[10px] font-normal text-sky-400">
                 {col.duckdbType}
               </span>

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { CalculatedColumnBadge } from "../CalculatedColumnBadge";
 import {
   DEFAULT_FISCAL_CALENDAR,
   queryFieldOptions,
@@ -351,7 +352,8 @@ export function VisualFiltersSection({
                       key={`${ds.id}::${col.name}`}
                       value={`${ds.id}::${col.name}`}
                     >
-                      {ds.name}.{col.name} ({col.duckdbType})
+                      {ds.name}.{col.name}
+                      {col.isCalculated ? " [fx]" : ""} ({col.duckdbType})
                     </option>
                   ))}
                 </optgroup>
@@ -643,7 +645,8 @@ function TopNFilterEditor({
                   key={`${ds.id}::${col.name}`}
                   value={`col::${ds.id}::${col.name}`}
                 >
-                  {ds.name}.{col.name} ({col.duckdbType})
+                  {ds.name}.{col.name}
+                      {col.isCalculated ? " [fx]" : ""} ({col.duckdbType})
                 </option>
               ))}
             </optgroup>
@@ -854,6 +857,7 @@ function VisualFilterCard({
           className="min-w-0 flex-1 text-left"
         >
           <div className="flex items-center gap-1 truncate text-[11px]">
+            {meta.isCalculated && <CalculatedColumnBadge />}
             <span className="text-slate-400">{meta.datasetName}.</span>
             <span className="font-mono font-medium text-slate-100">
               {meta.columnName}

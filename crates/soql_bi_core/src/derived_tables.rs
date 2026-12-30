@@ -644,6 +644,7 @@ pub fn materialize_derived_table(
             name: col_name,
             duckdb_type: normalized_type,
             salesforce_type: None,
+            is_calculated: false,
         });
     }
     drop(describe_rows);

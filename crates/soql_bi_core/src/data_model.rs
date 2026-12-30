@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::calculated_columns::CalculatedColumn;
 use crate::derived_tables::DerivedTableDefinition;
 use crate::measures::Measure;
 use crate::reporting::FiscalCalendar;
@@ -49,6 +50,7 @@ pub enum BrokenReferenceKind {
     DerivedTable,
     Measure,
     Slicer,
+    CalculatedColumn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +88,8 @@ pub struct DataModelSnapshot {
     pub derived_tables: Vec<DerivedTableDefinition>,
     #[serde(default)]
     pub measures: Vec<Measure>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calculated_columns: Vec<CalculatedColumn>,
     pub datasets: Vec<DatasetSummary>,
     pub relationships: Vec<Relationship>,
     pub warnings: Vec<SchemaDriftWarning>,

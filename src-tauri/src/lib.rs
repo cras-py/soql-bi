@@ -6,14 +6,16 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use soql_bi_core::{
     discover_sf_orgs as core_discover_sf_orgs, fetch_query_data, fetch_queryable_sobjects,
     fetch_refresh_batch, fetch_sobject_schema, write_page_pdf_base64, write_page_png_base64,
-    write_report_pdf_base64, CrossFilter, DataModelSnapshot, DatasetPreview, DatasetSummary,
-    DerivedTableSaveResult, DiscoveredSfOrg, EngineHealth, ExportResult, FieldRef, FiscalCalendar,
-    Measure, MeasureValidationResult, OrgConnection, Page, PageSlicer, PageSnapshotExportResult,
+    write_report_pdf_base64, CalculatedColumnSaveResult, CalculatedColumnValidationResult,
+    CrossFilter, DataModelSnapshot, DatasetPreview, DatasetSummary, DerivedTableSaveResult,
+    DiscoveredSfOrg, EngineHealth, ExportResult, FieldRef, FiscalCalendar, Measure,
+    MeasureValidationResult, OrgConnection, Page, PageSlicer, PageSnapshotExportResult,
     QueryDefinition, QueryRequest, QuerySaveResult, RefreshAllOutcome, Relationship,
     RelationshipInput, Report, ReportHistoryState, ReportHistoryStep, ReportPdfExportResult,
-    SObjectSchema, SObjectSummary, SaveDerivedTableInput, SaveMeasureInput, SaveQueryInput,
-    SlicerInput, SlicerMode, SlicerOptions, SystemSfCliRunner, Visual, VisualData, VisualInput,
-    WorkbookFileStatus, WorkbookOpenResult, WorkbookSession, DEFAULT_REFRESH_CONCURRENCY,
+    SObjectSchema, SObjectSummary, SaveCalculatedColumnInput, SaveDerivedTableInput,
+    SaveMeasureInput, SaveQueryInput, SlicerInput, SlicerMode, SlicerOptions, SystemSfCliRunner,
+    Visual, VisualData, VisualInput, WorkbookFileStatus, WorkbookOpenResult, WorkbookSession,
+    DEFAULT_REFRESH_CONCURRENCY,
 };
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
@@ -395,6 +397,36 @@ fn validate_measure(
     Ok(state
         .lock_session()?
         .validate_measure(&input, editing_id.as_deref()))
+}
+
+#[tauri::command]
+fn validate_calculated_column(
+    state: State<'_, AppState>,
+    input: SaveCalculatedColumnInput,
+) -> Result<CalculatedColumnValidationResult, String> {
+    Ok(state.lock_session()?.validate_calculated_column(&input))
+}
+
+#[tauri::command]
+fn save_calculated_column(
+    state: State<'_, AppState>,
+    input: SaveCalculatedColumnInput,
+) -> Result<CalculatedColumnSaveResult, String> {
+    state
+        .lock_session()?
+        .save_calculated_column(input)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn delete_calculated_column(
+    state: State<'_, AppState>,
+    calculated_column_id: String,
+) -> Result<(), String> {
+    state
+        .lock_session()?
+        .delete_calculated_column(&calculated_column_id)
+        .map_err(|err| err.to_string())
 }
 
 #[tauri::command]
@@ -1074,6 +1106,9 @@ pub fn run() {
             update_measure,
             delete_measure,
             validate_measure,
+            validate_calculated_column,
+            save_calculated_column,
+            delete_calculated_column,
             list_reports,
             create_report,
             rename_report,
