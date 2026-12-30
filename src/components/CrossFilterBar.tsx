@@ -110,9 +110,22 @@ export function CrossFilterBar({
                       drillTargets[0],
                     )
                   }
-                  className="rounded-full border border-amber-400/60 bg-amber-500/20 px-2 py-0 text-[10px] font-semibold text-amber-100 hover:bg-amber-500/35"
+                  className="inline-flex items-center gap-1 rounded-full border border-amber-400/60 bg-amber-500/20 px-2 py-0 text-[10px] font-semibold text-amber-100 hover:bg-amber-500/35"
                 >
-                  Drill through ↗
+                  <span>Drill through</span>
+                  <svg
+                    viewBox="0 0 12 12"
+                    width="9"
+                    height="9"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M3 9L9 3M4.5 3H9v4.5" />
+                  </svg>
                 </button>
               )}
               {drillTargets.length > 1 && (
@@ -129,9 +142,22 @@ export function CrossFilterBar({
                           : filter.sourceVisualId,
                       )
                     }
-                    className="rounded-full border border-amber-400/60 bg-amber-500/20 px-2 py-0 text-[10px] font-semibold text-amber-100 hover:bg-amber-500/35"
+                    className="inline-flex items-center gap-1 rounded-full border border-amber-400/60 bg-amber-500/20 px-2 py-0 text-[10px] font-semibold text-amber-100 hover:bg-amber-500/35"
                   >
-                    Drill through ↗
+                    <span>Drill through</span>
+                    <svg
+                      viewBox="0 0 12 12"
+                      width="9"
+                      height="9"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.75"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M3 9L9 3M4.5 3H9v4.5" />
+                    </svg>
                   </button>
                   {menuOpen && (
                     <div

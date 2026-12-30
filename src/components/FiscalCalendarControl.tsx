@@ -118,7 +118,7 @@ export function FiscalCalendarControl({
         <div
           role="dialog"
           aria-label="Fiscal Calendar settings"
-          className="absolute right-0 top-full z-40 mt-1.5 w-72 rounded-xl border border-slate-700 bg-slate-900 p-3.5 text-xs text-slate-200 shadow-2xl"
+          className="absolute left-0 top-full z-40 mt-1.5 w-72 rounded-xl border border-slate-700 bg-slate-900 p-3.5 text-xs text-slate-200 shadow-2xl"
         >
           <div className="mb-2.5">
             <h3 className="font-semibold text-slate-100">Fiscal Calendar</h3>

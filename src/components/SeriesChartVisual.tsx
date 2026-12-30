@@ -340,10 +340,12 @@ export function buildSeriesChartOption({
       type: "value" as const,
       name: valueLabels.length === 1 ? valueLabels[0] : "",
       nameTextStyle: { color: "#94a3b8", fontSize: 10 },
+      splitNumber: isHorizontal ? 4 : undefined,
       splitLine: { lineStyle: { color: "#1e293b" } },
       axisLabel: {
         color: "#94a3b8",
         fontSize: 11,
+        hideOverlap: true,
         formatter: primaryFormat
           ? (val: number) => fmtSeriesVal(primaryFormat, val)
           : undefined,
@@ -362,6 +364,7 @@ export function buildSeriesChartOption({
             axisLabel: {
               color: "#fbbf24",
               fontSize: 11,
+              hideOverlap: true,
               formatter: secondaryFormat
                 ? (val: number) => fmtSeriesVal(secondaryFormat, val)
                 : undefined,

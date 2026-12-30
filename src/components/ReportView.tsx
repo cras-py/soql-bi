@@ -1743,9 +1743,21 @@ export function ReportView({
                               ? "field"
                               : "fields"
                           })`}
-                          className="text-[10px] text-amber-300"
+                          className="inline-flex items-center text-amber-300"
                         >
-                          ↗
+                          <svg
+                            viewBox="0 0 12 12"
+                            width="10"
+                            height="10"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.75"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M3 9L9 3M4.5 3H9v4.5" />
+                          </svg>
                         </span>
                       )}
                     </button>

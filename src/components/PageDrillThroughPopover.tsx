@@ -127,7 +127,7 @@ export function PageDrillThroughPopover({
         <div
           role="dialog"
           aria-label="Configure Page Drill-Through"
-          className="absolute right-0 top-full z-30 mt-1.5 w-80 rounded-xl border border-slate-700 bg-slate-900 p-3 text-xs text-slate-200 shadow-2xl"
+          className="absolute left-0 top-full z-30 mt-1.5 w-80 rounded-xl border border-slate-700 bg-slate-900 p-3 text-xs text-slate-200 shadow-2xl"
         >
           <div className="mb-2 flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
             <div className="min-w-0">
