@@ -215,7 +215,8 @@ export type BrokenReferenceKind =
   | "derivedTable"
   | "measure"
   | "slicer"
-  | "calculatedColumn";
+  | "calculatedColumn"
+  | "page";
 
 export interface SchemaDriftWarning {
   targetKind: BrokenReferenceKind;
@@ -306,6 +307,21 @@ export interface CrossFilter {
   sourceVisualId: string;
   field: FieldRef;
   value: string | null;
+}
+
+export type DrillThroughFilterCondition =
+  | {
+      kind: "datum";
+      value: string | null;
+    }
+  | {
+      kind: "slicer";
+      selection: SlicerSelection;
+    };
+
+export interface DrillThroughFilter {
+  field: FieldRef;
+  condition: DrillThroughFilterCondition;
 }
 
 export type Aggregation = "sum" | "count" | "avg" | "min" | "max";
@@ -529,6 +545,8 @@ export interface Page {
   name: string;
   visuals: Visual[];
   slicers?: PageSlicer[];
+  drillThroughFields?: FieldRef[];
+  drillThroughKeepFilters?: boolean;
 }
 
 export interface Report {
@@ -962,6 +980,20 @@ export async function deletePage(
   return invoke<void>("delete_page", { reportId, pageId });
 }
 
+export async function updatePageDrillThrough(
+  reportId: string,
+  pageId: string,
+  drillThroughFields: FieldRef[],
+  drillThroughKeepFilters: boolean,
+): Promise<ReportHistoryStep> {
+  return invoke<ReportHistoryStep>("update_page_drill_through", {
+    reportId,
+    pageId,
+    drillThroughFields,
+    drillThroughKeepFilters,
+  });
+}
+
 export async function saveVisual(
   reportId: string,
   pageId: string,
@@ -1035,6 +1067,7 @@ export async function querySlicerOptions(
   slicerId: string,
   search?: string | null,
   limit?: number | null,
+  drillThroughFilters: DrillThroughFilter[] = [],
 ): Promise<SlicerOptions> {
   return invoke<SlicerOptions>("query_slicer_options", {
     reportId,
@@ -1042,6 +1075,7 @@ export async function querySlicerOptions(
     slicerId,
     search: search ?? null,
     limit: limit ?? null,
+    ...(drillThroughFilters.length > 0 ? { drillThroughFilters } : {}),
   });
 }
 
@@ -1065,6 +1099,7 @@ export async function queryVisual(
   visualId: string,
   offset: number,
   filters: CrossFilter[] = [],
+  drillThroughFilters: DrillThroughFilter[] = [],
 ): Promise<VisualData> {
   return invoke<VisualData>("query_visual", {
     reportId,
@@ -1072,6 +1107,7 @@ export async function queryVisual(
     visualId,
     filters,
     offset,
+    ...(drillThroughFilters.length > 0 ? { drillThroughFilters } : {}),
   });
 }
 
@@ -1113,6 +1149,7 @@ export async function exportVisualCsv(
   visualId: string,
   path: string,
   filters: CrossFilter[] = [],
+  drillThroughFilters: DrillThroughFilter[] = [],
 ): Promise<ExportResult> {
   return invoke<ExportResult>("export_visual_csv", {
     reportId,
@@ -1120,6 +1157,7 @@ export async function exportVisualCsv(
     visualId,
     filters,
     path,
+    ...(drillThroughFilters.length > 0 ? { drillThroughFilters } : {}),
   });
 }
 
@@ -1129,6 +1167,7 @@ export async function exportVisualXlsx(
   visualId: string,
   path: string,
   filters: CrossFilter[] = [],
+  drillThroughFilters: DrillThroughFilter[] = [],
 ): Promise<ExportResult> {
   return invoke<ExportResult>("export_visual_xlsx", {
     reportId,
@@ -1136,6 +1175,7 @@ export async function exportVisualXlsx(
     visualId,
     filters,
     path,
+    ...(drillThroughFilters.length > 0 ? { drillThroughFilters } : {}),
   });
 }
 
@@ -1144,12 +1184,14 @@ export async function exportPageXlsx(
   pageId: string,
   path: string,
   filters: CrossFilter[] = [],
+  drillThroughFilters: DrillThroughFilter[] = [],
 ): Promise<ExportResult> {
   return invoke<ExportResult>("export_page_xlsx", {
     reportId,
     pageId,
     filters,
     path,
+    ...(drillThroughFilters.length > 0 ? { drillThroughFilters } : {}),
   });
 }
 

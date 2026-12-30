@@ -43,11 +43,12 @@ pub use page_snapshot::{
 };
 pub use reporting::{
     date_bucket_to_iso_range, date_bucket_to_iso_range_with_calendar, Aggregation,
-    CategoricalSlicerOption, ChartSeries, ChartSortBy, CrossFilter, DateGranularity, FieldRef,
-    FiscalCalendar, FiscalYearNaming, GridLayout, MatrixRow, MatrixValueSpec, NumberFormat, Page,
-    PageSlicer, Report, ScatterPoint, ScatterSeries, SlicerInput, SlicerMode, SlicerOptions,
-    SlicerSelection, SortDirection, TopNDirection, ValueField, Visual, VisualConfig, VisualData,
-    VisualFilter, VisualFilterCondition, VisualInput, VisualTableColumn, MAX_TOP_N_COUNT,
+    CategoricalSlicerOption, ChartSeries, ChartSortBy, CrossFilter, DateGranularity,
+    DrillThroughFilter, DrillThroughFilterCondition, FieldRef, FiscalCalendar, FiscalYearNaming,
+    GridLayout, MatrixRow, MatrixValueSpec, NumberFormat, Page, PageSlicer, Report, ScatterPoint,
+    ScatterSeries, SlicerInput, SlicerMode, SlicerOptions, SlicerSelection, SortDirection,
+    TopNDirection, ValueField, Visual, VisualConfig, VisualData, VisualFilter,
+    VisualFilterCondition, VisualInput, VisualTableColumn, MAX_TOP_N_COUNT,
 };
 pub use sf_cli::{discover_sf_orgs, CliRunner, DiscoveredSfOrg, SystemSfCliRunner};
 pub use workbook::{
@@ -1678,6 +1679,10 @@ impl WorkbookSession {
             &self.reports,
             &ds_map,
         ));
+        warnings.extend(reporting::compute_page_drill_through_schema_drift_warnings(
+            &self.reports,
+            &ds_map,
+        ));
         warnings
     }
 
@@ -1778,6 +1783,8 @@ impl WorkbookSession {
                 name: "Page 1".to_string(),
                 visuals: vec![],
                 slicers: vec![],
+                drill_through_fields: vec![],
+                drill_through_keep_filters: true,
             }],
         };
         self.reports.push(report.clone());
@@ -1823,6 +1830,8 @@ impl WorkbookSession {
             name: clean,
             visuals: vec![],
             slicers: vec![],
+            drill_through_fields: vec![],
+            drill_through_keep_filters: true,
         };
         report.pages.push(page.clone());
         Ok(page)
@@ -1880,6 +1889,63 @@ impl WorkbookSession {
         let report = self.find_report_mut(report_id)?;
         report.pages.retain(|p| p.id != page_id);
         Ok(())
+    }
+
+    pub fn update_page_drill_through(
+        &mut self,
+        report_id: &str,
+        page_id: &str,
+        drill_through_fields: Vec<FieldRef>,
+        drill_through_keep_filters: bool,
+    ) -> Result<ReportHistoryStep, CoreError> {
+        let current = self.find_page(report_id, page_id)?;
+        let mut normalized: Vec<FieldRef> = Vec::with_capacity(drill_through_fields.len());
+        for raw in drill_through_fields {
+            let dataset_id = raw.dataset_id.trim().to_string();
+            let column = raw.column.trim().to_string();
+            if dataset_id.is_empty() || column.is_empty() {
+                return Err(CoreError::InvalidPage(
+                    "Drill-Through field must reference a Dataset and column".into(),
+                ));
+            }
+            let canonical_column = self
+                .datasets
+                .get(&dataset_id)
+                .and_then(|stored| {
+                    stored
+                        .summary
+                        .columns
+                        .iter()
+                        .find(|c| c.name.eq_ignore_ascii_case(&column))
+                        .map(|c| c.name.clone())
+                })
+                .unwrap_or(column);
+            let candidate = FieldRef::new(dataset_id, canonical_column);
+            if !normalized
+                .iter()
+                .any(|existing| existing.matches(&candidate))
+            {
+                normalized.push(candidate);
+            }
+        }
+
+        if current.drill_through_fields == normalized
+            && current.drill_through_keep_filters == drill_through_keep_filters
+        {
+            return Ok(ReportHistoryStep {
+                reports: self.reports.clone(),
+                history: self.report_history_state(),
+            });
+        }
+
+        self.push_report_undo_snapshot();
+        let page = self.find_page_mut(report_id, page_id)?;
+        page.drill_through_fields = normalized;
+        page.drill_through_keep_filters = drill_through_keep_filters;
+        Ok(ReportHistoryStep {
+            reports: self.reports.clone(),
+            history: self.report_history_state(),
+        })
     }
 
     pub fn save_visual(
@@ -2161,6 +2227,25 @@ impl WorkbookSession {
         search: Option<&str>,
         limit: Option<usize>,
     ) -> Result<SlicerOptions, CoreError> {
+        self.query_slicer_options_with_drill_through(
+            report_id,
+            page_id,
+            slicer_id,
+            search,
+            limit,
+            &[],
+        )
+    }
+
+    pub fn query_slicer_options_with_drill_through(
+        &self,
+        report_id: &str,
+        page_id: &str,
+        slicer_id: &str,
+        search: Option<&str>,
+        limit: Option<usize>,
+        drill_through_filters: &[DrillThroughFilter],
+    ) -> Result<SlicerOptions, CoreError> {
         let page = self.find_page(report_id, page_id)?;
         let slicer = page
             .slicers
@@ -2173,6 +2258,8 @@ impl WorkbookSession {
             &self.conn,
             slicer,
             &page.slicers,
+            drill_through_filters,
+            &self.fiscal_calendar,
             &dataset_refs,
             &self.relationships,
             search,
@@ -2211,6 +2298,18 @@ impl WorkbookSession {
         filters: &[CrossFilter],
         offset: usize,
     ) -> Result<VisualData, CoreError> {
+        self.query_visual_with_drill_through(report_id, page_id, visual_id, filters, &[], offset)
+    }
+
+    pub fn query_visual_with_drill_through(
+        &self,
+        report_id: &str,
+        page_id: &str,
+        visual_id: &str,
+        filters: &[CrossFilter],
+        drill_through_filters: &[DrillThroughFilter],
+        offset: usize,
+    ) -> Result<VisualData, CoreError> {
         let page = self.find_page(report_id, page_id)?;
         let visual = page
             .visuals
@@ -2220,7 +2319,7 @@ impl WorkbookSession {
 
         let dataset_refs = self.dataset_table_refs();
         let all_measures = self.list_measures();
-        reporting::execute_visual_query(
+        reporting::execute_visual_query_with_drill_through(
             &self.conn,
             visual,
             &dataset_refs,
@@ -2228,6 +2327,7 @@ impl WorkbookSession {
             &all_measures,
             &page.slicers,
             filters,
+            drill_through_filters,
             &self.fiscal_calendar,
             offset,
         )
@@ -2239,6 +2339,7 @@ impl WorkbookSession {
         page_id: &str,
         visual_id: &str,
         filters: &[CrossFilter],
+        drill_through_filters: &[DrillThroughFilter],
     ) -> Result<export::ExportTable, CoreError> {
         let page = self.find_page(report_id, page_id)?;
         let visual = page
@@ -2257,6 +2358,7 @@ impl WorkbookSession {
             &all_measures,
             &page.slicers,
             filters,
+            drill_through_filters,
             &self.fiscal_calendar,
         )
     }
@@ -2269,7 +2371,25 @@ impl WorkbookSession {
         filters: &[CrossFilter],
         path: &Path,
     ) -> Result<ExportResult, CoreError> {
-        let table = self.build_visual_export_table(report_id, page_id, visual_id, filters)?;
+        self.export_visual_csv_with_drill_through(report_id, page_id, visual_id, filters, &[], path)
+    }
+
+    pub fn export_visual_csv_with_drill_through(
+        &self,
+        report_id: &str,
+        page_id: &str,
+        visual_id: &str,
+        filters: &[CrossFilter],
+        drill_through_filters: &[DrillThroughFilter],
+        path: &Path,
+    ) -> Result<ExportResult, CoreError> {
+        let table = self.build_visual_export_table(
+            report_id,
+            page_id,
+            visual_id,
+            filters,
+            drill_through_filters,
+        )?;
         export::write_table_to_csv(&table, path)
     }
 
@@ -2281,7 +2401,32 @@ impl WorkbookSession {
         filters: &[CrossFilter],
         path: &Path,
     ) -> Result<ExportResult, CoreError> {
-        let table = self.build_visual_export_table(report_id, page_id, visual_id, filters)?;
+        self.export_visual_xlsx_with_drill_through(
+            report_id,
+            page_id,
+            visual_id,
+            filters,
+            &[],
+            path,
+        )
+    }
+
+    pub fn export_visual_xlsx_with_drill_through(
+        &self,
+        report_id: &str,
+        page_id: &str,
+        visual_id: &str,
+        filters: &[CrossFilter],
+        drill_through_filters: &[DrillThroughFilter],
+        path: &Path,
+    ) -> Result<ExportResult, CoreError> {
+        let table = self.build_visual_export_table(
+            report_id,
+            page_id,
+            visual_id,
+            filters,
+            drill_through_filters,
+        )?;
         export::write_tables_to_xlsx(&[table], path)
     }
 
@@ -2290,6 +2435,17 @@ impl WorkbookSession {
         report_id: &str,
         page_id: &str,
         filters: &[CrossFilter],
+        path: &Path,
+    ) -> Result<ExportResult, CoreError> {
+        self.export_page_xlsx_with_drill_through(report_id, page_id, filters, &[], path)
+    }
+
+    pub fn export_page_xlsx_with_drill_through(
+        &self,
+        report_id: &str,
+        page_id: &str,
+        filters: &[CrossFilter],
+        drill_through_filters: &[DrillThroughFilter],
         path: &Path,
     ) -> Result<ExportResult, CoreError> {
         let page = self.find_page(report_id, page_id)?;
@@ -2302,6 +2458,7 @@ impl WorkbookSession {
             &self.relationships,
             &all_measures,
             filters,
+            drill_through_filters,
             &self.fiscal_calendar,
             path,
         )

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type {
   CrossFilter,
   DatasetSummary,
+  DrillThroughFilter,
   Measure,
   PageSlicer,
   Visual,
@@ -124,6 +125,65 @@ describe("pageSnapshotCompositor", () => {
         label: "Opportunities.CloseDate (Quarter) = 2025-Q1",
       },
     ]);
+  });
+
+  it("includes active drill-through filters in snapshot header chips and rendered canvas text", async () => {
+    const drillThroughFilters: DrillThroughFilter[] = [
+      {
+        field: {
+          datasetId: "ds-opp",
+          column: "CloseDate",
+          dateGranularity: "fiscalQuarter",
+        },
+        condition: { kind: "datum", value: "FY2027-Q1" },
+      },
+      {
+        field: { datasetId: "ds-opp", column: "StageName" },
+        condition: {
+          kind: "slicer",
+          selection: {
+            kind: "categorical",
+            values: ["Closed Won"],
+            includeNull: false,
+          },
+        },
+      },
+    ];
+
+    const chips = buildSnapshotFilterChips(
+      [],
+      [],
+      DATASETS,
+      drillThroughFilters,
+    );
+    expect(chips).toEqual([
+      {
+        kind: "drillThrough",
+        label: "Drill-Through: Opportunities.CloseDate (Fiscal Quarter) = FY2027-Q1",
+      },
+      {
+        kind: "drillThrough",
+        label: "Drill-Through: Opportunities.StageName: Closed Won",
+      },
+    ]);
+
+    const { canvas, fillTextCalls } = makeFakeCanvas();
+    const snapshot = await composePageSnapshot({
+      reportName: "Pipeline",
+      pageName: "Detail",
+      visuals: [],
+      sources: new Map<string, VisualSnapshotSource>(),
+      slicers: [],
+      crossFilters: [],
+      drillThroughFilters,
+      datasets: DATASETS,
+      format: "png",
+      createCanvas: () => canvas,
+    });
+    expect(snapshot.layout.chips).toHaveLength(2);
+    expect(
+      fillTextCalls.some((t) => t.includes("Drill-Through: Opportunities.CloseDate")),
+    ).toBe(true);
   });
 
   it("packs 12-column multi-row Visuals deterministically with zero overlap", () => {

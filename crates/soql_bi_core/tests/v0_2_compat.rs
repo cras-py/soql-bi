@@ -391,6 +391,17 @@ fn v0_2_workbook_manifest_and_parquet_open_and_round_trip() {
     assert_eq!(parsed.relationships.len(), 1);
     assert_eq!(parsed.reports.len(), 1);
     assert!(parsed.model_layout.is_empty());
+    assert!(parsed.reports[0].pages[0].drill_through_fields.is_empty());
+    assert!(parsed.reports[0].pages[0].drill_through_keep_filters);
+    let reserialized_v02 = serde_json::to_string(&parsed).expect("re-serialize v0.2.0 manifest");
+    assert!(
+        !reserialized_v02.contains("\"drillThroughFields\""),
+        "empty drillThroughFields should be omitted from serialized manifest"
+    );
+    assert!(
+        !reserialized_v02.contains("\"drillThroughKeepFilters\""),
+        "default drillThroughKeepFilters=true should be omitted from serialized manifest"
+    );
 
     // 2. Build a realistic v0.2.0 .soqlbi archive containing the frozen JSON + Parquet caches.
     let tmp = TempDirGuard::new("soql-bi-v02-compat");
@@ -534,16 +545,41 @@ fn v0_1_minimal_manifest_without_model_layout_deserializes_cleanly() {
       "queries": [],
       "datasets": [],
       "relationships": [],
-      "reports": []
+      "reports": [
+        {
+          "id": "rep-v01",
+          "name": "Legacy v0.1 Report",
+          "pages": [
+            {
+              "id": "page-v01",
+              "name": "Page 1",
+              "visuals": []
+            }
+          ]
+        }
+      ]
     }"#;
     let parsed: WorkbookManifest =
         serde_json::from_str(v0_1_json).expect("v0.1.0 manifest deserializes");
     assert_eq!(parsed.format_version, WORKBOOK_FORMAT_VERSION);
     assert!(parsed.model_layout.is_empty());
+    assert_eq!(parsed.reports.len(), 1);
+    assert_eq!(parsed.reports[0].pages.len(), 1);
+    assert!(parsed.reports[0].pages[0].slicers.is_empty());
+    assert!(parsed.reports[0].pages[0].drill_through_fields.is_empty());
+    assert!(parsed.reports[0].pages[0].drill_through_keep_filters);
 
     let serialized = serde_json::to_string(&parsed).expect("re-serialize v0.1.0 manifest");
     assert!(
         !serialized.contains("\"modelLayout\""),
         "empty model_layout should be omitted from serialized manifest"
+    );
+    assert!(
+        !serialized.contains("\"drillThroughFields\""),
+        "empty drillThroughFields should be omitted from serialized manifest"
+    );
+    assert!(
+        !serialized.contains("\"drillThroughKeepFilters\""),
+        "default drillThroughKeepFilters should be omitted from serialized manifest"
     );
 }

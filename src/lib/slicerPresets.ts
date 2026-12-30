@@ -95,40 +95,57 @@ function formatCompactBound(value: number): string {
   }).format(value);
 }
 
-export function formatSlicerSummary(slicer: PageSlicer): string {
-  const sel = slicer.selection;
-  if (!sel || !isSlicerSelectionActive(sel)) {
+export function formatSlicerSelectionSummary(
+  selection: SlicerSelection | null | undefined,
+  options?: { maxCategoricalItems?: number },
+): string {
+  if (!selection || !isSlicerSelectionActive(selection)) {
     return "All";
   }
-  switch (sel.kind) {
+  switch (selection.kind) {
     case "categorical": {
-      const count = sel.values.length + (sel.includeNull ? 1 : 0);
-      if (count === 1) {
-        return sel.includeNull ? "(Blank)" : sel.values[0];
+      const items = [
+        ...selection.values,
+        ...(selection.includeNull ? ["(Blank)"] : []),
+      ];
+      if (items.length === 0) return "All";
+      if (items.length === 1) return items[0];
+      const maxItems = options?.maxCategoricalItems;
+      if (maxItems && maxItems > 1) {
+        if (items.length <= maxItems) return items.join(", ");
+        return `${items.slice(0, maxItems - 1).join(", ")} +${items.length - (maxItems - 1)} more`;
       }
-      return `${count} selected`;
+      return `${items.length} selected`;
     }
     case "numericRange": {
       const hasMin =
-        sel.min !== null && sel.min !== undefined && Number.isFinite(sel.min);
+        selection.min !== null &&
+        selection.min !== undefined &&
+        Number.isFinite(selection.min);
       const hasMax =
-        sel.max !== null && sel.max !== undefined && Number.isFinite(sel.max);
+        selection.max !== null &&
+        selection.max !== undefined &&
+        Number.isFinite(selection.max);
       if (hasMin && hasMax) {
-        return `${formatCompactBound(sel.min!)} – ${formatCompactBound(sel.max!)}`;
+        return `${formatCompactBound(selection.min!)} – ${formatCompactBound(selection.max!)}`;
       }
-      if (hasMin) return `≥ ${formatCompactBound(sel.min!)}`;
-      if (hasMax) return `≤ ${formatCompactBound(sel.max!)}`;
+      if (hasMin) return `≥ ${formatCompactBound(selection.min!)}`;
+      if (hasMax) return `≤ ${formatCompactBound(selection.max!)}`;
       return "All";
     }
     case "dateRange": {
-      const s = sel.start?.trim() || null;
-      const e = sel.end?.trim() || null;
+      const s = selection.start?.trim() || null;
+      const e = selection.end?.trim() || null;
       if (s && e) return `${s} – ${e}`;
       if (s) return `From ${s}`;
       if (e) return `Through ${e}`;
       return "All";
     }
   }
+}
+
+export function formatSlicerSummary(slicer: PageSlicer): string {
+  return formatSlicerSelectionSummary(slicer.selection);
 }
 
 export function computeRelativeDatePreset(

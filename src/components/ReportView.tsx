@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CrossFilterBar } from "./CrossFilterBar";
 import { DataFieldsPane } from "./DataFieldsPane";
+import { DrillThroughBanner } from "./DrillThroughBanner";
+import { DrillThroughContextMenu } from "./DrillThroughContextMenu";
 import { FiscalCalendarControl } from "./FiscalCalendarControl";
+import { PageDrillThroughPopover } from "./PageDrillThroughPopover";
 import { PageSlicerBar } from "./PageSlicerBar";
 import { VisualCard } from "./VisualCard";
 import { VisualInspectorPane } from "./VisualInspectorPane";
@@ -20,6 +24,7 @@ import {
   queryVisual,
   type CrossFilter,
   type DatasetSummary,
+  type DrillThroughFilter,
   type FieldRef,
   type FiscalCalendar,
   type GridLayout,
@@ -37,6 +42,17 @@ import {
   type VisualInput,
   type VisualKind,
 } from "../lib/ipc";
+import {
+  buildDrillThroughFilters,
+  findEligibleDrillThroughTargets,
+  formatDrillThroughFilterLabel,
+  popDrillThroughStack,
+  pushDrillThroughStack,
+  reconcileDrillThroughStack,
+  removeDrillThroughFilter,
+  type DatumContext,
+  type DrillThroughStackEntry,
+} from "../lib/drillThrough";
 import { isSlicerSelectionActive } from "../lib/slicerPresets";
 import { renderOffscreenChartDataUrl } from "../lib/offscreenChartRenderer";
 import {
@@ -55,7 +71,6 @@ import {
   getVisualKindMeta,
   isCrossFilterValidForVisual,
   isNumericDuckDbType,
-  resolvedDateGranularityLabel,
   resolveFieldMeta,
   toggleTableColumn,
   toggleTableSort,
@@ -70,6 +85,7 @@ interface ReportViewProps {
   measures?: Measure[];
   warnings?: SchemaDriftWarning[];
   dataVersion: number;
+  workbookSessionKey?: number;
   fiscalCalendar?: FiscalCalendar;
   onSaveFiscalCalendar?: (calendar: FiscalCalendar) => Promise<void>;
   pageFiltersByKey?: Record<string, CrossFilter[]>;
@@ -89,6 +105,12 @@ interface ReportViewProps {
   ) => Promise<Page>;
   onReorderPages?: (reportId: string, pageIds: string[]) => Promise<void>;
   onDeletePage: (reportId: string, pageId: string) => Promise<void>;
+  onUpdatePageDrillThrough?: (
+    reportId: string,
+    pageId: string,
+    drillThroughFields: FieldRef[],
+    drillThroughKeepFilters: boolean,
+  ) => Promise<void>;
   onSaveVisual: (
     reportId: string,
     pageId: string,
@@ -153,6 +175,7 @@ export function ReportView({
   measures = [],
   warnings = [],
   dataVersion,
+  workbookSessionKey = 0,
   fiscalCalendar = DEFAULT_FISCAL_CALENDAR,
   onSaveFiscalCalendar,
   pageFiltersByKey: controlledFilters,
@@ -164,6 +187,7 @@ export function ReportView({
   onRenamePage,
   onReorderPages,
   onDeletePage,
+  onUpdatePageDrillThrough,
   onSaveVisual,
   onDuplicateVisual,
   onDeleteVisual,
@@ -212,9 +236,28 @@ export function ReportView({
   const [localFiltersByKey, setLocalFiltersByKey] = useState<
     Record<string, CrossFilter[]>
   >({});
+  const [drillThroughStack, setDrillThroughStack] = useState<
+    DrillThroughStackEntry[]
+  >([]);
+  const [drillThroughMenu, setDrillThroughMenu] = useState<{
+    x: number;
+    y: number;
+    datum: DatumContext;
+    datumLabel: string;
+    targets: Page[];
+  } | null>(null);
 
   const pageFiltersByKey = controlledFilters ?? localFiltersByKey;
   const updatePageFilters = onChangePageFilters ?? setLocalFiltersByKey;
+
+  const resetDrillThroughState = useCallback(() => {
+    setDrillThroughStack([]);
+    setDrillThroughMenu(null);
+  }, []);
+
+  useEffect(() => {
+    resetDrillThroughState();
+  }, [workbookSessionKey, resetDrillThroughState]);
 
   const activeReport =
     reports.find((r) => r.id === selectedReportId) ?? reports[0] ?? null;
@@ -333,7 +376,10 @@ export function ReportView({
   ]);
 
   const visualWarnings = warnings.filter(
-    (w) => w.targetKind === "visual" || w.targetKind === "slicer",
+    (w) =>
+      w.targetKind === "visual" ||
+      w.targetKind === "slicer" ||
+      w.targetKind === "page",
   );
   const brokenMeasureIds = new Set(
     warnings.filter((w) => w.targetKind === "measure").map((w) => w.targetId),
@@ -341,11 +387,123 @@ export function ReportView({
   const brokenSlicerIds = new Set(
     warnings.filter((w) => w.targetKind === "slicer").map((w) => w.targetId),
   );
+  const activePageHasDrillThroughDrift = Boolean(
+    activePage &&
+      warnings.some(
+        (w) => w.targetKind === "page" && w.targetId === activePage.id,
+      ),
+  );
   const activePageSlicers = activePage?.slicers ?? [];
   const activePageSlicersKey = JSON.stringify(activePageSlicers);
   const hasActivePageSlicers = activePageSlicers.some((s) =>
     isSlicerSelectionActive(s.selection),
   );
+
+  const activeDrillThroughStack = useMemo(
+    () =>
+      reconcileDrillThroughStack(
+        drillThroughStack,
+        activeReport,
+        activePage?.id ?? "",
+      ),
+    [drillThroughStack, activeReport, activePage?.id],
+  );
+
+  // Clear underlying stack state when reconciliation drops it so a later Undo cannot resurrect
+  // a discarded drill-through session, and dismiss any stale context menu on Report/Page change.
+  useEffect(() => {
+    if (drillThroughStack.length > 0 && activeDrillThroughStack.length === 0) {
+      setDrillThroughStack([]);
+    }
+  }, [drillThroughStack.length, activeDrillThroughStack.length]);
+
+  useEffect(() => {
+    setDrillThroughMenu(null);
+  }, [activeReport?.id, activePage?.id]);
+
+  const activeDrillThroughEntry =
+    activeDrillThroughStack[activeDrillThroughStack.length - 1] ?? null;
+  const activeDrillThroughFilters: DrillThroughFilter[] = useMemo(
+    () =>
+      activeDrillThroughEntry
+        ? activeDrillThroughEntry.filters.map((entry) => entry.filter)
+        : [],
+    [activeDrillThroughEntry],
+  );
+
+  const handleTriggerDrillThrough = (datum: DatumContext, targetPage: Page) => {
+    if (!activeReport || !activePage) return;
+    const filters = buildDrillThroughFilters({
+      datum,
+      targetPage,
+      sourcePageSlicers: activePageSlicers,
+      sourceCrossFilters: activePageFilters,
+      sourceDrillThroughFilters: activeDrillThroughFilters,
+      datasets,
+    });
+    const nextStack = pushDrillThroughStack(activeDrillThroughStack, {
+      sourceReportId: activeReport.id,
+      sourcePageId: activePage.id,
+      sourcePageName: activePage.name,
+      targetPageId: targetPage.id,
+      targetPageName: targetPage.name,
+      filters,
+    });
+    setDrillThroughStack(nextStack);
+    setDrillThroughMenu(null);
+    setSelectedPageId(targetPage.id);
+    setSelectedVisualId(targetPage.visuals[0]?.id ?? null);
+  };
+
+  const handleDatumContextMenu = (
+    datum: DatumContext,
+    clientX: number,
+    clientY: number,
+  ): boolean => {
+    if (!activeReport || !activePage) return false;
+    const targets = findEligibleDrillThroughTargets(
+      activeReport,
+      activePage.id,
+      datum.field,
+    );
+    if (targets.length === 0) return false;
+    const datumLabel = formatDrillThroughFilterLabel(
+      {
+        field: datum.field,
+        condition: { kind: "datum", value: datum.value },
+      },
+      datasets,
+    );
+    setDrillThroughMenu({
+      x: clientX,
+      y: clientY,
+      datum,
+      datumLabel,
+      targets,
+    });
+    return true;
+  };
+
+  const handleDrillThroughBack = () => {
+    const { nextStack, returnPageId } = popDrillThroughStack(
+      activeDrillThroughStack,
+    );
+    setDrillThroughStack(nextStack);
+    setDrillThroughMenu(null);
+    if (returnPageId && activeReport) {
+      const targetPage = activeReport.pages.find((p) => p.id === returnPageId);
+      setSelectedPageId(returnPageId);
+      setSelectedVisualId(targetPage?.visuals[0]?.id ?? null);
+    }
+  };
+
+  const handleRemoveDrillThroughFilter = (filterEntryId: string) => {
+    setDrillThroughStack(
+      removeDrillThroughFilter(activeDrillThroughStack, filterEntryId),
+    );
+  };
+
+  const handleClearDrillThrough = resetDrillThroughState;
 
   useEffect(() => {
     if (activeReport && activeReport.id !== selectedReportId) {
@@ -360,6 +518,7 @@ export function ReportView({
     e.preventDefault();
     await runGuarded(async () => {
       const created = await onCreateReport(newReportName);
+      resetDrillThroughState();
       setSelectedReportId(created.id);
       setSelectedPageId(created.pages[0]?.id ?? "");
       setSelectedVisualId(null);
@@ -370,6 +529,7 @@ export function ReportView({
   const handleDeleteReport = async (reportId: string) => {
     await runGuarded(async () => {
       await onDeleteReport(reportId);
+      resetDrillThroughState();
       updatePageFilters((prev) => {
         const next: Record<string, CrossFilter[]> = {};
         for (const [key, list] of Object.entries(prev)) {
@@ -412,6 +572,7 @@ export function ReportView({
         activeReport.id,
         `Page ${activeReport.pages.length + 1}`,
       );
+      resetDrillThroughState();
       setSelectedPageId(pageId);
       setSelectedVisualId(null);
     });
@@ -463,6 +624,7 @@ export function ReportView({
   const handleDeletePage = async (reportId: string, pageId: string) => {
     await runGuarded(async () => {
       await onDeletePage(reportId, pageId);
+      resetDrillThroughState();
       updatePageFilters((prev) => {
         const next = { ...prev };
         delete next[`${reportId}:${pageId}`];
@@ -720,6 +882,7 @@ export function ReportView({
               visual.id,
               path,
               filtersForVisual,
+              activeDrillThroughFilters,
             )
           : await exportVisualXlsx(
               reportId,
@@ -727,6 +890,7 @@ export function ReportView({
               visual.id,
               path,
               filtersForVisual,
+              activeDrillThroughFilters,
             );
       const fileLabel = extractFileName(res.path);
       const truncNote = res.truncated ? ` (capped at ${rowCap} rows)` : "";
@@ -749,6 +913,7 @@ export function ReportView({
         pageId,
         path,
         activePageFilters,
+        activeDrillThroughFilters,
       );
       const fileLabel = extractFileName(res.path);
       const truncNote = res.truncated
@@ -767,6 +932,7 @@ export function ReportView({
     const visuals = activePage.visuals;
     const slicersSnapshot = activePageSlicers;
     const filtersSnapshot = activePageFilters;
+    const drillThroughSnapshot = activeDrillThroughFilters;
     const defaultName = sanitizeExportFileName(
       `${reportName}_${pageName}`,
       format,
@@ -799,6 +965,7 @@ export function ReportView({
         sources: capturedSources,
         slicers: slicersSnapshot,
         crossFilters: filtersSnapshot,
+        drillThroughFilters: drillThroughSnapshot,
         datasets,
         measures,
         format: format === "png" ? "png" : "jpeg",
@@ -826,6 +993,7 @@ export function ReportView({
     const pagesSnapshot = activeReport.pages;
     const activePageId = activePage.id;
     const filtersByKeySnapshot = { ...pageFiltersByKey };
+    const activeDrillThroughSnapshot = activeDrillThroughFilters;
     const defaultName = sanitizeExportFileName(reportName, "pdf");
 
     // Capture live active-Page Visual data & ECharts images before opening the OS save dialog
@@ -868,12 +1036,15 @@ export function ReportView({
         });
 
         const sources = new Map<string, VisualSnapshotSource>();
+        const pageDrillThroughFilters =
+          page.id === activePageId ? activeDrillThroughSnapshot : [];
         const pageLayout = computePageSnapshotLayout({
           reportName,
           pageName: page.name,
           visuals: page.visuals,
           slicers: pageSlicers,
           crossFilters: validPageFilters,
+          drillThroughFilters: pageDrillThroughFilters,
           datasets,
           exportedAt,
           pageNumber: pageIdx + 1,
@@ -921,6 +1092,7 @@ export function ReportView({
                   visual.id,
                   0,
                   siblingFilters,
+                  pageDrillThroughFilters,
                 );
               } catch (err) {
                 queryErr = err instanceof Error ? err.message : String(err);
@@ -957,6 +1129,7 @@ export function ReportView({
           sources,
           slicers: pageSlicers,
           crossFilters: validPageFilters,
+          drillThroughFilters: pageDrillThroughFilters,
           datasets,
           measures,
           format: "jpeg",
@@ -1087,6 +1260,7 @@ export function ReportView({
                   <button
                     type="button"
                     onClick={() => {
+                      resetDrillThroughState();
                       setSelectedReportId(r.id);
                       setSelectedPageId(r.pages[0]?.id ?? "");
                       setSelectedVisualId(r.pages[0]?.visuals[0]?.id ?? null);
@@ -1181,6 +1355,24 @@ export function ReportView({
         </div>
 
         <div className="flex items-center gap-1.5 text-xs">
+          {activePage && onUpdatePageDrillThrough && (
+            <PageDrillThroughPopover
+              reportId={activeReport.id}
+              page={activePage}
+              datasets={datasets}
+              hasDriftWarning={activePageHasDrillThroughDrift}
+              onUpdatePageDrillThrough={(fields, keepFilters) =>
+                runGuarded(async () => {
+                  await onUpdatePageDrillThrough(
+                    activeReport.id,
+                    activePage.id,
+                    fields,
+                    keepFilters,
+                  );
+                })
+              }
+            />
+          )}
           {onSaveFiscalCalendar && (
             <FiscalCalendarControl
               fiscalCalendar={fiscalCalendar}
@@ -1290,6 +1482,7 @@ export function ReportView({
                 brokenSlicerIds={brokenSlicerIds}
                 dataVersion={dataVersion}
                 fiscalCalendar={fiscalCalendar}
+                drillThroughFilters={activeDrillThroughFilters}
                 onSaveSlicer={(input) =>
                   runGuarded(async () => {
                     await onSaveSlicer(activeReport.id, activePage.id, input);
@@ -1312,6 +1505,15 @@ export function ReportView({
               />
             )}
 
+            {activeDrillThroughStack.length > 0 && (
+              <DrillThroughBanner
+                stack={activeDrillThroughStack}
+                onBack={handleDrillThroughBack}
+                onRemoveFilter={handleRemoveDrillThroughFilter}
+                onClearDrillThrough={handleClearDrillThrough}
+              />
+            )}
+
             {exportNotice && (
               <div
                 role="status"
@@ -1329,62 +1531,16 @@ export function ReportView({
               </div>
             )}
 
-            {activePageFilters.length > 0 && (
-              <div
-                role="region"
-                aria-label="Active cross-filters"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs"
-              >
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-semibold text-sky-300">
-                    Cross-filters:
-                  </span>
-                  {activePageFilters.map((filter) => {
-                    const meta = resolveFieldMeta(datasets, filter.field);
-                    const granLabel = resolvedDateGranularityLabel(
-                      meta,
-                      filter.field,
-                    );
-                    const fieldDisplay = granLabel
-                      ? `${meta.columnName} (${granLabel})`
-                      : meta.columnName;
-                    const valLabel = filter.value ?? "(Blank)";
-                    const pillLabel = `${meta.datasetName}.${fieldDisplay} = ${valLabel}`;
-                    return (
-                      <span
-                        key={filter.sourceVisualId}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/50 bg-sky-500/20 px-2.5 py-0.5 text-[11px] text-sky-100"
-                      >
-                        <span>
-                          <span className="text-sky-300">
-                            {meta.datasetName}.
-                          </span>
-                          <span className="font-mono">{fieldDisplay}</span>
-                          {" = "}
-                          <span className="font-semibold">{valLabel}</span>
-                        </span>
-                        <button
-                          type="button"
-                          aria-label={`Remove filter ${pillLabel}`}
-                          onClick={() =>
-                            handleRemoveCrossFilter(filter.sourceVisualId)
-                          }
-                          className="rounded-full px-1 text-sky-200 hover:bg-sky-400/20 hover:text-white"
-                        >
-                          ×
-                        </button>
-                      </span>
-                    );
-                  })}
-                </div>
-                <button
-                  type="button"
-                  onClick={handleClearPageFilters}
-                  className="shrink-0 rounded-md border border-sky-400/40 px-2.5 py-0.5 text-[11px] font-medium text-sky-200 hover:bg-sky-500/20"
-                >
-                  Clear all filters
-                </button>
-              </div>
+            {activePage && activePageFilters.length > 0 && (
+              <CrossFilterBar
+                activeReport={activeReport}
+                activePage={activePage}
+                filters={activePageFilters}
+                datasets={datasets}
+                onRemoveFilter={handleRemoveCrossFilter}
+                onClearFilters={handleClearPageFilters}
+                onTriggerDrillThrough={handleTriggerDrillThrough}
+              />
             )}
 
             {visualWarnings.length > 0 && (
@@ -1396,9 +1552,11 @@ export function ReportView({
                 <p className="font-semibold">
                   {visualWarnings.every((w) => w.targetKind === "slicer")
                     ? `Schema drift detected on ${visualWarnings.length} Slicer${visualWarnings.length === 1 ? "" : "s"}`
-                    : visualWarnings.every((w) => w.targetKind === "visual")
-                      ? `Schema drift detected on ${visualWarnings.length} Visual field${visualWarnings.length === 1 ? "" : "s"}`
-                      : `Schema drift detected on ${visualWarnings.length} Visual/Slicer field${visualWarnings.length === 1 ? "" : "s"}`}
+                    : visualWarnings.every((w) => w.targetKind === "page")
+                      ? `Schema drift detected on ${visualWarnings.length} Page Drill-Through field${visualWarnings.length === 1 ? "" : "s"}`
+                      : visualWarnings.every((w) => w.targetKind === "visual")
+                        ? `Schema drift detected on ${visualWarnings.length} Visual field${visualWarnings.length === 1 ? "" : "s"}`
+                        : `Schema drift detected on ${visualWarnings.length} Report field${visualWarnings.length === 1 ? "" : "s"}`}
                 </p>
                 <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-amber-200/90">
                   {visualWarnings.map((w, idx) => (
@@ -1452,6 +1610,7 @@ export function ReportView({
                       measures={measures}
                       dataVersion={dataVersion}
                       pageFilters={activePageFilters}
+                      drillThroughFilters={activeDrillThroughFilters}
                       pageSlicersKey={activePageSlicersKey}
                       hasActivePageSlicers={hasActivePageSlicers}
                       onSelect={setSelectedVisualId}
@@ -1469,6 +1628,7 @@ export function ReportView({
                       }
                       onDelete={(vid) => void handleDeleteVisual(vid)}
                       onToggleCrossFilter={handleToggleCrossFilter}
+                      onDatumContextMenu={handleDatumContextMenu}
                       onExportCsv={(v) => void handleExportVisual(v, "csv")}
                       onExportXlsx={(v) => void handleExportVisual(v, "xlsx")}
                       exporting={exporting}
@@ -1566,15 +1726,28 @@ export function ReportView({
                     <button
                       type="button"
                       onClick={() => {
+                        resetDrillThroughState();
                         setSelectedPageId(page.id);
                         setSelectedVisualId(page.visuals[0]?.id ?? null);
                       }}
                       onDoubleClick={() => {
                         if (onRenamePage) handleStartRenamePage(page);
                       }}
-                      className="font-medium"
+                      className="inline-flex items-center gap-1 font-medium"
                     >
-                      {page.name}
+                      <span>{page.name}</span>
+                      {(page.drillThroughFields?.length ?? 0) > 0 && (
+                        <span
+                          title={`Drill-Through target (${page.drillThroughFields!.length} ${
+                            page.drillThroughFields!.length === 1
+                              ? "field"
+                              : "fields"
+                          })`}
+                          className="text-[10px] text-amber-300"
+                        >
+                          ↗
+                        </span>
+                      )}
                     </button>
                   )}
                   {isSelected && onRenamePage && renamingPageId !== page.id && (
@@ -1675,6 +1848,19 @@ export function ReportView({
           onEditMeasure={onEditMeasure}
         />
       </div>
+
+      {drillThroughMenu && (
+        <DrillThroughContextMenu
+          x={drillThroughMenu.x}
+          y={drillThroughMenu.y}
+          datumLabel={drillThroughMenu.datumLabel}
+          targets={drillThroughMenu.targets}
+          onSelectTarget={(targetPage) =>
+            handleTriggerDrillThrough(drillThroughMenu.datum, targetPage)
+          }
+          onClose={() => setDrillThroughMenu(null)}
+        />
+      )}
     </div>
   );
 }

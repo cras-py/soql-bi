@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   DEFAULT_FISCAL_CALENDAR,
   querySlicerOptions,
+  type DrillThroughFilter,
   type FiscalCalendar,
   type PageSlicer,
   type SlicerInput,
@@ -32,6 +33,7 @@ interface SlicerControlProps {
   fieldLabel: string;
   fieldDuckDbType?: string;
   fiscalCalendar?: FiscalCalendar;
+  drillThroughFilters?: DrillThroughFilter[];
   onSaveSlicer: (slicer: SlicerInput) => Promise<void>;
   onDeleteSlicer: (slicerId: string) => Promise<void>;
 }
@@ -50,6 +52,7 @@ export function SlicerControl({
   fieldLabel,
   fieldDuckDbType = "",
   fiscalCalendar = DEFAULT_FISCAL_CALENDAR,
+  drillThroughFilters = [],
   onSaveSlicer,
   onDeleteSlicer,
 }: SlicerControlProps) {
@@ -144,6 +147,8 @@ export function SlicerControl({
     };
   }, [open, onSaveSlicer, slicer]);
 
+  const drillThroughFiltersKey = JSON.stringify(drillThroughFilters);
+
   // Fetch cascading domain options when popover is open
   useEffect(() => {
     if (!open || broken) return;
@@ -154,8 +159,18 @@ export function SlicerControl({
       slicer.mode === "categorical" && search.trim().length > 0
         ? search.trim()
         : null;
+    const parsedDtFilters = JSON.parse(
+      drillThroughFiltersKey,
+    ) as DrillThroughFilter[];
 
-    querySlicerOptions(reportId, pageId, slicer.id, searchArg)
+    querySlicerOptions(
+      reportId,
+      pageId,
+      slicer.id,
+      searchArg,
+      null,
+      parsedDtFilters,
+    )
       .then((res) => {
         if (requestSeqRef.current === seq) {
           setOptions(res);
@@ -180,6 +195,7 @@ export function SlicerControl({
     slicer.id,
     slicer.mode,
     siblingSlicersKey,
+    drillThroughFiltersKey,
     dataVersion,
     search,
   ]);

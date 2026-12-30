@@ -51,6 +51,7 @@ pub enum BrokenReferenceKind {
     Measure,
     Slicer,
     CalculatedColumn,
+    Page,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

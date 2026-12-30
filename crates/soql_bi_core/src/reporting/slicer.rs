@@ -12,9 +12,9 @@ use crate::{CoreError, DatasetSummary};
 
 use super::query::sanitize_opt_f64;
 use super::types::{
-    CategoricalSlicerOption, DateGranularity, FieldRef, PageSlicer, Report, SlicerInput,
-    SlicerMode, SlicerOptions, SlicerSelection, ValueField, VisualFilter, VisualFilterCondition,
-    MAX_TOP_N_COUNT,
+    CategoricalSlicerOption, DateGranularity, DrillThroughFilter, FieldRef, FiscalCalendar,
+    PageSlicer, Report, SlicerInput, SlicerMode, SlicerOptions, SlicerSelection, ValueField,
+    VisualFilter, VisualFilterCondition, MAX_TOP_N_COUNT,
 };
 
 pub const DEFAULT_SLICER_OPTIONS_LIMIT: usize = 200;
@@ -300,21 +300,31 @@ pub struct FieldOptionsQuery<'a> {
 
 /// Evaluates the available option domain (distinct categorical values with counts, or
 /// numeric/date min–max bounds) for `slicer`, cascading under the active selections of
-/// *sibling* Slicers on the same Page while ignoring ephemeral click CrossFilters.
+/// *sibling* Slicers on the same Page and any incoming Drill-Through filters while
+/// ignoring ephemeral click CrossFilters.
+#[allow(clippy::too_many_arguments)]
 pub fn execute_slicer_options_query(
     conn: &Connection,
     slicer: &PageSlicer,
     page_slicers: &[PageSlicer],
+    drill_through_filters: &[DrillThroughFilter],
+    fiscal_calendar: &FiscalCalendar,
     datasets: &HashMap<String, DatasetTableRef<'_>>,
     relationships: &[Relationship],
     search: Option<&str>,
     limit: Option<usize>,
 ) -> Result<SlicerOptions, CoreError> {
-    let sibling_specs: Vec<FilterSpec> = page_slicers
+    let mut filter_specs: Vec<FilterSpec> = page_slicers
         .iter()
         .filter(|other| other.id != slicer.id)
         .filter_map(FilterSpec::from_page_slicer)
         .collect();
+    for dt in drill_through_filters {
+        if let Some(spec) = FilterSpec::from_drill_through_filter_with_calendar(dt, fiscal_calendar)
+        {
+            filter_specs.push(spec);
+        }
+    }
 
     execute_field_options_query(
         conn,
@@ -323,7 +333,7 @@ pub fn execute_slicer_options_query(
         &FieldOptionsQuery {
             field: &slicer.field,
             mode: slicer.mode,
-            filter_specs: &sibling_specs,
+            filter_specs: &filter_specs,
             current_slicer_id: Some(slicer.id.as_str()),
             search,
             limit,

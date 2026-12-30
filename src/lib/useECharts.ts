@@ -50,16 +50,23 @@ export function hexToRgba(hex: string, alpha: number): string {
 
 /**
  * Mounts an SVG-backed ECharts instance into the returned container ref, keeps it sized
- * via `ResizeObserver`, binds an always-fresh click handler, and disposes cleanly on unmount.
- * Pass `option = null` when the chart has no data to render.
+ * via `ResizeObserver`, binds always-fresh click and optional contextmenu handlers, and
+ * disposes cleanly on unmount. Pass `option = null` when the chart has no data to render.
  */
 export function useECharts(
   option: echarts.EChartsCoreOption | null,
   onClick?: (params: ECElementEvent) => void,
+  onContextMenu?: (
+    params: ECElementEvent,
+    clientX: number,
+    clientY: number,
+  ) => boolean | void,
 ): RefObject<HTMLDivElement | null> {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const onClickRef = useRef(onClick);
   onClickRef.current = onClick;
+  const onContextMenuRef = useRef(onContextMenu);
+  onContextMenuRef.current = onContextMenu;
 
   useEffect(() => {
     const el = containerRef.current;
@@ -78,6 +85,21 @@ export function useECharts(
 
       chart.on("click", (params) => {
         onClickRef.current?.(params);
+      });
+
+      chart.on("contextmenu", (params) => {
+        const handler = onContextMenuRef.current;
+        if (!handler) return;
+        const domEvent = params.event?.event as MouseEvent | undefined;
+        const handled = handler(
+          params,
+          domEvent?.clientX ?? 0,
+          domEvent?.clientY ?? 0,
+        );
+        if (handled) {
+          domEvent?.preventDefault();
+          domEvent?.stopPropagation();
+        }
       });
     } catch {
       // Skip chart mount if DOM host lacks layout support in tests.

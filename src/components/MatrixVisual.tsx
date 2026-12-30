@@ -20,6 +20,12 @@ interface MatrixVisualProps {
   showColumnTotals: boolean;
   activeSelection?: { field: FieldRef; value: string | null } | null;
   onCellFilterClick?: (field: FieldRef, value: string | null) => void;
+  onCellContextMenu?: (
+    field: FieldRef,
+    value: string | null,
+    clientX: number,
+    clientY: number,
+  ) => boolean;
 }
 
 function formatMatrixValue(
@@ -55,6 +61,7 @@ export function MatrixVisual({
   showColumnTotals,
   activeSelection = null,
   onCellFilterClick,
+  onCellContextMenu,
 }: MatrixVisualProps) {
   const hasRowFields = rowLabels.length > 0;
   const hasColFields = columnKeys.length > 0;
@@ -124,6 +131,19 @@ export function MatrixVisual({
                             primaryColField,
                             cKey[0] === "(Blank)" ? null : cKey[0],
                           );
+                        }}
+                        onContextMenu={(e) => {
+                          if (!onCellContextMenu || !primaryColField) return;
+                          const handled = onCellContextMenu(
+                            primaryColField,
+                            cKey[0] === "(Blank)" ? null : cKey[0],
+                            e.clientX,
+                            e.clientY,
+                          );
+                          if (handled) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                          }
                         }}
                         title={
                           onCellFilterClick && primaryColField
@@ -216,6 +236,19 @@ export function MatrixVisual({
                               rf,
                               rk === "(Blank)" ? null : rk,
                             );
+                          }}
+                          onContextMenu={(e) => {
+                            if (!onCellContextMenu || !rf) return;
+                            const handled = onCellContextMenu(
+                              rf,
+                              rk === "(Blank)" ? null : rk,
+                              e.clientX,
+                              e.clientY,
+                            );
+                            if (handled) {
+                              e.preventDefault();
+                              e.stopPropagation();
+                            }
                           }}
                           title={
                             onCellFilterClick && rf

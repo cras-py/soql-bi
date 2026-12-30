@@ -198,6 +198,11 @@ interface ScatterVisualProps {
   sizeDecimals?: number | null;
   activeSelection?: { value: string | null } | null;
   onPointClick?: (value: string | null) => void;
+  onPointContextMenu?: (
+    value: string | null,
+    clientX: number,
+    clientY: number,
+  ) => boolean;
 }
 
 export function ScatterVisual({
@@ -215,6 +220,7 @@ export function ScatterVisual({
   sizeDecimals = null,
   activeSelection = null,
   onPointClick,
+  onPointContextMenu,
 }: ScatterVisualProps) {
   const totalPoints = series.reduce((sum, s) => sum + s.points.length, 0);
   const clickable = Boolean(onPointClick);
@@ -255,13 +261,24 @@ export function ScatterVisual({
     ],
   );
 
-  const containerRef = useECharts(option, (params) => {
-    if (!onPointClick) return;
-    const d = params.data as { filterValue?: string | null } | undefined;
-    if (d && "filterValue" in d) {
-      onPointClick(d.filterValue ?? null);
-    }
-  });
+  const containerRef = useECharts(
+    option,
+    (params) => {
+      if (!onPointClick) return;
+      const d = params.data as { filterValue?: string | null } | undefined;
+      if (d && "filterValue" in d) {
+        onPointClick(d.filterValue ?? null);
+      }
+    },
+    (params, clientX, clientY) => {
+      if (!onPointContextMenu) return false;
+      const d = params.data as { filterValue?: string | null } | undefined;
+      if (d && "filterValue" in d) {
+        return onPointContextMenu(d.filterValue ?? null, clientX, clientY);
+      }
+      return false;
+    },
+  );
 
   if (totalPoints === 0) {
     return (

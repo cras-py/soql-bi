@@ -71,6 +71,7 @@ import {
   undoReportChange,
   updateDerivedTable,
   updateMeasure,
+  updatePageDrillThrough,
   updateQuery,
   updateRelationship,
   type CalculatedColumn,
@@ -80,6 +81,7 @@ import {
   type DerivedTableDefinition,
   type DiscoveredSfOrg,
   type EngineHealth,
+  type FieldRef,
   type FiscalCalendar,
   type Measure,
   type NodePosition,
@@ -213,6 +215,7 @@ export function App() {
   const [pageFiltersByKey, setPageFiltersByKey] = useState<
     Record<string, CrossFilter[]>
   >({});
+  const [workbookSessionKey, setWorkbookSessionKey] = useState(0);
   const [workbookStatus, setWorkbookStatus] = useState<WorkbookFileStatus>({
     path: null,
     name: "Untitled Workbook",
@@ -749,6 +752,7 @@ export function App() {
       setWorkbookStatus(result.status);
       schemaCacheRef.current?.clear();
       setPageFiltersByKey({});
+      setWorkbookSessionKey((k) => k + 1);
       setPreview(null);
       setEditorMode("query");
       setSelectedQueryId(null);
@@ -1016,6 +1020,23 @@ export function App() {
     await syncSnapshot();
   };
 
+  const handleUpdatePageDrillThrough = async (
+    reportId: string,
+    pageId: string,
+    drillThroughFields: FieldRef[],
+    drillThroughKeepFilters: boolean,
+  ) => {
+    const step = await updatePageDrillThrough(
+      reportId,
+      pageId,
+      drillThroughFields,
+      drillThroughKeepFilters,
+    );
+    setReports(step.reports);
+    setReportHistory(step.history);
+    await syncSnapshot();
+  };
+
   const handleSaveVisual = async (
     reportId: string,
     pageId: string,
@@ -1125,7 +1146,10 @@ export function App() {
       w.targetKind === "measure",
   ).length;
   const visualWarningCount = snapshot.warnings.filter(
-    (w) => w.targetKind === "visual" || w.targetKind === "slicer",
+    (w) =>
+      w.targetKind === "visual" ||
+      w.targetKind === "slicer" ||
+      w.targetKind === "page",
   ).length;
 
   return (
@@ -1444,6 +1468,7 @@ export function App() {
                   measures={measures}
                   warnings={snapshot.warnings}
                   dataVersion={dataVersion}
+                  workbookSessionKey={workbookSessionKey}
                   fiscalCalendar={fiscalCalendar}
                   onSaveFiscalCalendar={handleSaveFiscalCalendar}
                   pageFiltersByKey={pageFiltersByKey}
@@ -1455,6 +1480,7 @@ export function App() {
                   onRenamePage={handleRenamePage}
                   onReorderPages={handleReorderPages}
                   onDeletePage={handleDeletePage}
+                  onUpdatePageDrillThrough={handleUpdatePageDrillThrough}
                   onSaveVisual={handleSaveVisual}
                   onDuplicateVisual={handleDuplicateVisual}
                   onDeleteVisual={handleDeleteVisual}

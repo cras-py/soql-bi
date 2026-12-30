@@ -25,6 +25,12 @@ interface TableVisualProps {
   onSortChange: (field: FieldRef) => void;
   onPageChange: (nextOffset: number) => void;
   onCellFilterClick?: (field: FieldRef, value: string | null) => void;
+  onCellContextMenu?: (
+    field: FieldRef,
+    value: string | null,
+    clientX: number,
+    clientY: number,
+  ) => boolean;
 }
 
 const features = tableFeatures({});
@@ -44,6 +50,7 @@ export function TableVisual({
   onSortChange,
   onPageChange,
   onCellFilterClick,
+  onCellContextMenu,
 }: TableVisualProps) {
   const columnDefs = useMemo(
     () =>
@@ -168,6 +175,22 @@ export function TableVisual({
                             },
                             serialized,
                           );
+                        }}
+                        onContextMenu={(e) => {
+                          if (!onCellContextMenu || !col) return;
+                          const handled = onCellContextMenu(
+                            {
+                              datasetId: col.datasetId,
+                              column: col.column,
+                            },
+                            serialized,
+                            e.clientX,
+                            e.clientY,
+                          );
+                          if (handled) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                          }
                         }}
                         title={
                           onCellFilterClick && col

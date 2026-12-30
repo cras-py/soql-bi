@@ -12,12 +12,14 @@ import {
   queryVisual,
   type CrossFilter,
   type DatasetSummary,
+  type DrillThroughFilter,
   type FieldRef,
   type GridLayout,
   type Measure,
   type Visual,
   type VisualData,
 } from "../lib/ipc";
+import type { DatumContext } from "../lib/drillThrough";
 import {
   dateGranularityLabel,
   formatVisualFilterSummary,
@@ -41,6 +43,7 @@ interface VisualCardProps {
   measures?: Measure[];
   dataVersion: number;
   pageFilters: CrossFilter[];
+  drillThroughFilters?: DrillThroughFilter[];
   pageSlicersKey?: string;
   hasActivePageSlicers?: boolean;
   onSelect: (visualId: string) => void;
@@ -50,6 +53,11 @@ interface VisualCardProps {
   onDuplicate?: (visualId: string) => void;
   onDelete: (visualId: string) => void;
   onToggleCrossFilter: (filter: CrossFilter) => void;
+  onDatumContextMenu?: (
+    datum: DatumContext,
+    clientX: number,
+    clientY: number,
+  ) => boolean;
   onExportCsv?: (visual: Visual) => void;
   onExportXlsx?: (visual: Visual) => void;
   exporting?: boolean;
@@ -112,6 +120,7 @@ export function VisualCard({
   measures,
   dataVersion,
   pageFilters,
+  drillThroughFilters = [],
   pageSlicersKey = "",
   hasActivePageSlicers = false,
   onSelect,
@@ -121,6 +130,7 @@ export function VisualCard({
   onDuplicate,
   onDelete,
   onToggleCrossFilter,
+  onDatumContextMenu,
   onExportCsv,
   onExportXlsx,
   exporting = false,
@@ -144,6 +154,11 @@ export function VisualCard({
     () => JSON.parse(siblingFiltersKey) as CrossFilter[],
     [siblingFiltersKey],
   );
+  const drillThroughFiltersKey = JSON.stringify(drillThroughFilters);
+  const stableDrillThroughFilters = useMemo(
+    () => JSON.parse(drillThroughFiltersKey) as DrillThroughFilter[],
+    [drillThroughFiltersKey],
+  );
   const ownFilter = useMemo(() => {
     const match = pageFilters.find((f) => f.sourceVisualId === visual.id);
     if (!match) return null;
@@ -154,13 +169,16 @@ export function VisualCard({
 
   const configKey = JSON.stringify(visual.config);
   const visualFiltersKey = JSON.stringify(visual.filters ?? []);
-  const queryScopeKey = `${reportId}|${pageId}|${visual.id}|${configKey}|${visualFiltersKey}|${siblingFiltersKey}|${pageSlicersKey}|${dataVersion}`;
+  const queryScopeKey = `${reportId}|${pageId}|${visual.id}|${configKey}|${visualFiltersKey}|${siblingFiltersKey}|${drillThroughFiltersKey}|${pageSlicersKey}|${dataVersion}`;
   const activeVisualFilters = useMemo(
     () => (visual.filters ?? []).filter(isVisualFilterActive),
     [visual.filters],
   );
   const activeVisualFilterCount = activeVisualFilters.length;
-  const hasExternalFilters = siblingFilters.length > 0 || hasActivePageSlicers;
+  const hasExternalFilters =
+    siblingFilters.length > 0 ||
+    hasActivePageSlicers ||
+    stableDrillThroughFilters.length > 0;
 
   const [offsetState, setOffsetState] = useState<{
     scope: string;
@@ -180,7 +198,14 @@ export function VisualCard({
     setLoading(true);
     setError(null);
 
-    queryVisual(reportId, pageId, visual.id, effectiveOffset, siblingFilters)
+    queryVisual(
+      reportId,
+      pageId,
+      visual.id,
+      effectiveOffset,
+      siblingFilters,
+      stableDrillThroughFilters,
+    )
       .then((res) => {
         if (active) setData(res);
       })
@@ -204,6 +229,7 @@ export function VisualCard({
     queryScopeKey,
     effectiveOffset,
     siblingFilters,
+    stableDrillThroughFilters,
   ]);
 
   useEffect(() => {
@@ -558,6 +584,16 @@ export function VisualCard({
                 value,
               })
             }
+            onCellContextMenu={
+              onDatumContextMenu
+                ? (field, value, clientX, clientY) =>
+                    onDatumContextMenu(
+                      { sourceVisualId: visual.id, field, value },
+                      clientX,
+                      clientY,
+                    )
+                : undefined
+            }
           />
         ) : data?.kind === "barChart" && visual.config.kind === "barChart" ? (
           <BarChartVisual
@@ -581,6 +617,27 @@ export function VisualCard({
                 value,
               });
             }}
+            onBarContextMenu={
+              onDatumContextMenu
+                ? (value, clientX, clientY) => {
+                    if (
+                      visual.config.kind !== "barChart" ||
+                      !visual.config.dimension
+                    ) {
+                      return false;
+                    }
+                    return onDatumContextMenu(
+                      {
+                        sourceVisualId: visual.id,
+                        field: visual.config.dimension,
+                        value,
+                      },
+                      clientX,
+                      clientY,
+                    );
+                  }
+                : undefined
+            }
           />
         ) : data?.kind === "seriesChart" &&
           isSeriesVisualKind(visual.config.kind) ? (
@@ -603,6 +660,27 @@ export function VisualCard({
                 value,
               });
             }}
+            onCategoryContextMenu={
+              onDatumContextMenu
+                ? (value, clientX, clientY) => {
+                    if (
+                      !("dimension" in visual.config) ||
+                      !visual.config.dimension
+                    ) {
+                      return false;
+                    }
+                    return onDatumContextMenu(
+                      {
+                        sourceVisualId: visual.id,
+                        field: visual.config.dimension,
+                        value,
+                      },
+                      clientX,
+                      clientY,
+                    );
+                  }
+                : undefined
+            }
           />
         ) : data?.kind === "kpiCard" && visual.config.kind === "kpiCard" ? (
           <KpiCardVisual
@@ -644,6 +722,26 @@ export function VisualCard({
                   }
                 : undefined
             }
+            onPointContextMenu={
+              onDatumContextMenu &&
+              (visual.config.detail || visual.config.legend)
+                ? (value, clientX, clientY) => {
+                    if (visual.config.kind !== "scatter") return false;
+                    const filterField =
+                      visual.config.detail ?? visual.config.legend;
+                    if (!filterField) return false;
+                    return onDatumContextMenu(
+                      {
+                        sourceVisualId: visual.id,
+                        field: filterField,
+                        value,
+                      },
+                      clientX,
+                      clientY,
+                    );
+                  }
+                : undefined
+            }
           />
         ) : data?.kind === "matrix" && visual.config.kind === "matrix" ? (
           <MatrixVisual
@@ -671,6 +769,16 @@ export function VisualCard({
                 field,
                 value,
               })
+            }
+            onCellContextMenu={
+              onDatumContextMenu
+                ? (field, value, clientX, clientY) =>
+                    onDatumContextMenu(
+                      { sourceVisualId: visual.id, field, value },
+                      clientX,
+                      clientY,
+                    )
+                : undefined
             }
           />
         ) : null}

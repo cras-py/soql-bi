@@ -13,8 +13,8 @@ use crate::duckdb_loader::DuckDbType;
 use crate::join_planner::DatasetTableRef;
 use crate::measures::Measure;
 use crate::reporting::{
-    execute_visual_query_with_mode, CrossFilter, FiscalCalendar, Page, PageSlicer, TableQueryMode,
-    Visual, VisualData,
+    execute_visual_query_with_mode, CrossFilter, DrillThroughFilter, FiscalCalendar, Page,
+    PageSlicer, TableQueryMode, Visual, VisualData,
 };
 use crate::CoreError;
 
@@ -99,6 +99,7 @@ pub fn build_visual_export_table(
     measures: &[Measure],
     slicers: &[PageSlicer],
     filters: &[CrossFilter],
+    drill_through_filters: &[DrillThroughFilter],
     fiscal_calendar: &FiscalCalendar,
 ) -> Result<ExportTable, CoreError> {
     let data = execute_visual_query_with_mode(
@@ -109,6 +110,7 @@ pub fn build_visual_export_table(
         measures,
         slicers,
         filters,
+        drill_through_filters,
         fiscal_calendar,
         TableQueryMode::ExportCap {
             max_rows: MAX_EXPORT_ROWS,
@@ -618,6 +620,7 @@ pub fn export_page_to_xlsx(
     relationships: &[Relationship],
     measures: &[Measure],
     filters: &[CrossFilter],
+    drill_through_filters: &[DrillThroughFilter],
     fiscal_calendar: &FiscalCalendar,
     path: &Path,
 ) -> Result<ExportResult, CoreError> {
@@ -631,6 +634,7 @@ pub fn export_page_to_xlsx(
             measures,
             &page.slicers,
             filters,
+            drill_through_filters,
             fiscal_calendar,
             TableQueryMode::ExportCap {
                 max_rows: MAX_EXPORT_ROWS,

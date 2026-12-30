@@ -26,12 +26,13 @@ pub use slicer::{
 };
 pub use types::{
     Aggregation, CategoricalSlicerOption, ChartSeries, ChartSortBy, CrossFilter, DateGranularity,
-    FieldRef, FiscalCalendar, FiscalYearNaming, GridLayout, MatrixRow, MatrixValueSpec,
-    NumberFormat, Page, PageSlicer, Report, ScatterPoint, ScatterSeries, SlicerInput, SlicerMode,
-    SlicerOptions, SlicerSelection, SortDirection, TopNDirection, ValueField, Visual, VisualConfig,
-    VisualData, VisualFilter, VisualFilterCondition, VisualInput, VisualTableColumn,
-    DEFAULT_BAR_CHART_LIMIT, DEFAULT_MATRIX_COL_LIMIT, DEFAULT_MATRIX_ROW_LIMIT,
-    DEFAULT_SCATTER_LIMIT, DEFAULT_TABLE_PAGE_SIZE, MAX_TOP_N_COUNT,
+    DrillThroughFilter, DrillThroughFilterCondition, FieldRef, FiscalCalendar, FiscalYearNaming,
+    GridLayout, MatrixRow, MatrixValueSpec, NumberFormat, Page, PageSlicer, Report, ScatterPoint,
+    ScatterSeries, SlicerInput, SlicerMode, SlicerOptions, SlicerSelection, SortDirection,
+    TopNDirection, ValueField, Visual, VisualConfig, VisualData, VisualFilter,
+    VisualFilterCondition, VisualInput, VisualTableColumn, DEFAULT_BAR_CHART_LIMIT,
+    DEFAULT_MATRIX_COL_LIMIT, DEFAULT_MATRIX_ROW_LIMIT, DEFAULT_SCATTER_LIMIT,
+    DEFAULT_TABLE_PAGE_SIZE, MAX_TOP_N_COUNT,
 };
 
 use query::QueryContext;
@@ -57,6 +58,33 @@ pub fn execute_visual_query(
     fiscal_calendar: &FiscalCalendar,
     offset: usize,
 ) -> Result<VisualData, CoreError> {
+    execute_visual_query_with_drill_through(
+        conn,
+        visual,
+        datasets,
+        relationships,
+        measures,
+        slicers,
+        filters,
+        &[],
+        fiscal_calendar,
+        offset,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_visual_query_with_drill_through(
+    conn: &Connection,
+    visual: &Visual,
+    datasets: &HashMap<String, DatasetTableRef<'_>>,
+    relationships: &[Relationship],
+    measures: &[Measure],
+    slicers: &[PageSlicer],
+    filters: &[CrossFilter],
+    drill_through_filters: &[DrillThroughFilter],
+    fiscal_calendar: &FiscalCalendar,
+    offset: usize,
+) -> Result<VisualData, CoreError> {
     execute_visual_query_with_mode(
         conn,
         visual,
@@ -65,6 +93,7 @@ pub fn execute_visual_query(
         measures,
         slicers,
         filters,
+        drill_through_filters,
         fiscal_calendar,
         TableQueryMode::Paged { offset },
     )
@@ -81,13 +110,21 @@ pub(crate) fn execute_visual_query_with_mode(
     measures: &[Measure],
     slicers: &[PageSlicer],
     filters: &[CrossFilter],
+    drill_through_filters: &[DrillThroughFilter],
     fiscal_calendar: &FiscalCalendar,
     table_mode: TableQueryMode,
 ) -> Result<VisualData, CoreError> {
-    let mut combined_filters: Vec<FilterSpec> =
-        Vec::with_capacity(slicers.len() + filters.len() + visual.filters.len());
+    let mut combined_filters: Vec<FilterSpec> = Vec::with_capacity(
+        slicers.len() + filters.len() + drill_through_filters.len() + visual.filters.len(),
+    );
     for slicer in slicers {
         if let Some(spec) = FilterSpec::from_page_slicer(slicer) {
+            combined_filters.push(spec);
+        }
+    }
+    for dt in drill_through_filters {
+        if let Some(spec) = FilterSpec::from_drill_through_filter_with_calendar(dt, fiscal_calendar)
+        {
             combined_filters.push(spec);
         }
     }
@@ -481,5 +518,53 @@ pub fn compute_visual_schema_drift_warnings(
         }
     }
 
+    warnings
+}
+
+pub fn compute_page_drill_through_schema_drift_warnings(
+    reports: &[Report],
+    datasets: &HashMap<String, DatasetSummary>,
+) -> Vec<SchemaDriftWarning> {
+    let mut warnings = Vec::new();
+    for report in reports {
+        for page in &report.pages {
+            for field in &page.drill_through_fields {
+                match datasets.get(&field.dataset_id) {
+                    None => {
+                        warnings.push(SchemaDriftWarning {
+                            target_kind: BrokenReferenceKind::Page,
+                            target_id: page.id.clone(),
+                            dataset_id: field.dataset_id.clone(),
+                            dataset_name: field.dataset_id.clone(),
+                            missing_column: field.column.clone(),
+                            message: format!(
+                                "Drill-Through field on Page `{}` references missing Dataset `{}`",
+                                page.name, field.dataset_id
+                            ),
+                        });
+                    }
+                    Some(ds) => {
+                        let exists = ds
+                            .columns
+                            .iter()
+                            .any(|c| c.name.eq_ignore_ascii_case(&field.column));
+                        if !exists {
+                            warnings.push(SchemaDriftWarning {
+                                target_kind: BrokenReferenceKind::Page,
+                                target_id: page.id.clone(),
+                                dataset_id: ds.id.clone(),
+                                dataset_name: ds.name.clone(),
+                                missing_column: field.column.clone(),
+                                message: format!(
+                                    "Column `{}` used by Drill-Through on Page `{}` is missing on Dataset `{}` after refresh",
+                                    field.column, page.name, ds.name
+                                ),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
     warnings
 }

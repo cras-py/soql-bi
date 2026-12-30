@@ -3,6 +3,7 @@ import { CalculatedColumnBadge } from "./CalculatedColumnBadge";
 import { SlicerControl } from "./SlicerControl";
 import type {
   DatasetSummary,
+  DrillThroughFilter,
   FiscalCalendar,
   PageSlicer,
   SlicerInput,
@@ -23,6 +24,7 @@ interface PageSlicerBarProps {
   brokenSlicerIds: Set<string>;
   dataVersion: number;
   fiscalCalendar?: FiscalCalendar;
+  drillThroughFilters?: DrillThroughFilter[];
   onSaveSlicer: (slicer: SlicerInput) => Promise<void>;
   onDeleteSlicer: (slicerId: string) => Promise<void>;
   onClearPageSlicers: () => Promise<void>;
@@ -36,6 +38,7 @@ export function PageSlicerBar({
   brokenSlicerIds,
   dataVersion,
   fiscalCalendar,
+  drillThroughFilters = [],
   onSaveSlicer,
   onDeleteSlicer,
   onClearPageSlicers,
@@ -148,6 +151,7 @@ export function PageSlicerBar({
               fieldLabel={`${meta.datasetName}.${meta.columnName}`}
               fieldDuckDbType={meta.duckdbType ?? ""}
               fiscalCalendar={fiscalCalendar}
+              drillThroughFilters={drillThroughFilters}
               onSaveSlicer={onSaveSlicer}
               onDeleteSlicer={onDeleteSlicer}
             />

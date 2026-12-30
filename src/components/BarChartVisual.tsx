@@ -118,6 +118,11 @@ interface BarChartVisualProps {
   decimals?: number | null;
   activeSelection?: { value: string | null } | null;
   onBarClick?: (value: string | null) => void;
+  onBarContextMenu?: (
+    value: string | null,
+    clientX: number,
+    clientY: number,
+  ) => boolean;
 }
 
 export function BarChartVisual({
@@ -129,6 +134,7 @@ export function BarChartVisual({
   decimals = null,
   activeSelection = null,
   onBarClick,
+  onBarContextMenu,
 }: BarChartVisualProps) {
   const clickable = Boolean(onBarClick);
 
@@ -154,17 +160,31 @@ export function BarChartVisual({
     ],
   );
 
-  const containerRef = useECharts(option, (params) => {
-    if (!onBarClick) return;
+  const resolveCategory = (params: { name?: unknown; dataIndex?: unknown }) => {
     const cat =
       typeof params.name === "string" && params.name.length > 0
         ? params.name
         : typeof params.dataIndex === "number"
           ? categories[params.dataIndex]
           : undefined;
-    if (cat === undefined) return;
-    onBarClick(cat === "(Blank)" ? null : cat);
-  });
+    return cat === undefined ? undefined : cat === "(Blank)" ? null : cat;
+  };
+
+  const containerRef = useECharts(
+    option,
+    (params) => {
+      if (!onBarClick) return;
+      const val = resolveCategory(params);
+      if (val === undefined) return;
+      onBarClick(val);
+    },
+    (params, clientX, clientY) => {
+      if (!onBarContextMenu) return false;
+      const val = resolveCategory(params);
+      if (val === undefined) return false;
+      return onBarContextMenu(val, clientX, clientY);
+    },
+  );
 
   if (categories.length === 0) {
     return (

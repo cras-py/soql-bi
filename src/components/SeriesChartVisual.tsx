@@ -475,6 +475,11 @@ interface SeriesChartVisualProps {
   series: ChartSeries[];
   activeSelection?: { value: string | null } | null;
   onCategoryClick?: (value: string | null) => void;
+  onCategoryContextMenu?: (
+    value: string | null,
+    clientX: number,
+    clientY: number,
+  ) => boolean;
 }
 
 export function SeriesChartVisual({
@@ -487,6 +492,7 @@ export function SeriesChartVisual({
   series,
   activeSelection = null,
   onCategoryClick,
+  onCategoryContextMenu,
 }: SeriesChartVisualProps) {
   const isDistribution =
     visualKind === "pie" ||
@@ -521,8 +527,11 @@ export function SeriesChartVisual({
     ],
   );
 
-  const containerRef = useECharts(option, (params) => {
-    if (!onCategoryClick) return;
+  const resolveCategory = (params: {
+    data?: unknown;
+    name?: unknown;
+    dataIndex?: unknown;
+  }) => {
     const rawData = params.data as { categoryName?: string } | undefined;
     let cat: string | undefined;
     if (visualKind === "treemap") {
@@ -536,9 +545,24 @@ export function SeriesChartVisual({
     } else if (typeof params.dataIndex === "number") {
       cat = categories[params.dataIndex];
     }
-    if (cat === undefined) return;
-    onCategoryClick(cat === "(Blank)" ? null : cat);
-  });
+    return cat === undefined ? undefined : cat === "(Blank)" ? null : cat;
+  };
+
+  const containerRef = useECharts(
+    option,
+    (params) => {
+      if (!onCategoryClick) return;
+      const val = resolveCategory(params);
+      if (val === undefined) return;
+      onCategoryClick(val);
+    },
+    (params, clientX, clientY) => {
+      if (!onCategoryContextMenu) return false;
+      const val = resolveCategory(params);
+      if (val === undefined) return false;
+      return onCategoryContextMenu(val, clientX, clientY);
+    },
+  );
 
   if (categories.length === 0 || series.length === 0) {
     return (

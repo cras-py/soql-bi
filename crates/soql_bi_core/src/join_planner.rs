@@ -6,8 +6,8 @@ use crate::reporting::date_bucketing::{
     date_bucket_to_iso_range_with_calendar, is_iso_date_only, next_iso_day,
 };
 use crate::reporting::{
-    CrossFilter, FieldRef, FiscalCalendar, PageSlicer, SlicerSelection, VisualFilter,
-    VisualFilterCondition,
+    CrossFilter, DrillThroughFilter, DrillThroughFilterCondition, FieldRef, FiscalCalendar,
+    PageSlicer, SlicerSelection, VisualFilter, VisualFilterCondition,
 };
 use crate::{CoreError, DatasetColumn, DatasetSummary};
 
@@ -296,6 +296,73 @@ pub struct FilterSpec {
     pub predicate: FilterPredicate,
 }
 
+fn datum_to_predicate(
+    field: &FieldRef,
+    value: Option<&str>,
+    fiscal_calendar: &FiscalCalendar,
+) -> FilterPredicate {
+    match (&field.date_granularity, value) {
+        (Some(granularity), Some(bucket)) => {
+            if let Some((start, end)) =
+                date_bucket_to_iso_range_with_calendar(*granularity, bucket, fiscal_calendar)
+            {
+                FilterPredicate::DateRange {
+                    start: Some(start),
+                    end: Some(end),
+                }
+            } else {
+                FilterPredicate::Categorical {
+                    values: vec![bucket.to_string()],
+                    include_null: false,
+                    exclude: false,
+                }
+            }
+        }
+        (_, Some(v)) => FilterPredicate::Categorical {
+            values: vec![v.to_string()],
+            include_null: false,
+            exclude: false,
+        },
+        (_, None) => FilterPredicate::Categorical {
+            values: vec![],
+            include_null: true,
+            exclude: false,
+        },
+    }
+}
+
+fn slicer_selection_to_predicate(selection: &SlicerSelection) -> Option<FilterPredicate> {
+    if !selection.is_active() {
+        return None;
+    }
+    Some(match selection {
+        SlicerSelection::Categorical {
+            values,
+            include_null,
+        } => FilterPredicate::Categorical {
+            values: values.clone(),
+            include_null: *include_null,
+            exclude: false,
+        },
+        SlicerSelection::NumericRange { min, max } => FilterPredicate::NumericRange {
+            min: min.filter(|v| v.is_finite()),
+            max: max.filter(|v| v.is_finite()),
+        },
+        SlicerSelection::DateRange { start, end } => FilterPredicate::DateRange {
+            start: start
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            end: end
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+        },
+    })
+}
+
 impl FilterSpec {
     pub fn from_cross_filter(filter: &CrossFilter) -> Self {
         Self::from_cross_filter_with_calendar(filter, &FiscalCalendar::default())
@@ -305,34 +372,7 @@ impl FilterSpec {
         filter: &CrossFilter,
         fiscal_calendar: &FiscalCalendar,
     ) -> Self {
-        let predicate = match (&filter.field.date_granularity, &filter.value) {
-            (Some(granularity), Some(bucket)) => {
-                if let Some((start, end)) =
-                    date_bucket_to_iso_range_with_calendar(*granularity, bucket, fiscal_calendar)
-                {
-                    FilterPredicate::DateRange {
-                        start: Some(start),
-                        end: Some(end),
-                    }
-                } else {
-                    FilterPredicate::Categorical {
-                        values: vec![bucket.clone()],
-                        include_null: false,
-                        exclude: false,
-                    }
-                }
-            }
-            (_, Some(v)) => FilterPredicate::Categorical {
-                values: vec![v.clone()],
-                include_null: false,
-                exclude: false,
-            },
-            (_, None) => FilterPredicate::Categorical {
-                values: vec![],
-                include_null: true,
-                exclude: false,
-            },
-        };
+        let predicate = datum_to_predicate(&filter.field, filter.value.as_deref(), fiscal_calendar);
         Self {
             source_visual_id: filter.source_visual_id.clone(),
             source_slicer_id: String::new(),
@@ -341,37 +381,29 @@ impl FilterSpec {
         }
     }
 
+    pub fn from_drill_through_filter_with_calendar(
+        filter: &DrillThroughFilter,
+        fiscal_calendar: &FiscalCalendar,
+    ) -> Option<Self> {
+        let predicate = match &filter.condition {
+            DrillThroughFilterCondition::Datum { value } => {
+                datum_to_predicate(&filter.field, value.as_deref(), fiscal_calendar)
+            }
+            DrillThroughFilterCondition::Slicer { selection } => {
+                slicer_selection_to_predicate(selection)?
+            }
+        };
+        Some(Self {
+            source_visual_id: String::new(),
+            source_slicer_id: String::new(),
+            field: filter.field.clone(),
+            predicate,
+        })
+    }
+
     pub fn from_page_slicer(slicer: &PageSlicer) -> Option<Self> {
         let selection = slicer.selection.as_ref()?;
-        if !selection.is_active() {
-            return None;
-        }
-        let predicate = match selection {
-            SlicerSelection::Categorical {
-                values,
-                include_null,
-            } => FilterPredicate::Categorical {
-                values: values.clone(),
-                include_null: *include_null,
-                exclude: false,
-            },
-            SlicerSelection::NumericRange { min, max } => FilterPredicate::NumericRange {
-                min: min.filter(|v| v.is_finite()),
-                max: max.filter(|v| v.is_finite()),
-            },
-            SlicerSelection::DateRange { start, end } => FilterPredicate::DateRange {
-                start: start
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string),
-                end: end
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string),
-            },
-        };
+        let predicate = slicer_selection_to_predicate(selection)?;
         Some(Self {
             source_visual_id: String::new(),
             source_slicer_id: slicer.id.clone(),

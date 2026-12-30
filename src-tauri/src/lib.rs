@@ -8,8 +8,8 @@ use soql_bi_core::{
     fetch_refresh_batch, fetch_sobject_schema, write_page_pdf_base64, write_page_png_base64,
     write_report_pdf_base64, CalculatedColumnSaveResult, CalculatedColumnValidationResult,
     CrossFilter, DataModelSnapshot, DatasetPreview, DatasetSummary, DerivedTableSaveResult,
-    DiscoveredSfOrg, EngineHealth, ExportResult, FieldRef, FiscalCalendar, Measure,
-    MeasureValidationResult, NodePosition, OrgConnection, Page, PageSlicer,
+    DiscoveredSfOrg, DrillThroughFilter, EngineHealth, ExportResult, FieldRef, FiscalCalendar,
+    Measure, MeasureValidationResult, NodePosition, OrgConnection, Page, PageSlicer,
     PageSnapshotExportResult, QueryDefinition, QueryRequest, QuerySaveResult, RefreshAllOutcome,
     Relationship, RelationshipInput, Report, ReportHistoryState, ReportHistoryStep,
     ReportPdfExportResult, SObjectSchema, SObjectSummary, SaveCalculatedColumnInput,
@@ -502,6 +502,25 @@ fn delete_page(
 }
 
 #[tauri::command]
+fn update_page_drill_through(
+    state: State<'_, AppState>,
+    report_id: String,
+    page_id: String,
+    drill_through_fields: Vec<FieldRef>,
+    drill_through_keep_filters: bool,
+) -> Result<ReportHistoryStep, String> {
+    state
+        .lock_session()?
+        .update_page_drill_through(
+            &report_id,
+            &page_id,
+            drill_through_fields,
+            drill_through_keep_filters,
+        )
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 fn save_visual(
     state: State<'_, AppState>,
     report_id: String,
@@ -620,10 +639,19 @@ fn query_slicer_options(
     slicer_id: String,
     search: Option<String>,
     limit: Option<usize>,
+    drill_through_filters: Option<Vec<DrillThroughFilter>>,
 ) -> Result<SlicerOptions, String> {
+    let dt_filters = drill_through_filters.unwrap_or_default();
     state
         .lock_session()?
-        .query_slicer_options(&report_id, &page_id, &slicer_id, search.as_deref(), limit)
+        .query_slicer_options_with_drill_through(
+            &report_id,
+            &page_id,
+            &slicer_id,
+            search.as_deref(),
+            limit,
+            &dt_filters,
+        )
         .map_err(|err| err.to_string())
 }
 
@@ -648,12 +676,21 @@ fn query_visual(
     page_id: String,
     visual_id: String,
     filters: Option<Vec<CrossFilter>>,
+    drill_through_filters: Option<Vec<DrillThroughFilter>>,
     offset: usize,
 ) -> Result<VisualData, String> {
     let active_filters = filters.unwrap_or_default();
+    let dt_filters = drill_through_filters.unwrap_or_default();
     state
         .lock_session()?
-        .query_visual(&report_id, &page_id, &visual_id, &active_filters, offset)
+        .query_visual_with_drill_through(
+            &report_id,
+            &page_id,
+            &visual_id,
+            &active_filters,
+            &dt_filters,
+            offset,
+        )
         .map_err(|err| err.to_string())
 }
 
@@ -891,12 +928,21 @@ async fn export_visual_csv(
     page_id: String,
     visual_id: String,
     filters: Option<Vec<CrossFilter>>,
+    drill_through_filters: Option<Vec<DrillThroughFilter>>,
     path: String,
 ) -> Result<ExportResult, String> {
     let active_filters = filters.unwrap_or_default();
+    let dt_filters = drill_through_filters.unwrap_or_default();
     let target = PathBuf::from(path);
     run_blocking_session(&state, "export CSV", move |session| {
-        session.export_visual_csv(&report_id, &page_id, &visual_id, &active_filters, &target)
+        session.export_visual_csv_with_drill_through(
+            &report_id,
+            &page_id,
+            &visual_id,
+            &active_filters,
+            &dt_filters,
+            &target,
+        )
     })
     .await
 }
@@ -908,12 +954,21 @@ async fn export_visual_xlsx(
     page_id: String,
     visual_id: String,
     filters: Option<Vec<CrossFilter>>,
+    drill_through_filters: Option<Vec<DrillThroughFilter>>,
     path: String,
 ) -> Result<ExportResult, String> {
     let active_filters = filters.unwrap_or_default();
+    let dt_filters = drill_through_filters.unwrap_or_default();
     let target = PathBuf::from(path);
     run_blocking_session(&state, "export Excel", move |session| {
-        session.export_visual_xlsx(&report_id, &page_id, &visual_id, &active_filters, &target)
+        session.export_visual_xlsx_with_drill_through(
+            &report_id,
+            &page_id,
+            &visual_id,
+            &active_filters,
+            &dt_filters,
+            &target,
+        )
     })
     .await
 }
@@ -924,12 +979,20 @@ async fn export_page_xlsx(
     report_id: String,
     page_id: String,
     filters: Option<Vec<CrossFilter>>,
+    drill_through_filters: Option<Vec<DrillThroughFilter>>,
     path: String,
 ) -> Result<ExportResult, String> {
     let active_filters = filters.unwrap_or_default();
+    let dt_filters = drill_through_filters.unwrap_or_default();
     let target = PathBuf::from(path);
     run_blocking_session(&state, "export Page Excel", move |session| {
-        session.export_page_xlsx(&report_id, &page_id, &active_filters, &target)
+        session.export_page_xlsx_with_drill_through(
+            &report_id,
+            &page_id,
+            &active_filters,
+            &dt_filters,
+            &target,
+        )
     })
     .await
 }
@@ -1129,6 +1192,7 @@ pub fn run() {
             rename_page,
             reorder_pages,
             delete_page,
+            update_page_drill_through,
             save_visual,
             duplicate_visual,
             delete_visual,

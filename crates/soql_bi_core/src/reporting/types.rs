@@ -542,6 +542,10 @@ fn default_true() -> bool {
     true
 }
 
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 /// Exhaustive borrowed view over `VisualConfig`, collapsing the 6 cartesian variants and
 /// 4 distribution variants into single arms without changing the v1 enum struct-variant
 /// wire schema or needing `unreachable!()` catch-all arms.
@@ -1308,6 +1312,10 @@ pub struct Page {
     pub visuals: Vec<Visual>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slicers: Vec<PageSlicer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drill_through_fields: Vec<FieldRef>,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub drill_through_keep_filters: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1325,6 +1333,25 @@ pub struct CrossFilter {
     pub source_visual_id: String,
     pub field: FieldRef,
     pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DrillThroughFilterCondition {
+    #[serde(rename_all = "camelCase")]
+    Datum {
+        #[serde(default)]
+        value: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Slicer { selection: SlicerSelection },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrillThroughFilter {
+    pub field: FieldRef,
+    pub condition: DrillThroughFilterCondition,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

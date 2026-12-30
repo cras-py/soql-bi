@@ -1,12 +1,14 @@
 import type {
   CrossFilter,
   DatasetSummary,
+  DrillThroughFilter,
   MatrixValueSpec,
   Measure,
   PageSlicer,
   Visual,
   VisualData,
 } from "./ipc";
+import { formatDrillThroughFilterLabel } from "./drillThrough";
 import {
   formatSlicerSummary,
   isSlicerSelectionActive,
@@ -50,7 +52,7 @@ export interface VisualSnapshotSource {
 
 export interface SnapshotChip {
   label: string;
-  kind: "slicer" | "crossFilter";
+  kind: "slicer" | "crossFilter" | "drillThrough";
 }
 
 export interface SnapshotCardRect {
@@ -85,6 +87,7 @@ export interface ComposePageSnapshotInput {
   sources: Map<string, VisualSnapshotSource>;
   slicers: PageSlicer[];
   crossFilters: CrossFilter[];
+  drillThroughFilters?: DrillThroughFilter[];
   datasets: DatasetSummary[];
   measures?: Measure[];
   format: "png" | "jpeg";
@@ -116,8 +119,16 @@ export function buildSnapshotFilterChips(
   slicers: PageSlicer[],
   crossFilters: CrossFilter[],
   datasets: DatasetSummary[],
+  drillThroughFilters: DrillThroughFilter[] = [],
 ): SnapshotChip[] {
   const chips: SnapshotChip[] = [];
+
+  for (const dt of drillThroughFilters) {
+    chips.push({
+      kind: "drillThrough",
+      label: `Drill-Through: ${formatDrillThroughFilterLabel(dt, datasets)}`,
+    });
+  }
 
   for (const slicer of slicers) {
     if (!isSlicerSelectionActive(slicer.selection)) continue;
@@ -169,6 +180,7 @@ export function computePageSnapshotLayout(params: {
   visuals: Visual[];
   slicers: PageSlicer[];
   crossFilters: CrossFilter[];
+  drillThroughFilters?: DrillThroughFilter[];
   datasets: DatasetSummary[];
   exportedAt?: Date;
   pageNumber?: number;
@@ -181,6 +193,7 @@ export function computePageSnapshotLayout(params: {
     params.slicers,
     params.crossFilters,
     params.datasets,
+    params.drillThroughFilters ?? [],
   );
   const chipRows = countChipRows(chips, contentWidth);
   const headerHeight =
@@ -434,7 +447,13 @@ function renderHeader(
       }
       if (chipY + 20 > dividerY - 2) break;
       drawRoundedRect(ctx, chipX, chipY, chipW, 20, 10);
-      if (chip.kind === "slicer") {
+      if (chip.kind === "drillThrough") {
+        ctx.fillStyle = "rgba(245, 158, 11, 0.18)";
+        ctx.fill();
+        ctx.strokeStyle = "rgba(251, 191, 36, 0.55)";
+        ctx.stroke();
+        ctx.fillStyle = "#fde68a";
+      } else if (chip.kind === "slicer") {
         ctx.fillStyle = "rgba(16, 185, 129, 0.16)";
         ctx.fill();
         ctx.strokeStyle = "rgba(52, 211, 153, 0.45)";
@@ -1025,6 +1044,7 @@ export async function composePageSnapshot(
     visuals: input.visuals,
     slicers: input.slicers,
     crossFilters: input.crossFilters,
+    drillThroughFilters: input.drillThroughFilters,
     datasets: input.datasets,
     exportedAt: input.exportedAt,
     pageNumber: input.pageNumber,
