@@ -41,8 +41,8 @@ pub use reporting::{
     CategoricalSlicerOption, ChartSeries, ChartSortBy, CrossFilter, DateGranularity, FieldRef,
     FiscalCalendar, FiscalYearNaming, GridLayout, MatrixRow, MatrixValueSpec, NumberFormat, Page,
     PageSlicer, Report, ScatterPoint, ScatterSeries, SlicerInput, SlicerMode, SlicerOptions,
-    SlicerSelection, SortDirection, ValueField, Visual, VisualConfig, VisualData, VisualFilter,
-    VisualFilterCondition, VisualInput, VisualTableColumn,
+    SlicerSelection, SortDirection, TopNDirection, ValueField, Visual, VisualConfig, VisualData,
+    VisualFilter, VisualFilterCondition, VisualInput, VisualTableColumn, MAX_TOP_N_COUNT,
 };
 pub use sf_cli::{discover_sf_orgs, CliRunner, DiscoveredSfOrg, SystemSfCliRunner};
 pub use workbook::{

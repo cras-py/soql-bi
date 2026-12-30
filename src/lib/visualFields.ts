@@ -1148,6 +1148,10 @@ export function resolvedDateGranularityLabel(
     : null;
 }
 
+export const MAX_TOP_N_COUNT = 500;
+
+export type VisualFilterMode = SlicerMode | "topN";
+
 export function isVisualFilterActive(filter: VisualFilter): boolean {
   const c = filter.condition;
   switch (c.kind) {
@@ -1160,6 +1164,14 @@ export function isVisualFilterActive(filter: VisualFilter): boolean {
       );
     case "dateRange":
       return Boolean(c.start?.trim()) || Boolean(c.end?.trim());
+    case "topN":
+      return (
+        Number.isInteger(c.count) &&
+        c.count >= 1 &&
+        (isMeasureValueField(c.by) ||
+          (Boolean(c.by.field.datasetId.trim()) &&
+            Boolean(c.by.field.column.trim())))
+      );
   }
 }
 
@@ -1170,8 +1182,65 @@ export function countActiveVisualFilters(
   return filters.filter(isVisualFilterActive).length;
 }
 
+export function pickDefaultTopNByField(
+  datasets: DatasetSummary[],
+  measures: Measure[] = [],
+  preferredDatasetId?: string,
+): ValueField {
+  const preferredDs = preferredDatasetId
+    ? datasets.find((d) => d.id === preferredDatasetId)
+    : undefined;
+  const preferredNum = preferredDs?.columns.find((c) =>
+    isNumericDuckDbType(c.duckdbType),
+  );
+  if (preferredDs && preferredNum) {
+    return {
+      field: { datasetId: preferredDs.id, column: preferredNum.name },
+      aggregation: "sum",
+    };
+  }
+  for (const ds of datasets) {
+    const numCol = ds.columns.find((c) => isNumericDuckDbType(c.duckdbType));
+    if (numCol) {
+      return {
+        field: { datasetId: ds.id, column: numCol.name },
+        aggregation: "sum",
+      };
+    }
+  }
+  if (measures.length > 0) {
+    return createMeasureValueField(measures[0].id);
+  }
+  const fallbackDs =
+    preferredDs && preferredDs.columns.length > 0
+      ? preferredDs
+      : datasets.find((d) => d.columns.length > 0);
+  if (fallbackDs && fallbackDs.columns.length > 0) {
+    return {
+      field: { datasetId: fallbackDs.id, column: fallbackDs.columns[0].name },
+      aggregation: "count",
+    };
+  }
+  return { field: EMPTY_FIELD_REF, aggregation: "sum" };
+}
+
+export function hasDuplicateActiveTopNFilter(
+  filters: VisualFilter[],
+  candidateField: FieldRef,
+  excludeFilterId?: string,
+): boolean {
+  return filters.some(
+    (f) =>
+      f.id !== excludeFilterId &&
+      f.condition.kind === "topN" &&
+      isVisualFilterActive(f) &&
+      fieldRefMatchesWithGranularity(f.field, candidateField),
+  );
+}
+
 export function defaultVisualFilterConditionForMode(
-  mode: SlicerMode,
+  mode: VisualFilterMode,
+  defaultTopNBy?: ValueField,
 ): VisualFilterCondition {
   switch (mode) {
     case "categorical":
@@ -1180,10 +1249,21 @@ export function defaultVisualFilterConditionForMode(
       return { kind: "numericRange", min: null, max: null };
     case "dateRange":
       return { kind: "dateRange", start: null, end: null };
+    case "topN":
+      return {
+        kind: "topN",
+        direction: "top",
+        count: 10,
+        by: defaultTopNBy ?? { field: EMPTY_FIELD_REF, aggregation: "sum" },
+      };
   }
 }
 
-export function formatVisualFilterSummary(filter: VisualFilter): string {
+export function formatVisualFilterSummary(
+  filter: VisualFilter,
+  datasets?: DatasetSummary[],
+  measures?: Measure[],
+): string {
   const c = filter.condition;
   switch (c.kind) {
     case "categorical": {
@@ -1208,6 +1288,25 @@ export function formatVisualFilterSummary(filter: VisualFilter): string {
       if (start) return `From ${start}`;
       if (end) return `Through ${end}`;
       return "Any date (inactive)";
+    }
+    case "topN": {
+      if (!isVisualFilterActive(filter)) {
+        return "Top N (inactive)";
+      }
+      const dirLabel = c.direction === "bottom" ? "Bottom" : "Top";
+      const effectiveCount = Math.min(MAX_TOP_N_COUNT, c.count);
+      let byLabel: string;
+      if (isMeasureValueField(c.by)) {
+        const mid = c.by.measureId!.trim();
+        const found = measures?.find((m) => m.id === mid);
+        byLabel = found ? found.name : mid;
+      } else {
+        const colName = datasets
+          ? resolveFieldMeta(datasets, c.by.field).columnName
+          : c.by.field.column;
+        byLabel = `${c.by.aggregation.toUpperCase()}(${colName})`;
+      }
+      return `${dirLabel} ${effectiveCount} by ${byLabel}`;
     }
   }
 }

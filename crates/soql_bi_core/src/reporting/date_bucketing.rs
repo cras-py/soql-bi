@@ -4,8 +4,9 @@ use super::types::{DateGranularity, FiscalCalendar, FiscalYearNaming};
 
 /// Builds an ICU-free DuckDB SQL expression bucketing a `DATE` or `TIMESTAMPTZ` column into
 /// chronologically sortable calendar (`2026`, `2026-Q1`, `2026-03`, `2026-W12`, `2026-03-15`) or
-/// fiscal (`FY2027`, `FY2027-Q1`) labels. Returns `None` when `col_type` is not a date/timestamp type.
-pub(crate) fn sql_date_bucket_expr(
+/// fiscal (`FY2027`, `FY2027-Q1`) labels while preserving `NULL` for null input dates.
+/// Returns `None` when `col_type` is not a date/timestamp type.
+pub(crate) fn sql_date_bucket_raw_expr(
     qualified: &str,
     col_type: &DuckDbType,
     granularity: DateGranularity,
@@ -58,7 +59,19 @@ pub(crate) fn sql_date_bucket_expr(
         }
     };
 
-    Some(format!("COALESCE({bucket_expr}, '(Blank)')"))
+    Some(bucket_expr)
+}
+
+/// Builds an ICU-free DuckDB SQL expression bucketing a `DATE` or `TIMESTAMPTZ` column into
+/// chronologically sortable calendar or fiscal labels with `NULL` coalesced to `'(Blank)'`.
+pub(crate) fn sql_date_bucket_expr(
+    qualified: &str,
+    col_type: &DuckDbType,
+    granularity: DateGranularity,
+    fiscal_calendar: &FiscalCalendar,
+) -> Option<String> {
+    sql_date_bucket_raw_expr(qualified, col_type, granularity, fiscal_calendar)
+        .map(|raw| format!("COALESCE({raw}, '(Blank)')"))
 }
 
 pub(crate) fn is_iso_date_only(raw: &str) -> bool {

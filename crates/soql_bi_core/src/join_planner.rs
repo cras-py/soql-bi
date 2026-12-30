@@ -279,6 +279,13 @@ pub enum FilterPredicate {
         start: Option<String>,
         end: Option<String>,
     },
+    /// Union of inclusive ISO date ranges (used for date-bucketed Top-N Visual Filters).
+    DateRanges {
+        ranges: Vec<(String, String)>,
+        include_null: bool,
+    },
+    /// Unsatisfiable predicate emitted when a Top-N Visual Filter evaluates to zero qualifying keys.
+    MatchNone,
 }
 
 #[derive(Debug, Clone)]
@@ -403,6 +410,7 @@ impl FilterSpec {
                     .filter(|s| !s.is_empty())
                     .map(str::to_string),
             },
+            VisualFilterCondition::TopN { .. } => return None,
         };
         Some(Self {
             source_visual_id: String::new(),
@@ -532,61 +540,80 @@ pub fn build_filter_clause_from_specs(
             continue;
         }
 
+        if matches!(filter.predicate, FilterPredicate::MatchNone) {
+            root_predicates.push("1 = 0".to_string());
+            applied_count += 1;
+            applied_indices.push(filter_idx);
+            continue;
+        }
+
         // Special handling for `(Blank)` / `NULL` inclusion or non-blank value exclusion along a pure
         // forward `1 → many` chain so orphan child rows (whose parent key is NULL or unmatched) match
         // consistently with `LEFT JOIN`.
-        if let FilterPredicate::Categorical {
-            ref values,
-            include_null,
-            exclude,
-        } = filter.predicate
-        {
-            if hops.iter().all(|h| h.is_forward) {
-                if !exclude && include_null {
-                    if let Some(blank_pred) = build_forward_blank_predicate(
-                        filter.field.dataset_id.as_str(),
-                        filter_col,
-                        &hops,
-                        datasets,
-                    ) {
-                        if values.is_empty() {
-                            root_predicates.push(blank_pred);
-                            applied_count += 1;
-                            applied_indices.push(filter_idx);
-                            continue;
-                        } else if let Some((val_pred, mut val_params)) =
-                            build_forward_values_predicate(
-                                filter.field.dataset_id.as_str(),
-                                filter_col,
-                                values,
-                                &hops,
-                                datasets,
-                                false,
-                            )
-                        {
-                            root_predicates.push(format!("({val_pred} OR {blank_pred})"));
-                            root_params.append(&mut val_params);
-                            applied_count += 1;
-                            applied_indices.push(filter_idx);
-                            continue;
-                        }
+        if hops.iter().all(|h| h.is_forward) {
+            let forward_override = match &filter.predicate {
+                FilterPredicate::Categorical {
+                    values,
+                    include_null: true,
+                    exclude: false,
+                } => build_forward_nullable_match_predicate(
+                    filter.field.dataset_id.as_str(),
+                    filter_col,
+                    if values.is_empty() {
+                        None
+                    } else {
+                        Some(FilterPredicate::Categorical {
+                            values: values.clone(),
+                            include_null: false,
+                            exclude: false,
+                        })
                     }
-                } else if exclude && !include_null && !values.is_empty() {
-                    if let Some((excl_pred, mut excl_params)) = build_forward_values_predicate(
-                        filter.field.dataset_id.as_str(),
-                        filter_col,
-                        values,
-                        &hops,
-                        datasets,
-                        true,
-                    ) {
-                        root_predicates.push(excl_pred);
-                        root_params.append(&mut excl_params);
-                        applied_count += 1;
-                        applied_indices.push(filter_idx);
-                        continue;
+                    .as_ref(),
+                    &hops,
+                    datasets,
+                ),
+                FilterPredicate::Categorical {
+                    values,
+                    include_null: false,
+                    exclude: true,
+                } if !values.is_empty() => build_forward_match_predicate(
+                    filter.field.dataset_id.as_str(),
+                    filter_col,
+                    &FilterPredicate::Categorical {
+                        values: values.clone(),
+                        include_null: false,
+                        exclude: false,
+                    },
+                    &hops,
+                    datasets,
+                    true,
+                ),
+                FilterPredicate::DateRanges {
+                    ranges,
+                    include_null: true,
+                } => build_forward_nullable_match_predicate(
+                    filter.field.dataset_id.as_str(),
+                    filter_col,
+                    if ranges.is_empty() {
+                        None
+                    } else {
+                        Some(FilterPredicate::DateRanges {
+                            ranges: ranges.clone(),
+                            include_null: false,
+                        })
                     }
-                }
+                    .as_ref(),
+                    &hops,
+                    datasets,
+                ),
+                _ => None,
+            };
+            if let Some((pred, mut pred_params)) = forward_override {
+                root_predicates.push(pred);
+                root_params.append(&mut pred_params);
+                applied_count += 1;
+                applied_indices.push(filter_idx);
+                continue;
             }
         }
 
@@ -713,10 +740,34 @@ fn build_forward_blank_predicate(
     None
 }
 
-fn build_forward_values_predicate(
+fn build_forward_nullable_match_predicate(
     start_ds_id: &str,
     filter_col: &DatasetColumn,
-    values: &[String],
+    non_null_predicate: Option<&FilterPredicate>,
+    hops: &[PropagationHop<'_>],
+    datasets: &HashMap<String, DatasetTableRef<'_>>,
+) -> Option<(String, Vec<String>)> {
+    let blank_pred = build_forward_blank_predicate(start_ds_id, filter_col, hops, datasets)?;
+    match non_null_predicate {
+        None => Some((blank_pred, Vec::new())),
+        Some(pred) => {
+            let (match_pred, params) = build_forward_match_predicate(
+                start_ds_id,
+                filter_col,
+                pred,
+                hops,
+                datasets,
+                false,
+            )?;
+            Some((format!("({match_pred} OR {blank_pred})"), params))
+        }
+    }
+}
+
+fn build_forward_match_predicate(
+    start_ds_id: &str,
+    filter_col: &DatasetColumn,
+    non_null_predicate: &FilterPredicate,
     hops: &[PropagationHop<'_>],
     datasets: &HashMap<String, DatasetTableRef<'_>>,
     negate: bool,
@@ -738,15 +789,8 @@ fn build_forward_values_predicate(
         let subq = match current_subq {
             None => {
                 let col_ident = quote_ident(&filter_col.name);
-                let (pred_sql, mut bound) = build_predicate_sql(
-                    &col_ident,
-                    filter_col,
-                    &FilterPredicate::Categorical {
-                        values: values.to_vec(),
-                        include_null: false,
-                        exclude: false,
-                    },
-                )?;
+                let (pred_sql, mut bound) =
+                    build_predicate_sql(&col_ident, filter_col, non_null_predicate)?;
                 params.append(&mut bound);
                 format!(
                     "SELECT {src_key_ident} FROM {src_table} WHERE {src_key_ident} IS NOT NULL AND {pred_sql}"
@@ -936,63 +980,101 @@ fn build_predicate_sql(
             Some((sql, params))
         }
         FilterPredicate::DateRange { start, end } => {
-            let start_str = start.as_deref().map(str::trim).filter(|s| !s.is_empty());
-            let end_str = end.as_deref().map(str::trim).filter(|s| !s.is_empty());
-            if start_str.is_none() && end_str.is_none() {
+            build_date_range_sql(col_expr, &col_type, start.as_deref(), end.as_deref())
+        }
+        FilterPredicate::DateRanges {
+            ranges,
+            include_null,
+        } => {
+            if ranges.is_empty() && !include_null {
                 return None;
             }
-            let mut clauses = Vec::new();
-            let mut params = Vec::new();
-
-            let push_bound = |clauses: &mut Vec<String>,
-                              params: &mut Vec<String>,
-                              is_start: bool,
-                              val: &str| {
-                let op = if is_start { ">=" } else { "<=" };
-                match col_type {
-                    DuckDbType::Date => {
-                        clauses.push(format!("{col_expr} {op} TRY_CAST(? AS DATE)"));
-                        params.push(val.to_string());
-                    }
-                    DuckDbType::TimestampTz => {
-                        if is_iso_date_only(val) {
-                            if is_start {
-                                clauses.push(format!("{col_expr} >= TRY_CAST(? AS TIMESTAMPTZ)"));
-                                params.push(format!("{val}T00:00:00Z"));
-                            } else if let Some(next_day) = next_iso_day(val) {
-                                clauses.push(format!("{col_expr} < TRY_CAST(? AS TIMESTAMPTZ)"));
-                                params.push(format!("{next_day}T00:00:00Z"));
-                            } else {
-                                clauses.push(format!("{col_expr} <= TRY_CAST(? AS TIMESTAMPTZ)"));
-                                params.push(format!("{val}T23:59:59.999999Z"));
-                            }
-                        } else {
-                            clauses.push(format!("{col_expr} {op} TRY_CAST(? AS TIMESTAMPTZ)"));
-                            params.push(val.to_string());
-                        }
-                    }
-                    _ => {
-                        clauses.push(format!("CAST({col_expr} AS VARCHAR) {op} ?"));
-                        params.push(val.to_string());
-                    }
+            let mut branches = Vec::with_capacity(ranges.len() + usize::from(*include_null));
+            let mut params = Vec::with_capacity(ranges.len() * 2);
+            for (start, end) in ranges {
+                if let Some((sql, mut bound)) =
+                    build_date_range_sql(col_expr, &col_type, Some(start), Some(end))
+                {
+                    branches.push(sql);
+                    params.append(&mut bound);
                 }
-            };
-
-            if let Some(s) = start_str {
-                push_bound(&mut clauses, &mut params, true, s);
             }
-            if let Some(e) = end_str {
-                push_bound(&mut clauses, &mut params, false, e);
+            if *include_null {
+                branches.push(format!("{col_expr} IS NULL"));
             }
-
-            let sql = if clauses.len() == 1 {
-                clauses.remove(0)
+            if branches.is_empty() {
+                return None;
+            }
+            let sql = if branches.len() == 1 {
+                branches.remove(0)
             } else {
-                format!("({})", clauses.join(" AND "))
+                format!("({})", branches.join(" OR "))
             };
             Some((sql, params))
         }
+        FilterPredicate::MatchNone => Some(("1 = 0".to_string(), Vec::new())),
     }
+}
+
+fn build_date_range_sql(
+    col_expr: &str,
+    col_type: &DuckDbType,
+    start: Option<&str>,
+    end: Option<&str>,
+) -> Option<(String, Vec<String>)> {
+    let start_str = start.map(str::trim).filter(|s| !s.is_empty());
+    let end_str = end.map(str::trim).filter(|s| !s.is_empty());
+    if start_str.is_none() && end_str.is_none() {
+        return None;
+    }
+    let mut clauses = Vec::new();
+    let mut params = Vec::new();
+
+    let push_bound =
+        |clauses: &mut Vec<String>, params: &mut Vec<String>, is_start: bool, val: &str| {
+            let op = if is_start { ">=" } else { "<=" };
+            match col_type {
+                DuckDbType::Date => {
+                    clauses.push(format!("{col_expr} {op} TRY_CAST(? AS DATE)"));
+                    params.push(val.to_string());
+                }
+                DuckDbType::TimestampTz => {
+                    if is_iso_date_only(val) {
+                        if is_start {
+                            clauses.push(format!("{col_expr} >= TRY_CAST(? AS TIMESTAMPTZ)"));
+                            params.push(format!("{val}T00:00:00Z"));
+                        } else if let Some(next_day) = next_iso_day(val) {
+                            clauses.push(format!("{col_expr} < TRY_CAST(? AS TIMESTAMPTZ)"));
+                            params.push(format!("{next_day}T00:00:00Z"));
+                        } else {
+                            clauses.push(format!("{col_expr} <= TRY_CAST(? AS TIMESTAMPTZ)"));
+                            params.push(format!("{val}T23:59:59.999999Z"));
+                        }
+                    } else {
+                        clauses.push(format!("{col_expr} {op} TRY_CAST(? AS TIMESTAMPTZ)"));
+                        params.push(val.to_string());
+                    }
+                }
+                _ => {
+                    clauses.push(format!("CAST({col_expr} AS VARCHAR) {op} ?"));
+                    params.push(val.to_string());
+                }
+            }
+        };
+
+    if let Some(s) = start_str {
+        push_bound(&mut clauses, &mut params, true, s);
+    }
+    if let Some(e) = end_str {
+        push_bound(&mut clauses, &mut params, false, e);
+    }
+
+    let sql = if clauses.len() == 1 {
+        clauses.remove(0)
+    } else {
+        format!("({})", clauses.join(" AND "))
+    };
+    Some((sql, params))
 }
 
 fn find_filter_propagation_path<'a>(

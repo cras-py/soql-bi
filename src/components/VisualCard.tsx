@@ -11,16 +11,21 @@ import { TableVisual } from "./TableVisual";
 import {
   queryVisual,
   type CrossFilter,
+  type DatasetSummary,
   type FieldRef,
   type GridLayout,
+  type Measure,
   type Visual,
   type VisualData,
 } from "../lib/ipc";
 import {
+  dateGranularityLabel,
   formatVisualFilterSummary,
   getVisualKindMeta,
   isCrossFilterValidForVisual,
   isVisualFilterActive,
+  resolvedDateGranularityLabel,
+  resolveFieldMeta,
 } from "../lib/visualFields";
 import type { VisualSnapshotSource } from "../lib/pageSnapshotCompositor";
 import { captureEChartsDataUrl } from "../lib/useECharts";
@@ -32,6 +37,8 @@ interface VisualCardProps {
   index: number;
   totalCount: number;
   selected: boolean;
+  datasets?: DatasetSummary[];
+  measures?: Measure[];
   dataVersion: number;
   pageFilters: CrossFilter[];
   pageSlicersKey?: string;
@@ -101,6 +108,8 @@ export function VisualCard({
   index,
   totalCount,
   selected,
+  datasets,
+  measures,
   dataVersion,
   pageFilters,
   pageSlicersKey = "",
@@ -370,7 +379,18 @@ export function VisualCard({
           {activeVisualFilterCount > 0 && (
             <span
               title={activeVisualFilters
-                .map((f) => `${f.field.column}: ${formatVisualFilterSummary(f)}`)
+                .map((f) => {
+                  const gran = datasets
+                    ? resolvedDateGranularityLabel(
+                        resolveFieldMeta(datasets, f.field),
+                        f.field,
+                      )
+                    : dateGranularityLabel(f.field.dateGranularity);
+                  const colLabel = gran
+                    ? `${f.field.column} (${gran})`
+                    : f.field.column;
+                  return `${colLabel}: ${formatVisualFilterSummary(f, datasets, measures)}`;
+                })
                 .join("; ")}
               className="shrink-0 rounded-full bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-medium text-violet-200"
             >

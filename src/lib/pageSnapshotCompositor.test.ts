@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type {
   CrossFilter,
   DatasetSummary,
+  Measure,
   PageSlicer,
   Visual,
   VisualData,
@@ -10,6 +11,7 @@ import {
   buildSnapshotFilterChips,
   composePageSnapshot,
   computePageSnapshotLayout,
+  formatSnapshotCardFilterBadge,
   PAGE_SNAPSHOT_WIDTH,
   type VisualSnapshotSource,
 } from "./pageSnapshotCompositor";
@@ -421,5 +423,127 @@ describe("pageSnapshotCompositor", () => {
     expect(fake.fillTextCalls).toContain("Appendix");
     expect(fake.fillTextCalls).toContain("Page 2 of 3 · Exported 2026-03-10 14:30");
     expect(fake.fillTextCalls).toContain("No Visuals on this Page");
+  });
+
+  it("formats and renders Top-N and Bottom-N Visual Filter badges in Page snapshot card headers", async () => {
+    const winRate: Measure = {
+      id: "m-win",
+      name: "Win Rate",
+      datasetId: "ds-opp",
+      expression: 'SUM("Amount")',
+      numberFormat: "percent",
+      decimals: 1,
+    };
+
+    const topNVisual: Visual = {
+      id: "v-top5",
+      title: "Top Stages",
+      layout: { colSpan: 6, rowSpan: 1 },
+      config: {
+        kind: "kpiCard",
+        valueField: { datasetId: "ds-opp", column: "Amount" },
+        measureId: null,
+        aggregation: "sum",
+        format: "currency",
+        decimals: 0,
+        prefix: null,
+        suffix: null,
+      },
+      filters: [
+        {
+          id: "vf-top",
+          field: { datasetId: "ds-opp", column: "StageName" },
+          condition: {
+            kind: "topN",
+            direction: "top",
+            count: 5,
+            by: {
+              field: { datasetId: "ds-opp", column: "Amount" },
+              aggregation: "sum",
+            },
+          },
+        },
+      ],
+    };
+
+    const bottomNCombinedVisual: Visual = {
+      ...topNVisual,
+      id: "v-bottom3",
+      title: "Bottom 3 by Win Rate",
+      filters: [
+        {
+          id: "vf-bottom",
+          field: { datasetId: "ds-opp", column: "StageName" },
+          condition: {
+            kind: "topN",
+            direction: "bottom",
+            count: 3,
+            by: {
+              field: { datasetId: "", column: "" },
+              aggregation: "sum",
+              measureId: "m-win",
+            },
+          },
+        },
+        {
+          id: "vf-cat",
+          field: { datasetId: "ds-opp", column: "StageName" },
+          condition: {
+            kind: "categorical",
+            values: ["Closed Lost"],
+            includeNull: false,
+            exclude: true,
+          },
+        },
+      ],
+    };
+
+    expect(formatSnapshotCardFilterBadge(topNVisual, DATASETS, [winRate])).toBe(
+      "Top 5 by SUM(Amount)",
+    );
+    expect(
+      formatSnapshotCardFilterBadge(bottomNCombinedVisual, DATASETS, [winRate]),
+    ).toBe("Bottom 3 · +1 filter");
+
+    const sources = new Map<string, VisualSnapshotSource>([
+      [
+        topNVisual.id,
+        {
+          visual: topNVisual,
+          data: {
+            kind: "kpiCard",
+            valueLabel: "SUM(Amount)",
+            value: 50000,
+            recordCount: 5,
+            format: "currency",
+            decimals: 0,
+            prefix: null,
+            suffix: null,
+          },
+          getChartDataUrl: () => null,
+        },
+      ],
+    ]);
+
+    const fake = makeFakeCanvas();
+    await composePageSnapshot({
+      reportName: "Sales Report",
+      pageName: "Rankings",
+      visuals: [topNVisual],
+      sources,
+      slicers: [],
+      crossFilters: [],
+      datasets: DATASETS,
+      measures: [winRate],
+      format: "png",
+      exportedAt: new Date(2026, 2, 10, 14, 30),
+      createCanvas: (w, h) => {
+        fake.canvas.width = w;
+        fake.canvas.height = h;
+        return fake.canvas;
+      },
+    });
+
+    expect(fake.fillTextCalls).toContain("Top 5 by SUM(Amount)");
   });
 });

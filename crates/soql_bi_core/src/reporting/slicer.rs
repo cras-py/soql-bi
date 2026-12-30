@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use duckdb::{params_from_iter, Connection};
 
@@ -12,8 +12,9 @@ use crate::{CoreError, DatasetSummary};
 
 use super::query::sanitize_opt_f64;
 use super::types::{
-    CategoricalSlicerOption, FieldRef, PageSlicer, Report, SlicerInput, SlicerMode, SlicerOptions,
-    SlicerSelection, VisualFilter, VisualFilterCondition,
+    CategoricalSlicerOption, DateGranularity, FieldRef, PageSlicer, Report, SlicerInput,
+    SlicerMode, SlicerOptions, SlicerSelection, ValueField, VisualFilter, VisualFilterCondition,
+    MAX_TOP_N_COUNT,
 };
 
 pub const DEFAULT_SLICER_OPTIONS_LIMIT: usize = 200;
@@ -205,6 +206,7 @@ pub fn validate_and_normalize_visual_filters(
     filters: Vec<VisualFilter>,
 ) -> Result<Vec<VisualFilter>, CoreError> {
     let mut normalized = Vec::with_capacity(filters.len());
+    let mut seen_top_n_targets: HashSet<(String, String, Option<DateGranularity>)> = HashSet::new();
     for mut filter in filters {
         if !filter.field.is_non_empty() {
             return Err(CoreError::InvalidVisual(
@@ -243,6 +245,41 @@ pub fn validate_and_normalize_visual_filters(
                 VisualFilterCondition::DateRange {
                     start: clean_start,
                     end: clean_end,
+                }
+            }
+            VisualFilterCondition::TopN {
+                direction,
+                count,
+                mut by,
+            } => {
+                if count == 0 || count > MAX_TOP_N_COUNT {
+                    return Err(CoreError::InvalidVisual(format!(
+                        "Top-N Visual Filter count must be between 1 and {MAX_TOP_N_COUNT}, got {count}"
+                    )));
+                }
+                by = if let Some(mid) = by.measure_id_str() {
+                    ValueField::new_measure(mid)
+                } else {
+                    by.measure_id = None;
+                    by
+                };
+                if by.is_non_empty() {
+                    let target_key = (
+                        filter.field.dataset_id.clone(),
+                        filter.field.column.to_ascii_lowercase(),
+                        filter.field.date_granularity,
+                    );
+                    if !seen_top_n_targets.insert(target_key) {
+                        return Err(CoreError::InvalidVisual(format!(
+                            "Duplicate active Top-N Visual Filter targeting `{}` on the same Visual",
+                            filter.field.column
+                        )));
+                    }
+                }
+                VisualFilterCondition::TopN {
+                    direction,
+                    count,
+                    by,
                 }
             }
         };

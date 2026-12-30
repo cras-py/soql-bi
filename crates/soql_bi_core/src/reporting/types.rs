@@ -8,6 +8,7 @@ pub const DEFAULT_BAR_CHART_LIMIT: usize = 25;
 pub const DEFAULT_SCATTER_LIMIT: usize = 200;
 pub const DEFAULT_MATRIX_ROW_LIMIT: usize = 100;
 pub const DEFAULT_MATRIX_COL_LIMIT: usize = 25;
+pub const MAX_TOP_N_COUNT: usize = 500;
 pub(super) const MAX_LEGEND_SERIES: usize = 25;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -846,6 +847,64 @@ impl VisualConfig {
         }
     }
 
+    pub fn has_minimal_bindings(&self) -> bool {
+        match self.as_view() {
+            VisualConfigView::Table { columns, .. } => columns.iter().any(FieldRef::is_non_empty),
+            VisualConfigView::BarChart {
+                dimension,
+                value_field,
+                measure_id,
+                ..
+            }
+            | VisualConfigView::Distribution {
+                dimension,
+                value_field,
+                measure_id,
+                ..
+            } => {
+                dimension.is_some_and(FieldRef::is_non_empty)
+                    && (measure_id.is_some() || value_field.is_some_and(FieldRef::is_non_empty))
+            }
+            VisualConfigView::Cartesian {
+                dimension, values, ..
+            } => {
+                dimension.is_some_and(FieldRef::is_non_empty)
+                    && values.iter().any(ValueField::is_non_empty)
+            }
+            VisualConfigView::Combo {
+                dimension,
+                column_values,
+                line_values,
+                ..
+            } => {
+                dimension.is_some_and(FieldRef::is_non_empty)
+                    && (column_values.iter().any(ValueField::is_non_empty)
+                        || line_values.iter().any(ValueField::is_non_empty))
+            }
+            VisualConfigView::KpiCard {
+                value_field,
+                measure_id,
+                ..
+            } => measure_id.is_some() || value_field.is_some_and(FieldRef::is_non_empty),
+            VisualConfigView::Scatter {
+                x_field, y_field, ..
+            } => {
+                x_field.is_some_and(ValueField::is_non_empty)
+                    && y_field.is_some_and(ValueField::is_non_empty)
+            }
+            VisualConfigView::Matrix {
+                rows,
+                columns,
+                values,
+                ..
+            } => {
+                (rows.iter().any(FieldRef::is_non_empty)
+                    || columns.iter().any(FieldRef::is_non_empty))
+                    && values.iter().any(ValueField::is_non_empty)
+            }
+        }
+    }
+
     pub fn referenced_fields(&self) -> Vec<&FieldRef> {
         let mut refs: Vec<&FieldRef> = Vec::new();
         fn push_unique<'a>(refs: &mut Vec<&'a FieldRef>, field: &'a FieldRef) {
@@ -1026,6 +1085,23 @@ impl VisualConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TopNDirection {
+    #[default]
+    Top,
+    Bottom,
+}
+
+impl TopNDirection {
+    pub fn sql_order_keyword(self) -> &'static str {
+        match self {
+            Self::Top => "DESC",
+            Self::Bottom => "ASC",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum VisualFilterCondition {
@@ -1054,6 +1130,13 @@ pub enum VisualFilterCondition {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         end: Option<String>,
     },
+    #[serde(rename_all = "camelCase")]
+    TopN {
+        #[serde(default)]
+        direction: TopNDirection,
+        count: usize,
+        by: ValueField,
+    },
 }
 
 impl VisualFilterCondition {
@@ -1071,6 +1154,7 @@ impl VisualFilterCondition {
                 start.as_deref().is_some_and(|s| !s.trim().is_empty())
                     || end.as_deref().is_some_and(|s| !s.trim().is_empty())
             }
+            Self::TopN { count, by, .. } => *count >= 1 && by.is_non_empty(),
         }
     }
 }

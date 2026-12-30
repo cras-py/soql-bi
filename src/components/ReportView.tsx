@@ -800,6 +800,7 @@ export function ReportView({
         slicers: slicersSnapshot,
         crossFilters: filtersSnapshot,
         datasets,
+        measures,
         format: format === "png" ? "png" : "jpeg",
       });
 
@@ -957,6 +958,7 @@ export function ReportView({
           slicers: pageSlicers,
           crossFilters: validPageFilters,
           datasets,
+          measures,
           format: "jpeg",
           exportedAt,
           pageNumber: pageIdx + 1,
@@ -1446,6 +1448,8 @@ export function ReportView({
                       index={idx}
                       totalCount={activePage.visuals.length}
                       selected={visual.id === selectedVisual?.id}
+                      datasets={datasets}
+                      measures={measures}
                       dataVersion={dataVersion}
                       pageFilters={activePageFilters}
                       pageSlicersKey={activePageSlicersKey}

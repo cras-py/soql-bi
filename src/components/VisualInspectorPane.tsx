@@ -184,6 +184,8 @@ export function VisualInspectorPane({
             visualId={visual.id}
             filters={visual.filters ?? []}
             datasets={datasets}
+            measures={measures}
+            brokenMeasureIds={brokenMeasureIds}
             dataVersion={dataVersion}
             fiscalCalendar={fiscalCalendar}
             onChange={(filters) => onUpdateVisual({ filters })}

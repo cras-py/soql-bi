@@ -6,6 +6,7 @@ mod scatter;
 mod series;
 mod slicer;
 mod table;
+mod top_n;
 mod types;
 
 use std::collections::{HashMap, HashSet};
@@ -27,10 +28,10 @@ pub use types::{
     Aggregation, CategoricalSlicerOption, ChartSeries, ChartSortBy, CrossFilter, DateGranularity,
     FieldRef, FiscalCalendar, FiscalYearNaming, GridLayout, MatrixRow, MatrixValueSpec,
     NumberFormat, Page, PageSlicer, Report, ScatterPoint, ScatterSeries, SlicerInput, SlicerMode,
-    SlicerOptions, SlicerSelection, SortDirection, ValueField, Visual, VisualConfig, VisualData,
-    VisualFilter, VisualFilterCondition, VisualInput, VisualTableColumn, DEFAULT_BAR_CHART_LIMIT,
-    DEFAULT_MATRIX_COL_LIMIT, DEFAULT_MATRIX_ROW_LIMIT, DEFAULT_SCATTER_LIMIT,
-    DEFAULT_TABLE_PAGE_SIZE,
+    SlicerOptions, SlicerSelection, SortDirection, TopNDirection, ValueField, Visual, VisualConfig,
+    VisualData, VisualFilter, VisualFilterCondition, VisualInput, VisualTableColumn,
+    DEFAULT_BAR_CHART_LIMIT, DEFAULT_MATRIX_COL_LIMIT, DEFAULT_MATRIX_ROW_LIMIT,
+    DEFAULT_SCATTER_LIMIT, DEFAULT_TABLE_PAGE_SIZE, MAX_TOP_N_COUNT,
 };
 
 use query::QueryContext;
@@ -96,10 +97,36 @@ pub(crate) fn execute_visual_query_with_mode(
             fiscal_calendar,
         ));
     }
+    let mut top_n_filters: Vec<&VisualFilter> = Vec::new();
     for vf in &visual.filters {
-        if let Some(spec) = FilterSpec::from_visual_filter(vf) {
+        if matches!(vf.condition, VisualFilterCondition::TopN { .. }) {
+            if vf.is_active() {
+                top_n_filters.push(vf);
+            }
+        } else if let Some(spec) = FilterSpec::from_visual_filter(vf) {
             combined_filters.push(spec);
         }
+    }
+
+    // Evaluate active Top-N / Bottom-N Visual Filters after Page Slicers, sibling CrossFilters,
+    // and row-level Visual Filters so each rule ranks over the narrowed data and combines via AND.
+    if !top_n_filters.is_empty() && visual.config.has_minimal_bindings() {
+        let base_ctx = QueryContext {
+            conn,
+            visual_id: &visual.id,
+            datasets,
+            relationships,
+            measures,
+            filters: &combined_filters,
+            fiscal_calendar,
+        };
+        let mut resolved_top_n: Vec<FilterSpec> = Vec::with_capacity(top_n_filters.len());
+        for vf in top_n_filters {
+            if let Some(spec) = top_n::resolve_top_n_filter(&base_ctx, vf)? {
+                resolved_top_n.push(spec);
+            }
+        }
+        combined_filters.extend(resolved_top_n);
     }
 
     let ctx = QueryContext {
@@ -309,12 +336,27 @@ pub fn compute_visual_schema_drift_warnings(
         for page in &report.pages {
             for visual in &page.visuals {
                 let mut warned_missing_datasets: HashSet<&str> = HashSet::new();
+                let mut warned_filter_missing_cols: HashSet<(&str, String)> = HashSet::new();
+                let mut top_n_by_fields: Vec<&FieldRef> = Vec::new();
+                let mut top_n_measure_ids: Vec<&str> = Vec::new();
+                for vf in &visual.filters {
+                    if let VisualFilterCondition::TopN { by, .. } = &vf.condition {
+                        if let Some(mid) = by.measure_id_str() {
+                            if !top_n_measure_ids.contains(&mid) {
+                                top_n_measure_ids.push(mid);
+                            }
+                        } else if by.field.is_non_empty() {
+                            top_n_by_fields.push(&by.field);
+                        }
+                    }
+                }
                 let visual_fields = visual
                     .config
                     .referenced_fields()
                     .into_iter()
                     .map(|field| (field, false))
-                    .chain(visual.filters.iter().map(|vf| (&vf.field, true)));
+                    .chain(visual.filters.iter().map(|vf| (&vf.field, true)))
+                    .chain(top_n_by_fields.into_iter().map(|field| (field, true)));
 
                 for (field, is_visual_filter) in visual_fields {
                     match datasets.get(&field.dataset_id) {
@@ -347,6 +389,12 @@ pub fn compute_visual_schema_drift_warnings(
                                 .iter()
                                 .any(|c| c.name.eq_ignore_ascii_case(&field.column));
                             if !exists {
+                                if is_visual_filter
+                                    && !warned_filter_missing_cols
+                                        .insert((ds.id.as_str(), field.column.to_ascii_lowercase()))
+                                {
+                                    continue;
+                                }
                                 let message = if is_visual_filter {
                                     format!(
                                         "Column `{}` used by Visual Filter on Visual `{}` is missing on Dataset `{}` after refresh",
@@ -371,19 +419,34 @@ pub fn compute_visual_schema_drift_warnings(
                     }
                 }
 
-                for measure_id in visual.config.referenced_measure_ids() {
+                let measure_refs = visual
+                    .config
+                    .referenced_measure_ids()
+                    .into_iter()
+                    .map(|mid| (mid, false))
+                    .chain(top_n_measure_ids.into_iter().map(|mid| (mid, true)));
+
+                for (measure_id, is_visual_filter) in measure_refs {
                     match measure_by_id.get(measure_id) {
                         None => {
+                            let message = if is_visual_filter {
+                                format!(
+                                    "Visual Filter on Visual `{}` references missing Measure `{measure_id}`",
+                                    visual.title
+                                )
+                            } else {
+                                format!(
+                                    "Visual `{}` references missing Measure `{measure_id}`",
+                                    visual.title
+                                )
+                            };
                             warnings.push(SchemaDriftWarning {
                                 target_kind: BrokenReferenceKind::Visual,
                                 target_id: visual.id.clone(),
                                 dataset_id: String::new(),
                                 dataset_name: String::new(),
                                 missing_column: String::new(),
-                                message: format!(
-                                    "Visual `{}` references missing Measure `{measure_id}`",
-                                    visual.title
-                                ),
+                                message,
                             });
                         }
                         Some(measure) if broken_measure_ids.contains(measure.id.as_str()) => {
@@ -391,16 +454,24 @@ pub fn compute_visual_schema_drift_warnings(
                                 .get(&measure.dataset_id)
                                 .map(|d| d.name.clone())
                                 .unwrap_or_else(|| measure.dataset_id.clone());
+                            let message = if is_visual_filter {
+                                format!(
+                                    "Visual Filter on Visual `{}` references broken Measure `{}`",
+                                    visual.title, measure.name
+                                )
+                            } else {
+                                format!(
+                                    "Visual `{}` references broken Measure `{}`",
+                                    visual.title, measure.name
+                                )
+                            };
                             warnings.push(SchemaDriftWarning {
                                 target_kind: BrokenReferenceKind::Visual,
                                 target_id: visual.id.clone(),
                                 dataset_id: measure.dataset_id.clone(),
                                 dataset_name: ds_name,
                                 missing_column: String::new(),
-                                message: format!(
-                                    "Visual `{}` references broken Measure `{}`",
-                                    visual.title, measure.name
-                                ),
+                                message,
                             });
                         }
                         Some(_) => {}

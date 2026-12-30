@@ -1,17 +1,28 @@
 import { describe, expect, it } from "vitest";
-import type { DatasetSummary, Measure, Visual, VisualConfig } from "./ipc";
+import type {
+  DatasetSummary,
+  Measure,
+  Visual,
+  VisualConfig,
+  VisualFilter,
+} from "./ipc";
 import {
   assignFieldToVisualWell,
   assignMeasureToVisualWell,
   convertVisualKind,
+  countActiveVisualFilters,
   createDefaultVisualConfig,
   dateGranularityLabel,
   fieldRefMatches,
   fieldRefMatchesWithGranularity,
   formatMeasureNumber,
+  formatVisualFilterSummary,
   GALLERY_VISUAL_KINDS,
+  hasDuplicateActiveTopNFilter,
   isCrossFilterValidForVisual,
   isDateDuckDbType,
+  isVisualFilterActive,
+  pickDefaultTopNByField,
   withDateGranularity,
 } from "./visualFields";
 
@@ -437,5 +448,101 @@ describe("visualFields conversions and bindings", () => {
     expect(isCrossFilterValidForVisual(cfg, quarter)).toBe(true);
     expect(isCrossFilterValidForVisual(cfg, month)).toBe(false);
     expect(isCrossFilterValidForVisual(cfg, raw)).toBe(false);
+  });
+
+  it("evaluates, summarizes, and deduplicates Top-N / Bottom-N Visual Filters", () => {
+    const winRate: Measure = {
+      id: "m-win-rate",
+      name: "Win Rate",
+      datasetId: "ds-opp",
+      expression: '100.0 * SUM("Amount") / NULLIF(COUNT(*), 0)',
+      numberFormat: "percent",
+      decimals: 1,
+    };
+
+    const topColFilter: VisualFilter = {
+      id: "vf-1",
+      field: { datasetId: "ds-acc", column: "Name" },
+      condition: {
+        kind: "topN",
+        direction: "top",
+        count: 5,
+        by: { field: { datasetId: "ds-opp", column: "Amount" }, aggregation: "sum" },
+      },
+    };
+    const bottomMeasureFilter: VisualFilter = {
+      id: "vf-2",
+      field: {
+        datasetId: "ds-opp",
+        column: "CloseDate",
+        dateGranularity: "fiscalQuarter",
+      },
+      condition: {
+        kind: "topN",
+        direction: "bottom",
+        count: 3,
+        by: { field: { datasetId: "", column: "" }, aggregation: "sum", measureId: "m-win-rate" },
+      },
+    };
+    const inactiveTopN: VisualFilter = {
+      id: "vf-3",
+      field: { datasetId: "ds-acc", column: "Industry" },
+      condition: {
+        kind: "topN",
+        direction: "top",
+        count: 0,
+        by: { field: { datasetId: "ds-opp", column: "Amount" }, aggregation: "sum" },
+      },
+    };
+
+    expect(isVisualFilterActive(topColFilter)).toBe(true);
+    expect(isVisualFilterActive(bottomMeasureFilter)).toBe(true);
+    expect(isVisualFilterActive(inactiveTopN)).toBe(false);
+    expect(
+      countActiveVisualFilters([topColFilter, bottomMeasureFilter, inactiveTopN]),
+    ).toBe(2);
+
+    expect(formatVisualFilterSummary(topColFilter, DATASETS, [winRate])).toBe(
+      "Top 5 by SUM(Amount)",
+    );
+    expect(
+      formatVisualFilterSummary(bottomMeasureFilter, DATASETS, [winRate]),
+    ).toBe("Bottom 3 by Win Rate");
+    expect(formatVisualFilterSummary(inactiveTopN, DATASETS, [winRate])).toBe(
+      "Top N (inactive)",
+    );
+
+    // Duplicate detection matches case-insensitively on column + exact dateGranularity
+    const filters = [topColFilter, bottomMeasureFilter];
+    expect(
+      hasDuplicateActiveTopNFilter(filters, { datasetId: "ds-acc", column: "name" }),
+    ).toBe(true);
+    expect(
+      hasDuplicateActiveTopNFilter(
+        filters,
+        { datasetId: "ds-acc", column: "name" },
+        "vf-1",
+      ),
+    ).toBe(false);
+    expect(
+      hasDuplicateActiveTopNFilter(filters, {
+        datasetId: "ds-opp",
+        column: "CloseDate",
+        dateGranularity: "fiscalYear",
+      }),
+    ).toBe(false);
+    expect(
+      hasDuplicateActiveTopNFilter(filters, {
+        datasetId: "ds-opp",
+        column: "CloseDate",
+        dateGranularity: "fiscalQuarter",
+      }),
+    ).toBe(true);
+
+    // Default TopN `by` prefers numeric column on preferred dataset
+    expect(pickDefaultTopNByField(DATASETS, [winRate], "ds-opp")).toEqual({
+      field: { datasetId: "ds-opp", column: "Amount" },
+      aggregation: "sum",
+    });
   });
 });

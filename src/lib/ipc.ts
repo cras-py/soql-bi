@@ -381,6 +381,8 @@ export type VisualConfig =
 
 export type VisualKind = VisualConfig["kind"];
 
+export type TopNDirection = "top" | "bottom";
+
 export type VisualFilterCondition =
   | {
       kind: "categorical";
@@ -397,6 +399,12 @@ export type VisualFilterCondition =
       kind: "dateRange";
       start?: string | null;
       end?: string | null;
+    }
+  | {
+      kind: "topN";
+      direction: TopNDirection;
+      count: number;
+      by: ValueField;
     };
 
 export interface VisualFilter {

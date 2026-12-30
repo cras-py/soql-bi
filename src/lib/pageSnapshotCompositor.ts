@@ -2,6 +2,7 @@ import type {
   CrossFilter,
   DatasetSummary,
   MatrixValueSpec,
+  Measure,
   PageSlicer,
   Visual,
   VisualData,
@@ -12,9 +13,11 @@ import {
 } from "./slicerPresets";
 import {
   formatMeasureNumber,
+  formatVisualFilterSummary,
   getVisualKindMeta,
   isNumericDuckDbType,
   isVisualFilterActive,
+  MAX_TOP_N_COUNT,
   resolvedDateGranularityLabel,
   resolveFieldMeta,
 } from "./visualFields";
@@ -83,6 +86,7 @@ export interface ComposePageSnapshotInput {
   slicers: PageSlicer[];
   crossFilters: CrossFilter[];
   datasets: DatasetSummary[];
+  measures?: Measure[];
   format: "png" | "jpeg";
   pixelRatio?: number;
   exportedAt?: Date;
@@ -458,13 +462,47 @@ function renderHeader(
   ctx.stroke();
 }
 
+export function formatSnapshotCardFilterBadge(
+  visual: Visual,
+  datasets?: DatasetSummary[],
+  measures?: Measure[],
+): string | null {
+  const activeFilters = (visual.filters ?? []).filter(isVisualFilterActive);
+  if (activeFilters.length === 0) return null;
+
+  const topNFilters = activeFilters.filter((f) => f.condition.kind === "topN");
+  if (topNFilters.length === 0) {
+    return activeFilters.length === 1
+      ? "1 Visual Filter"
+      : `${activeFilters.length} Visual Filters`;
+  }
+
+  if (activeFilters.length === 1) {
+    return formatVisualFilterSummary(topNFilters[0], datasets, measures);
+  }
+
+  const topLabels = topNFilters.map((f) =>
+    f.condition.kind === "topN"
+      ? `${f.condition.direction === "bottom" ? "Bottom" : "Top"} ${Math.min(MAX_TOP_N_COUNT, f.condition.count)}`
+      : "",
+  );
+  const otherCount = activeFilters.length - topNFilters.length;
+  const joinedTop = topLabels.join(" & ");
+  if (otherCount === 0) {
+    return joinedTop;
+  }
+  return `${joinedTop} · +${otherCount} ${otherCount === 1 ? "filter" : "filters"}`;
+}
+
 function renderCardChromeFreeHeader(
   ctx: CanvasRenderingContext2D,
   card: SnapshotCardRect,
+  datasets?: DatasetSummary[],
+  measures?: Measure[],
 ) {
   const { visual, x, y, width } = card;
   const kindMeta = getVisualKindMeta(visual.config.kind);
-  const activeVfCount = (visual.filters ?? []).filter(isVisualFilterActive).length;
+  const vfBadge = formatSnapshotCardFilterBadge(visual, datasets, measures);
 
   ctx.save();
   // Header bottom border
@@ -489,12 +527,10 @@ function renderCardChromeFreeHeader(
 
   // Reserve space for Visual Filter pill if present
   let rightReserved = 14;
-  if (activeVfCount > 0) {
-    const vfText =
-      activeVfCount === 1
-        ? "1 Visual Filter"
-        : `${activeVfCount} Visual Filters`;
+  if (vfBadge) {
     ctx.font = `500 10px ${FONT_SANS}`;
+    const maxPillTextW = Math.max(70, Math.min(220, Math.floor(width * 0.45)) - 16);
+    const vfText = truncateText(ctx, vfBadge, maxPillTextW);
     const pillW = ctx.measureText(vfText).width + 16;
     const pillX = x + width - 14 - pillW;
     drawRoundedRect(ctx, pillX, y + 10, pillW, 18, 9);
@@ -1048,7 +1084,7 @@ export async function composePageSnapshot(
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    renderCardChromeFreeHeader(ctx, card);
+    renderCardChromeFreeHeader(ctx, card, input.datasets, input.measures);
 
     const bodyX = card.x + 1;
     const bodyY = card.y + CARD_HEADER_HEIGHT + 1;
