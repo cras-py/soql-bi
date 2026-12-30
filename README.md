@@ -24,30 +24,32 @@
 - **Typed local Datasets**: Flattens parent lookup paths (e.g., `Account.Name`) and materializes typed DuckDB tables via bulk `Appender` loading with non-destructive **Refresh All** concurrency.
 - **DuckDB SQL Derived Tables**: Author local analytical **Derived Tables** over one or more **Datasets** (or chained **Derived Tables**) with automatic topological refresh ordering and DuckDB SQL autocomplete.
 
-### 2. Relational Data Model, Measures & Drift Detection
+### 2. Interactive Data Model ER Canvas, Calculated Columns & Measures
 
 ![Data Model, Relationships, and Measures](docs/images/data-model.png)
 
+- **Interactive ER Diagram Canvas**: Explore your **Data Model** on a pan/zoom SVG + HTML entity-relationship canvas with a `Diagram | List` toggle, persisted layout coordinates (`modelLayout`), deterministic **Auto-Arrange** and **Fit to View**, drag-to-connect **Relationships**, and an inline card/edge inspector.
 - **Directed Relationships**: Link **Datasets** and **Derived Tables** with single-direction (`1 → many`) or opt-in acyclic bidirectional filter propagation.
+- **Per-Row Calculated Columns**: Author reusable DuckDB scalar SQL **Calculated Columns** directly on raw **Datasets** with read-only lexer guardrails, live type inference, topological same-**Dataset** chaining, raw-only Parquet persistence, and `fx` badges.
 - **Reusable Measures**: Define named DuckDB aggregate **Measures** (with currency, percent, compact, or decimal formatting) evaluated dynamically in each **Visual**'s active filter and grouping context—even across multi-hop **Relationships** and different grains.
-- **Non-destructive schema drift detection**: When a Salesforce refresh drops or renames a column, broken **Relationships**, **Derived Tables**, **Measures**, **Slicers**, and **Visuals** surface clear warnings without deleting user definitions.
+- **Non-destructive schema drift detection**: When a Salesforce refresh drops or renames a column, broken **Relationships**, **Calculated Columns**, **Derived Tables**, **Measures**, **Slicers**, **Visuals**, and **Page** **Drill-Through** fields surface clear warnings without deleting user definitions.
 
 ### 3. Interactive Power BI–Style Report Studio
 
 - **15 Visual types**: Clustered Column, Stacked Column, Clustered Bar, Stacked Bar, Bar Chart, Line, Area, Combo (dual Y-axis), Pie, Donut, Funnel, Treemap, Scatter, KPI Card, Table (with pagination & Totals row), and Matrix pivot (with row, column, and grand totals).
-- **Date-Hierarchy Bucketing**: Inline `Raw | Yr | Qtr | Mo | Wk | Day` bucketing on `DATE` and `TIMESTAMPTZ` wells (ICU-free UTC ISO semantics) with bucket-to-date-range cross-filtering across **Relationships**.
+- **Custom Fiscal Calendars & Date-Hierarchy Bucketing**: Configure a **Workbook**-level **Fiscal Calendar** (start month `1..=12` and `Ending Year` / `Starting Year` naming) and bucket `DATE`/`TIMESTAMPTZ` wells inline across `Raw | Yr | Qtr | Mo | Wk | Day | FY | FQ` (ICU-free SQL) with exact bucket-to-date-range cross-filtering across **Relationships**.
 - **Layered filtering**:
-  - **Page Slicers**: Persistent categorical (with search & `(Blank)`), numeric range (with slider), and date range (with relative presets) **Slicers** that cascade across sibling **Slicers**.
-  - **Visual Filters**: Persistent per-**Visual** Include/Exclude categorical, numeric range, and date range filters strictly isolated to the owning **Visual**.
-  - **Click cross-filtering**: Ephemeral click-to-filter interaction across sibling **Visuals** on the active **Page**.
+  - **Page Slicers**: Persistent categorical (with search & `(Blank)`), numeric range (with slider), and date range (with calendar & fiscal relative presets like `This FY` / `Last FQ`) **Slicers** that cascade across sibling **Slicers** and incoming **Drill-Through** context.
+  - **Visual Filters (including Top-N / Bottom-N)**: Persistent per-**Visual** Include/Exclude categorical, numeric range, date range, and **Top-N / Bottom-N** (`1..=500`, ranked by any column aggregation or **Measure** with optional date bucketing) filters strictly isolated to the owning **Visual**.
+  - **Click cross-filtering & Cross-Page Drill-Through**: Click any datum to cross-filter sibling **Visuals**, or jump to configured target **Pages** via datum right-click context menu or the cross-filter bar's **`Drill through ↗`** control—complete with a session-only multi-level **`← Back`** navigation stack, removable carried filter chips, and optional **"Keep all filters"** context propagation.
 - **Direct authoring & 50-step Undo/Redo**: Inline **Report**, **Page**, and **Slicer** renaming, **Page** reordering, **Visual** duplication, **Slicer** mode switching, drag-and-drop **Visual** reordering, interactive right/bottom edge 12-column snap resize handles (`rowSpan` `1×`–`3×`), and a bounded 50-step Rust-owned **Report** Undo/Redo stack (`Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z`).
 
 ### 4. Portable Workbooks, Templates & Data/Snapshot Exports
 
-- **Portable `.soqlbi` Workbooks**: Self-contained ZIP archives storing `workbook.json` plus Parquet **Dataset** snapshots for fast offline exploration with zero authentication secrets.
+- **Portable `.soqlbi` Workbooks**: Self-contained ZIP archives storing `workbook.json` plus Parquet **Dataset** snapshots for fast offline exploration with zero authentication secrets and strict backwards compatibility across releases.
 - **Shareable `.soqlbit` Templates**: Export your **Queries**, **Data Model**, and **Reports** with zero cached Salesforce records and scrubbed **Org Connection** identifiers; recipients remap to their own local `sf` CLI org and refresh.
-- **CSV & Excel (`.xlsx`) data export**: Export any **Visual** to RFC 4180 CSV or typed `.xlsx` (bypassing Table UI pagination up to 150,000 rows while honoring all active **Slicers**, **Visual Filters**, date buckets, and cross-filters), or click **Export Page (.xlsx)** to write one formatted worksheet per **Visual**.
-- **High-DPI PNG & Landscape PDF snapshots**: Deterministic 2×-DPI canvas compositor (combining ECharts `getDataURL()` with crisp canvas renderers for KPI Cards, Tables, Matrices, and active filter headers—no `window.print()` or headless browser required) saved directly to PNG or assembled into a US Letter landscape PDF in Rust.
+- **CSV & Excel (`.xlsx`) data export**: Export any **Visual** to RFC 4180 CSV or typed `.xlsx` (bypassing Table UI pagination up to 150,000 rows while honoring all active **Slicers**, **Visual Filters**, **Drill-Through** filters, date buckets, and cross-filters), or click **Export Page (.xlsx)** to write one formatted worksheet per **Visual**.
+- **High-DPI PNG & Landscape PDF snapshots**: Deterministic 2×-DPI canvas compositor (combining ECharts `getDataURL()` with crisp canvas renderers for KPI Cards, Tables, Matrices, and active Slicer/cross-filter/Drill-Through headers—no `window.print()` or headless browser required) saved to PNG, single-**Page** landscape PDF, or **multi-Page full-Report landscape PDF**.
 
 ---
 
@@ -76,6 +78,8 @@ Key design decisions are documented in [GLOSSARY.md](GLOSSARY.md) and [`docs/adr
 | [ADR-0004](docs/adr/0004-home-table-aggregate-measures.md) | Home-table aggregate **Measures** and multi-grain evaluation |
 | [ADR-0005](docs/adr/0005-export-pipeline-duckdb-and-canvas-compositor.md) | DuckDB CSV/Excel exports & deterministic canvas compositor for PNG/PDF |
 | [ADR-0006](docs/adr/0006-report-snapshot-undo-redo-in-workbook-session.md) | Bounded 50-step **Report**-snapshot Undo/Redo in `WorkbookSession` |
+| [ADR-0007](docs/adr/0007-calculated-columns-on-raw-datasets.md) | Per-row **Calculated Columns** on raw **Datasets** (amending ADR-0004) |
+| [ADR-0008](docs/adr/0008-custom-svg-html-data-model-er-canvas.md) | Zero-dependency SVG + HTML **Data Model** ER diagram canvas |
 
 ---
 

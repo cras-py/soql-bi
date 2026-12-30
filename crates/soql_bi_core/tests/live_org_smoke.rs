@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::sync::atomic::AtomicBool;
@@ -5,11 +6,13 @@ use std::sync::Arc;
 
 use soql_bi_core::{
     discover_sf_orgs, fetch_query_data, fetch_queryable_sobjects, fetch_refresh_batch,
-    fetch_sobject_schema, Aggregation, ChartSortBy, CoreError, CrossFilter, FieldRef,
-    FilterDirection, GridLayout, NumberFormat, OrgAuthStatus, RelationshipInput,
-    SaveDerivedTableInput, SaveMeasureInput, SaveQueryInput, SlicerInput, SlicerMode,
-    SlicerOptions, SlicerSelection, SortDirection, SystemSfCliRunner, ValueField, VisualConfig,
-    VisualData, VisualInput, WorkbookSession, DEFAULT_REFRESH_CONCURRENCY,
+    fetch_sobject_schema, Aggregation, ChartSortBy, CoreError, CrossFilter, DateGranularity,
+    DrillThroughFilter, DrillThroughFilterCondition, FieldRef, FilterDirection, FiscalCalendar,
+    FiscalYearNaming, GridLayout, NodePosition, NumberFormat, OrgAuthStatus, RelationshipInput,
+    SaveCalculatedColumnInput, SaveDerivedTableInput, SaveMeasureInput, SaveQueryInput,
+    SlicerInput, SlicerMode, SlicerOptions, SlicerSelection, SortDirection, SystemSfCliRunner,
+    TopNDirection, ValueField, VisualConfig, VisualData, VisualFilter, VisualFilterCondition,
+    VisualInput, WorkbookSession, DEFAULT_REFRESH_CONCURRENCY,
 };
 use zip::ZipArchive;
 
@@ -21,7 +24,7 @@ fn live_salesforce_org_end_to_end_smoke_test() {
     // 1. Engine health
     let mut session = WorkbookSession::open_in_memory().expect("open in-memory session");
     let health = session.engine_health().expect("engine health");
-    println!("[1/12] Engine health: DuckDB {}", health.duckdb_version);
+    println!("[1/13] Engine health: DuckDB {}", health.duckdb_version);
     assert!(!health.duckdb_version.is_empty());
 
     // 2. Discover live sf CLI orgs and import Org Connection
@@ -44,7 +47,7 @@ fn live_salesforce_org_end_to_end_smoke_test() {
         .unwrap_or(&orgs[0])
         .clone();
     println!(
-        "[2/12] Discovered sf org: alias={:?} username={} org_id={} status={:?}",
+        "[2/13] Discovered sf org: alias={:?} username={} org_id={} status={:?}",
         target_org.alias, target_org.username, target_org.org_id, target_org.connected_status
     );
     let org_conn = session.import_org_connection(None, target_org.clone());
@@ -64,7 +67,7 @@ fn live_salesforce_org_end_to_end_smoke_test() {
     let opp_schema =
         fetch_sobject_schema(&org_conn, &cli, "Opportunity").expect("describe Opportunity");
     println!(
-        "[3/12] Live metadata: {} queryable SObjects; Account ({} fields), Opportunity ({} fields)",
+        "[3/13] Live metadata: {} queryable SObjects; Account ({} fields), Opportunity ({} fields)",
         sobjects.len(),
         account_schema.fields.len(),
         opp_schema.fields.len()
@@ -117,7 +120,7 @@ fn live_salesforce_org_end_to_end_smoke_test() {
         matches!(cancel_err, CoreError::Cancelled),
         "expected CoreError::Cancelled, got {cancel_err:?}"
     );
-    println!("[4/12] Query cancellation check passed");
+    println!("[4/13] Query cancellation check passed");
 
     // 6. Execute live Refresh All across all 3 Queries with bounded concurrency
     let cancel_false = Arc::new(AtomicBool::new(false));
@@ -157,7 +160,7 @@ fn live_salesforce_org_end_to_end_smoke_test() {
         .expect("Contacts dataset")
         .clone();
     println!(
-        "[5/12] Live Refresh All succeeded: Accounts={} rows, Opportunities={} rows, Contacts={} rows",
+        "[5/13] Live Refresh All succeeded: Accounts={} rows, Opportunities={} rows, Contacts={} rows",
         acct_ds.row_count, opp_ds.row_count, contact_ds.row_count
     );
     assert!(acct_ds.row_count > 0);
@@ -169,7 +172,7 @@ fn live_salesforce_org_end_to_end_smoke_test() {
         .expect("preview Opportunities");
     assert_eq!(preview.rows.len(), 5.min(opp_ds.row_count));
     println!(
-        "[6/12] Preview Opportunities columns: {:?}",
+        "[6/13] Preview Opportunities columns: {:?}",
         preview
             .dataset
             .columns
@@ -198,7 +201,7 @@ fn live_salesforce_org_end_to_end_smoke_test() {
         })
         .expect("create Accounts -> Contacts relationship");
     println!(
-        "[7/12] Created Relationships (Accounts.Id -> Opportunities.AccountId id={})",
+        "[7/13] Created Relationships (Accounts.Id -> Opportunities.AccountId id={})",
         rel_acct_opp.id
     );
 
@@ -219,7 +222,7 @@ fn live_salesforce_org_end_to_end_smoke_test() {
         })
         .expect("create AccountPipeline derived table");
     println!(
-        "[8/12] Materialized Derived Table AccountPipeline: {} rows",
+        "[8/13] Materialized Derived Table AccountPipeline: {} rows",
         dt_res.summary.row_count
     );
     assert!(dt_res.summary.row_count > 0);
@@ -265,7 +268,7 @@ fn live_salesforce_org_end_to_end_smoke_test() {
         .create_measure(win_rate_input)
         .expect("create Win Rate measure");
     println!(
-        "[9/12] Created Measures: {}, {}, {} (resolved: {:?})",
+        "[9/13] Created Measures: {}, {}, {} (resolved: {:?})",
         m_total.name, m_won.name, m_win_rate.name, validation.resolved_sql
     );
 
@@ -426,7 +429,7 @@ fn live_salesforce_org_end_to_end_smoke_test() {
         .query_visual(&report.id, &page.id, &matrix_visual.id, &[], 0)
         .expect("query Matrix Visual");
     println!(
-        "[10/12] Queried 5 live Visuals: TotalPipeline=${:.2}, WinRate={:?}",
+        "[10/13] Queried 5 live Visuals: TotalPipeline=${:.2}, WinRate={:?}",
         baseline_total,
         match &baseline_wr {
             VisualData::KpiCard { value, .. } => *value,
@@ -528,7 +531,7 @@ fn live_salesforce_org_end_to_end_smoke_test() {
         .query_slicer_options(&report.id, &page.id, &slicer_created.id, None, None)
         .expect("query CreatedDate TIMESTAMPTZ bounds");
     println!(
-        "[11/12] Live Slicer bounds: first_industry={first_industry}, amount={amount_bounds:?}, close_date={close_bounds:?}, created_tz={created_bounds:?}"
+        "[11/13] Live Slicer bounds: first_industry={first_industry}, amount={amount_bounds:?}, close_date={close_bounds:?}, created_tz={created_bounds:?}"
     );
 
     // Apply Industry + Amount + TIMESTAMPTZ CreatedDate slicer selections simultaneously
@@ -622,9 +625,247 @@ fn live_salesforce_org_end_to_end_smoke_test() {
         "        Sliced ({first_industry})=${sliced_total:.2}; +CrossFilter({first_stage})=${cross_total:.2}"
     );
 
-    // 12. Save/Reopen .soqlbi Workbook AND Export/Open/Remap .soqlbit Template
+    // 12. Milestone 4 (v0.3.0) live dogfood: Fiscal Calendar, Calculated Columns, Top-N Visual Filter,
+    //     Data Model ER layout, and Cross-Page Drill-Through + cascading Slicers & exports.
+    session
+        .set_fiscal_calendar(
+            FiscalCalendar::new(2, FiscalYearNaming::EndingYear).expect("valid fiscal calendar"),
+        )
+        .expect("set Feb-start fiscal calendar");
+
+    let calc_won = session
+        .save_calculated_column(SaveCalculatedColumnInput {
+            id: None,
+            dataset_id: opp_ds.id.clone(),
+            name: "WonAmount".into(),
+            expression: "CASE WHEN IsWon THEN COALESCE(Amount, 0) ELSE 0 END".into(),
+        })
+        .expect("save WonAmount calculated column");
+    assert!(calc_won
+        .dataset
+        .columns
+        .iter()
+        .any(|c| c.name == "WonAmount" && c.is_calculated));
+    let calc_tier = session
+        .save_calculated_column(SaveCalculatedColumnInput {
+            id: None,
+            dataset_id: opp_ds.id.clone(),
+            name: "DealTier".into(),
+            expression: "CASE WHEN WonAmount >= 50000 THEN 'Enterprise' ELSE 'Standard' END".into(),
+        })
+        .expect("save chained DealTier calculated column");
+    assert!(calc_tier
+        .dataset
+        .columns
+        .iter()
+        .any(|c| c.name == "DealTier" && c.is_calculated));
+
+    session
+        .save_model_layout(HashMap::from([
+            (acct_ds.id.clone(), NodePosition { x: 40.0, y: 60.0 }),
+            (opp_ds.id.clone(), NodePosition { x: 420.0, y: 60.0 }),
+        ]))
+        .expect("save ER diagram model_layout");
+
+    // Fiscal Quarter chart on live CloseDate using Calculated Column WonAmount
+    let fq_chart = session
+        .save_visual(
+            &report.id,
+            &page.id,
+            VisualInput {
+                id: None,
+                title: "Won Amount by Fiscal Quarter".into(),
+                layout: GridLayout {
+                    col_span: 6,
+                    row_span: 1,
+                },
+                config: VisualConfig::ClusteredColumn {
+                    dimension: Some(
+                        FieldRef::new(&opp_ds.id, "CloseDate")
+                            .with_granularity(DateGranularity::FiscalQuarter),
+                    ),
+                    legend: None,
+                    values: vec![ValueField::new(
+                        FieldRef::new(&opp_ds.id, "WonAmount"),
+                        Aggregation::Sum,
+                    )],
+                    sort_by: ChartSortBy::Category,
+                    sort_direction: SortDirection::Asc,
+                    limit: 25,
+                },
+                filters: None,
+            },
+        )
+        .expect("save fiscal quarter chart");
+
+    let first_fq = match session
+        .query_visual(&report.id, &page.id, &fq_chart.id, &[], 0)
+        .expect("query live fiscal quarter chart")
+    {
+        VisualData::SeriesChart { categories, .. } => {
+            assert!(
+                !categories.is_empty(),
+                "expected at least one Fiscal Quarter bucket from live CloseDate"
+            );
+            assert!(
+                categories.iter().any(|c| c.starts_with("FY")),
+                "expected FY-prefixed fiscal buckets, got {categories:?}"
+            );
+            categories
+                .iter()
+                .find(|c| c.starts_with("FY"))
+                .cloned()
+                .unwrap()
+        }
+        other => panic!("expected SeriesChart for fiscal quarter chart, got {other:?}"),
+    };
+
+    // Detail Page configured for Cross-Page Drill-Through with Top-2 Visual Filter & cascading Slicer
+    let detail_page = session
+        .create_page(&report.id, "Industry Detail".into())
+        .expect("create detail page");
+    let dt_step = session
+        .update_page_drill_through(
+            &report.id,
+            &detail_page.id,
+            vec![
+                FieldRef::new(&acct_ds.id, "Industry"),
+                FieldRef::new(&opp_ds.id, "CloseDate"),
+            ],
+            true,
+        )
+        .expect("configure detail page drill-through");
+    assert!(dt_step.history.can_undo);
+    session.undo_report_change().expect("undo drill-through");
+    session.redo_report_change().expect("redo drill-through");
+
+    let detail_top_accounts = session
+        .save_visual(
+            &report.id,
+            &detail_page.id,
+            VisualInput {
+                id: None,
+                title: "Top 2 Accounts".into(),
+                layout: GridLayout {
+                    col_span: 6,
+                    row_span: 1,
+                },
+                config: VisualConfig::ClusteredColumn {
+                    dimension: Some(FieldRef::new(&acct_ds.id, "Name")),
+                    legend: None,
+                    values: vec![ValueField::new_measure(m_total.id.clone())],
+                    sort_by: ChartSortBy::Value,
+                    sort_direction: SortDirection::Desc,
+                    limit: 10,
+                },
+                filters: Some(vec![VisualFilter {
+                    id: "vf-top2".into(),
+                    field: FieldRef::new(&acct_ds.id, "Name"),
+                    condition: VisualFilterCondition::TopN {
+                        direction: TopNDirection::Top,
+                        count: 2,
+                        by: ValueField::new_measure(m_total.id.clone()),
+                    },
+                }]),
+            },
+        )
+        .expect("save Top-2 Visual");
+
+    let detail_stage_slicer = session
+        .save_slicer(
+            &report.id,
+            &detail_page.id,
+            SlicerInput {
+                id: None,
+                title: "Detail Stage".into(),
+                field: FieldRef::new(&opp_ds.id, "StageName"),
+                mode: SlicerMode::Categorical,
+                selection: None,
+            },
+        )
+        .expect("save detail stage slicer");
+
+    let dt_filters = vec![
+        DrillThroughFilter {
+            field: FieldRef::new(&acct_ds.id, "Industry"),
+            condition: DrillThroughFilterCondition::Datum {
+                value: Some(first_industry.clone()),
+            },
+        },
+        DrillThroughFilter {
+            field: FieldRef::new(&opp_ds.id, "CloseDate")
+                .with_granularity(DateGranularity::FiscalQuarter),
+            condition: DrillThroughFilterCondition::Datum {
+                value: Some(first_fq.clone()),
+            },
+        },
+    ];
+
+    match session
+        .query_visual_with_drill_through(
+            &report.id,
+            &detail_page.id,
+            &detail_top_accounts.id,
+            &[],
+            &dt_filters,
+            0,
+        )
+        .expect("query Top-2 visual under drill-through")
+    {
+        VisualData::SeriesChart { categories, .. } => {
+            assert!(
+                !categories.is_empty() && categories.len() <= 2,
+                "expected 1..=2 Top-N accounts under drill-through, got {categories:?}"
+            );
+        }
+        other => panic!("expected SeriesChart for Top-2 detail visual, got {other:?}"),
+    }
+
+    let dt_cascaded_stage = session
+        .query_slicer_options_with_drill_through(
+            &report.id,
+            &detail_page.id,
+            &detail_stage_slicer.id,
+            None,
+            Some(50),
+            &dt_filters,
+        )
+        .expect("query cascaded detail slicer under drill-through");
+    assert!(matches!(
+        dt_cascaded_stage,
+        SlicerOptions::Categorical { ref options, .. } if !options.is_empty()
+    ));
+
     let smoke_dir = std::env::temp_dir().join("soql-bi-live-smoke");
     std::fs::create_dir_all(&smoke_dir).expect("create temp smoke dir");
+    let dt_csv_path = smoke_dir.join("detail-drill-through.csv");
+    let dt_xlsx_path = smoke_dir.join("detail-drill-through.xlsx");
+    let csv_res = session
+        .export_visual_csv_with_drill_through(
+            &report.id,
+            &detail_page.id,
+            &detail_top_accounts.id,
+            &[],
+            &dt_filters,
+            &dt_csv_path,
+        )
+        .expect("export CSV with drill-through");
+    let xlsx_res = session
+        .export_page_xlsx_with_drill_through(
+            &report.id,
+            &detail_page.id,
+            &[],
+            &dt_filters,
+            &dt_xlsx_path,
+        )
+        .expect("export Page XLSX with drill-through");
+    assert!(csv_res.rows_exported >= 1 && csv_res.rows_exported <= 2);
+    assert_eq!(xlsx_res.sheet_count, 1);
+    println!(
+        "[12/13] Live M4 (v0.3.0) dogfood PASSED: FY=Feb, FQ={first_fq}, CalculatedColumns(WonAmount, DealTier), Top-2 Visual, ER modelLayout, Drill-Through + Slicer cascade + CSV/XLSX exports"
+    );
+
+    // 13. Save/Reopen .soqlbi Workbook AND Export/Open/Remap .soqlbit Template
     let wb_path = smoke_dir.join("live-smoke.soqlbi");
     let tpl_path = smoke_dir.join("live-smoke.soqlbit");
 
@@ -634,6 +875,15 @@ fn live_salesforce_org_end_to_end_smoke_test() {
     let (reopened_wb, open_res) =
         WorkbookSession::open_workbook(&wb_path, &cli).expect("reopen .soqlbi workbook");
     assert!(!open_res.is_template);
+    let reopened_snap = reopened_wb.data_model_snapshot();
+    assert_eq!(reopened_snap.fiscal_calendar.start_month, 2);
+    assert_eq!(reopened_snap.calculated_columns.len(), 2);
+    assert_eq!(reopened_snap.model_layout.len(), 2);
+    assert!(
+        reopened_snap.warnings.is_empty(),
+        "expected zero drift warnings reopening v0.3.0 workbook, got {:?}",
+        reopened_snap.warnings
+    );
     let reopened_kpi = reopened_wb
         .query_visual(&report.id, &page.id, &kpi_total.id, &[], 0)
         .expect("query reopened KPI");
@@ -654,10 +904,14 @@ fn live_salesforce_org_end_to_end_smoke_test() {
                 "template must not contain parquet data: {}",
                 entry.name()
             );
-            if entry.name() == "manifest.json" {
+            if entry.name() == "workbook.json" {
                 entry.read_to_string(&mut manifest_text).unwrap();
             }
         }
+        assert!(
+            !manifest_text.is_empty(),
+            "expected workbook.json in template archive"
+        );
         assert!(
             !manifest_text.contains(&target_org.username),
             "template manifest leaked username"
@@ -717,5 +971,5 @@ fn live_salesforce_org_end_to_end_smoke_test() {
 
     let _ = std::fs::remove_dir_all(&smoke_dir);
     let _ = (acct_q, opp_q, contact_q, slicer_amount, slicer_close_date);
-    println!("[12/12] .soqlbi & .soqlbit round-trip + template remap & live refresh PASSED!");
+    println!("[13/13] .soqlbi & .soqlbit round-trip + template remap & live refresh PASSED!");
 }
