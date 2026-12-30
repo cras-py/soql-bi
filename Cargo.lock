@@ -3288,7 +3288,7 @@ dependencies = [
 
 [[package]]
 name = "soql_bi_app"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "soql_bi_core",
  "tauri",
@@ -3298,7 +3298,7 @@ dependencies = [
 
 [[package]]
 name = "soql_bi_core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "duckdb",
  "percent-encoding",
